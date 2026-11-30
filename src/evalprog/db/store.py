@@ -37,7 +37,7 @@ TECHNIQUES = ["XRD", "RSM", "R(T)", "R(H)", "AFM", "MPMS", "other"]
 
 # sample columns that the GUI exposes; film-specific ones are optional (NULL)
 SAMPLE_FIELDS = ["name", "sample_type", "material", "substrate", "orientation", "thickness_nm",
-                 "parent", "notes"]
+                 "parent", "notes", "series"]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS samples (
@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS samples (
     thickness_nm REAL,
     parent       TEXT,
     notes        TEXT,
+    series       TEXT,
     elab_kind    TEXT,
     elab_id      INTEGER,
     elab_modified TEXT,
@@ -185,11 +186,25 @@ class Database:
         self.con = sqlite3.connect(str(self.path))
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA foreign_keys = ON")
+        self.con.execute("PRAGMA busy_timeout = 30000")      # database may lie on a network share
         self.con.executescript(SCHEMA)
+        cols_ = {r[1] for r in self.con.execute("PRAGMA table_info(samples)")}
+        if "series" not in cols_:                              # databases from before the archive
+            self.con.execute("ALTER TABLE samples ADD COLUMN series TEXT")
         self.con.commit()
 
     def close(self):
         self.con.close()
+
+    def copy_to(self, path):
+        """Consistent copy of the whole database (works while it is open)."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        dst = sqlite3.connect(str(path))
+        try:
+            self.con.backup(dst)
+        finally:
+            dst.close()
 
     # ----------------------------------------------------------------- meta
     def get_meta(self, key, default=None):

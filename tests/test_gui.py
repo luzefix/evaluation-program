@@ -1,5 +1,7 @@
 import os
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -18,6 +20,9 @@ from synth import (afm_terraces, rsm_grid, write_nanoscope, write_lockin_rt, wri
 def window(tmp_path_factory):
     os.environ["EVALPROG_DB"] = str(tmp_path_factory.mktemp("db") / "test.sqlite")
     os.environ["EVALPROG_NO_SYNC"] = "1"
+    os.environ["EVALPROG_ARCHIVE_ROOT"] = str(tmp_path_factory.mktemp("chair"))
+    from evalprog.db import elab
+    elab.CONFIG_PATH = elab.ALT_CONFIG_PATH = tmp_path_factory.mktemp("cfg") / "none.json"   # never touch elabFTW
     from evalprog.gui import app as app_mod, rsm_tab, rt_tab, xrd_tab
     MainWindow = app_mod.MainWindow
 
@@ -237,6 +242,19 @@ def test_database(window, tmp_path):
     t = db.table()
     mid = int(t.loc[t["technique"] == "XRD", "id"].item())
     assert len(db.files(mid)) == 1
+    root = Path(os.environ["EVALPROG_ARCHIVE_ROOT"])
+    tab.db.on_archive()
+    folder = root / "CIO" / "CIO9" / "XRD"
+    assert (folder / "CIO9_xrd_results.csv").exists() and (folder / "CIO9_xrd_curves.csv").exists()
+    assert (root / "CIO" / "CIO_overview.csv").exists()
+    tab.on_fit_film()
+    tab.db._timer.stop()
+    tab.db.on_archive()                      # second evaluation of the same file: v2, v1 stays
+    assert (folder / "CIO9_xrd_results_v2.csv").exists() and (folder / "CIO9_xrd_results.csv").exists()
+    t = db.table()
+    mid = int(t.loc[t["technique"] == "XRD", "id"].item())
+    assert any(f[1].endswith("CIO9_xrd_results_v2.csv") for f in db.files(mid))
+    assert db.get_sample("CIO9")["series"] == "CIO"
     tab.on_fit_film()
     assert tab.db._timer.isActive()
     tab.db._timer.stop()

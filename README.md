@@ -245,6 +245,27 @@ sample's entry is preselected). This needs an API key with write access.
 XRD / RSM / R(T) / R(H) / AFM with one click; *Evaluated files* lists and opens all
 recorded output files.
 
+### Archive on the chair drive
+
+*Archive to chair drive* (in every analysis tab) writes the evaluated data below the archive
+folder (default `G:\LUS` if it exists, otherwise asked once; changeable in the *Database* tab →
+*Archive of evaluated data*):
+
+```
+<archive>/<series>/<sample>/<method>/<raw file>_results.csv     results + settings
+                                     <raw file>_curves.csv      curves (x/y)
+                                     <raw file>_figure.png      current figure
+<archive>/<series>/<series>_overview.csv  (+ .xlsx with openpyxl)  one row per sample
+```
+
+The *series* is the letter part of the sample name (`CIO27` → `CIO`), changeable per sample
+(*Edit sample*). Nothing is overwritten: evaluating the same file again stores `..._v2`, `..._v3`
+(unless the results are identical). The overview file lists all samples of the series with
+the key synthesis parameters and the main results. If the sample is linked to an elabFTW
+entry, the storage location is written as the first paragraph of its main text and kept
+up to date. *Move database to the archive drive …* copies the database to a shared folder and
+uses it from there (one person at a time: do not save from two computers simultaneously).
+
 ### elabFTW
 
 Synthesis parameters are read from elabFTW (REST API v2, read-only). Put

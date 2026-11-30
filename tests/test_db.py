@@ -161,3 +161,88 @@ def test_create_experiment(monkeypatch):
     assert calls[1] == ("PATCH", "experiments/99", {"title": "CIO40_STO(001)", "category": 3, "status": 26,
                                                    "date": "2026-11-27"})
     assert calls[2] == ("POST", "experiments/99/tags", {"tag": "Thin Film"})
+
+
+def _meas(raw, extra=()):
+    x = np.linspace(0, 1, 5)
+    return Measurement("CIO9", "XRD", raw_path=raw, results=[Result("c", 3.9, 0.01, "Å", "CIO"), *extra],
+                       curves=[Curve("scan", x, x ** 2, "2θ (°)", "Intensity")])
+
+
+def test_series_of():
+    from evalprog.db.archive import series_of
+    assert series_of("CIO27") == "CIO" and series_of("LSCOCIO8") == "LSCOCIO"
+    assert series_of("cio3", "My Series") == "My Series" and series_of("123") == "123"
+
+
+def test_archive_versions(tmp_path):
+    from evalprog.db import archive as ar
+    root = tmp_path / "chair"
+    m = _meas(r"C:\data\CIO9_xrd.xy")
+    ar.archive(root, [m])
+    r2 = ar.archive(root, [m])                       # identical -> no new version
+    assert r2.unchanged == 1
+    m2 = _meas(r"C:\data\CIO9_xrd.xy", [Result("eps_zz", 0.5, None, "%", "CIO")])
+    ar.archive(root, [m2])
+    ar.archive(root, [_meas(r"C:\data\CIO9_xrd.xy", [Result("eps_zz", 0.7, None, "%", "CIO")])])
+    names = sorted(f.name for f in (root / "CIO" / "CIO9" / "XRD").iterdir())
+    assert names == ["CIO9_xrd_curves.csv", "CIO9_xrd_curves_v2.csv", "CIO9_xrd_curves_v3.csv",
+                     "CIO9_xrd_results.csv", "CIO9_xrd_results_v2.csv", "CIO9_xrd_results_v3.csv"]
+    first = (root / "CIO/CIO9/XRD/CIO9_xrd_results.csv").read_text(encoding="utf-8-sig")
+    assert "eps_zz" not in first and "# raw file: C:\\data\\CIO9_xrd.xy" in first     # v1 untouched
+    fig = tmp_path / "f.png"
+    fig.write_bytes(b"PNG1")
+    ar.archive(root, [m], fig)
+    fig.write_bytes(b"PNG2")
+    ar.archive(root, [m], fig)
+    assert (root / "CIO/CIO9/XRD/CIO9_xrd_figure_v2.png").read_bytes() == b"PNG2"
+
+
+def test_archive_overview(tmp_path):
+    from evalprog.db import archive as ar
+    db = Database(tmp_path / "t.sqlite")
+    for n in ("CIO10", "CIO9", "LSCO3"):
+        db.ensure_sample(n)
+        db.set_params(n, {"T_Dep": 700 + len(n)}, units={"T_Dep": "°C"}, source="elabFTW")
+    db.save_measurement(_meas("a/CIO9_xrd.xy"))
+    out = ar.series_overview(db, tmp_path / "chair", "CIO9")
+    text = out[0].read_text(encoding="utf-8-sig").splitlines()
+    assert out[0].name == "CIO_overview.csv"
+    assert text[0].split(",")[0] == "sample" and "syn: T_Dep (°C)" in text[0] and "XRD c mean (Å)" in text[0]
+    assert [l.split(",")[0] for l in text[1:]] == ["CIO9", "CIO10"]       # natural order, no LSCO3
+
+
+def test_location_paragraph(monkeypatch):
+    sent = []
+    c = elab.Client({"url": "https://elab.test", "api_key": "k"})
+    body = {"body": "<p>old text</p>"}
+    monkeypatch.setattr(c, "_get", lambda path, **kw: dict(body))
+    monkeypatch.setattr(c, "_request", lambda m, p, data=None, ct=None: sent.append(__import__("json").loads(data)))
+    para = elab.location_html(r"\\srv\share\CIO\CIO9", r"\\srv\share\CIO\CIO_overview.csv", r"G:\CIO\CIO9")
+    assert c.update_location("experiments", 1, para)
+    assert sent[0]["body"].startswith("<p><strong>Data location (Evaluation Program):</strong>")
+    assert sent[0]["body"].endswith("<p>old text</p>")
+    body["body"] = sent[0]["body"]
+    assert not c.update_location("experiments", 1, para)                      # unchanged: no write
+    para2 = elab.location_html(r"\\srv\share\CIO\CIO9b")
+    assert c.update_location("experiments", 1, para2)
+    assert sent[1]["body"].count("Data location") == 1 and "CIO9b" in sent[1]["body"]
+    assert sent[1]["body"].endswith("<p>old text</p>")
+
+
+def test_migration_and_copy(tmp_path):
+    import sqlite3
+    old = tmp_path / "old.sqlite"
+    con = sqlite3.connect(old)
+    con.executescript("CREATE TABLE samples (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, "
+                      "sample_type TEXT NOT NULL DEFAULT 'thin film', material TEXT, substrate TEXT, orientation TEXT, "
+                      "thickness_nm REAL, parent TEXT, notes TEXT, elab_kind TEXT, elab_id INTEGER, "
+                      "elab_modified TEXT, created TEXT NOT NULL, updated TEXT NOT NULL);"
+                      "INSERT INTO samples (name, created, updated) VALUES ('CIO1', 'x', 'x');")
+    con.commit()
+    con.close()
+    db = Database(old)
+    assert db.get_sample("CIO1")["series"] is None
+    db.update_sample("CIO1", series="CIO")
+    db.copy_to(tmp_path / "share" / "copy.sqlite")
+    assert Database(tmp_path / "share" / "copy.sqlite").get_sample("CIO1")["series"] == "CIO"

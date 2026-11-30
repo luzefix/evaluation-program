@@ -219,11 +219,44 @@ class Client:
                           "application/json")
         return eid
 
+    def update_location(self, kind: str, eid: int, paragraph: str) -> bool:
+        """Put ``paragraph`` (see :func:`location_html`) at the very top of the main text. An
+        earlier location paragraph is replaced; the rest of the text is untouched.
+        Returns False if nothing had to be changed."""
+        body = self._get(f"{kind}/{int(eid)}").get("body") or ""
+        if LOCATION_RE.search(body):
+            new = LOCATION_RE.sub(lambda _: paragraph, body, count=1)
+        else:
+            new = paragraph + "\n" + body
+        if new == body:
+            return False
+        self._request("PATCH", f"{kind}/{int(eid)}", json.dumps({"body": new}).encode("utf-8"),
+                      "application/json")
+        return True
+
     def append_body(self, kind: str, eid: int, html_fragment: str):
         """Append HTML to the main text of an entry (the old text is kept)."""
         body = self._get(f"{kind}/{int(eid)}").get("body") or ""
         data = json.dumps({"body": body + "\n" + html_fragment}).encode("utf-8")
         self._request("PATCH", f"{kind}/{int(eid)}", data, "application/json")
+
+
+LOCATION_MARK = "Data location (Evaluation Program):"
+LOCATION_RE = re.compile(r"<p[^>]*>\s*<strong>\s*Data location \(Evaluation Program\):\s*</strong>.*?</p>",
+                         re.S | re.I)
+
+
+def location_html(folder, overview=None, drive_path=None) -> str:
+    """Paragraph for the top of an entry: where the evaluated data of the sample is stored.
+    ``folder``/``overview`` are shown as given (pass UNC paths), ``drive_path`` the
+    drive-letter form (optional)."""
+    esc = html.escape
+    txt = f"<p><strong>{LOCATION_MARK}</strong> {esc(str(folder))}"
+    if drive_path and str(drive_path) != str(folder):
+        txt += f" &nbsp;(<code>{esc(str(drive_path))}</code>)"
+    if overview:
+        txt += f"<br />Series overview: {esc(str(overview))}"
+    return txt + "</p>"
 
 
 def download_url(upload: dict) -> str:

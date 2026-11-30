@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFormLayout,
-                               QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
+                               QFormLayout, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox)
 
 from evalprog.db.naming import guess_sample
 from evalprog.db.store import SAMPLE_TYPES, Database, Measurement, get_db
@@ -43,6 +43,28 @@ def db_path() -> str | None:
 
 def current_db() -> Database:
     return get_db(db_path())
+
+
+DEFAULT_ARCHIVE = "G:\\LUS"
+
+
+def archive_root(parent=None, ask: bool = True) -> str | None:
+    """Folder for the archive of evaluated data (e.g. on the chair drive): $EVALPROG_ARCHIVE_ROOT,
+    else the saved setting; asks once if none is set."""
+    import os
+    p = os.environ.get("EVALPROG_ARCHIVE_ROOT") or settings().value("archive_root", "")
+    if p:
+        return str(p)
+    if Path(DEFAULT_ARCHIVE).is_dir():                  # chair drive folder 'LUS' (default for now)
+        return DEFAULT_ARCHIVE
+    if not ask:
+        return None
+    start = "G:\\" if Path("G:\\").exists() else str(Path.home())
+    d = QFileDialog.getExistingDirectory(parent, "Archive folder for evaluated data (e.g. on the chair drive)",
+                                         start)
+    if d:
+        settings().setValue("archive_root", d)
+    return d or None
 
 
 class SaveToDB:
@@ -82,11 +104,20 @@ class SaveToDB:
         self.btn_elab.setToolTip("Upload the current figure and the main results to the end of an "
                                  "elabFTW entry (asks before sending)")
         self.btn_elab.clicked.connect(self.on_elab)
+        self.btn_arch = QPushButton("Archive to chair drive")
+        self.btn_arch.setToolTip("Writes results, curves and figure into <archive>/<series>/<sample>/<method>/ "
+                                 "(a second evaluation of the same file gets _v2, nothing is overwritten) "
+                                 "and updates the series overview")
+        self.btn_arch.clicked.connect(self.on_archive)
+        self.chk_loc = QCheckBox("write the data location at the top of the elabFTW entry")
+        self.chk_loc.setChecked(str(settings().value("archive_write_location", "true")).lower() == "true")
+        self.chk_loc.toggled.connect(lambda v: settings().setValue("archive_write_location",
+                                                                   "true" if v else "false"))
         self.lbl = info_label("")
         rows = [("Sample", self.ed_sample)] if self.own_edit else []
         self.group = group("Database", rows + [("Sample type", self.cb_type), ("Note", self.ed_note),
-                                               self.chk_auto, self.chk_replace, self.btn, self.btn_elab,
-                                               self.lbl])
+                                               self.chk_auto, self.chk_replace, self.btn, self.btn_arch,
+                                               self.chk_loc, self.btn_elab, self.lbl])
         BUS.changed.connect(self._refresh_completer)
         self._refresh_completer()
 
@@ -192,6 +223,87 @@ class SaveToDB:
         changed_soon()
 
 
+    # ----------------------------------------------------------- archive
+    def on_archive(self):
+        """Store the evaluated data of this tab on the (chair) drive and note where it is."""
+        from evalprog.db import archive as ar, elab
+        from PySide6.QtWidgets import QApplication
+        import tempfile
+        name = self.sample()
+        if not name:
+            QMessageBox.information(self.parent, "Archive", "Enter the sample name first.")
+            return
+        root = archive_root(self.parent)
+        if not root:
+            return
+        try:
+            ms = self.build()
+        except ValueError as exc:
+            QMessageBox.information(self.parent, "Archive", str(exc))
+            return
+        except Exception as exc:
+            show_error(self.parent, "Archive", exc)
+            return
+        ms = ms if isinstance(ms, list) else [ms]
+        db = current_db()
+        s = db.get_sample(name) or {}
+        series = s.get("series") or None
+        for m in ms:
+            m.sample, m.technique = name, m.technique or self.technique
+            m.sample_type = self.cb_type.currentText()
+            if self.ed_note.text().strip():
+                m.notes = self.ed_note.text().strip()
+        fig = None
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            try:
+                fig = Path(tempfile.gettempdir()) / f"evalprog_{os_getpid()}.png"
+                self.figure().savefig(fig, dpi=200)
+            except Exception:
+                fig = None
+            res = ar.archive(root, ms, fig, series)
+            files = [(role, str(p)) for role, p in res.files]
+            for m in ms:
+                m.files = files
+            if not s:
+                db.ensure_sample(name, self.cb_type.currentText())
+            if not (db.get_sample(name) or {}).get("series"):
+                db.update_sample(name, series=ar.series_of(name, series))
+            for m in ms:
+                db.save_measurement(m, replace=self.chk_replace.isChecked())
+            overview = ar.series_overview(db, root, name, series)
+        except Exception as exc:
+            QApplication.restoreOverrideCursor()
+            show_error(self.parent, "Archive", exc)
+            return
+        finally:
+            if fig is not None:
+                try:
+                    fig.unlink()
+                except OSError:
+                    pass
+        folder = ar.sample_folder(root, name, series)
+        msg = [f"Archived to <b>{ar.unc_path(folder)}</b> "
+               f"(version {max(res.versions.values()) if res.versions else 1}"
+               + (f", {res.unchanged} unchanged" if res.unchanged else "") + ")"]
+        cfg = elab.load_config()
+        loc = (db.get_sample(name) or {})
+        if self.chk_loc.isChecked() and loc.get("elab_id") and elab.is_configured(cfg):
+            try:
+                para = elab.location_html(ar.unc_path(folder), ar.unc_path(overview[0]) if overview else None,
+                                          drive_path=folder)
+                changed = elab.Client(cfg).update_location(loc.get("elab_kind") or "experiments",
+                                                           int(loc["elab_id"]), para)
+                msg.append("elabFTW: data location " + ("written to the top of the entry" if changed
+                                                         else "already up to date"))
+            except Exception as exc:
+                msg.append(f"elabFTW location not written: {exc}")
+        elif self.chk_loc.isChecked() and not loc.get("elab_id"):
+            msg.append("no elabFTW entry linked to this sample")
+        QApplication.restoreOverrideCursor()
+        self.lbl.setText("<br>".join(msg))
+        changed_soon()
+
     # ------------------------------------------------------------ elabFTW
     def elab_rows(self, ms) -> list:
         """(quantity, value, error, unit) of the main results (all results if none is 'main')."""
@@ -271,6 +383,11 @@ class SaveToDB:
         self.lbl.setOpenExternalLinks(True)
         if dlg.chk_attach.isChecked():
             self.attach(link, "elabFTW entry")
+
+
+def os_getpid() -> int:
+    import os
+    return os.getpid()
 
 
 def re_safe(s: str) -> str:

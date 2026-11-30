@@ -16,9 +16,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogBut
                                QSplitter, QTableView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from evalprog.db import elab
+from evalprog.db.overview import SAMPLE_BASE, default_columns, per_sample
 from evalprog.db.store import BASE_COLUMNS, SAMPLE_TYPES, TECHNIQUES, Database
 
-from .db_widgets import BUS, current_db, db_path
+from .db_widgets import BUS, archive_root, current_db, db_path
 from .widgets import PlotWidget, combo, fmt, group, hbox, info_label, scroll_panel, settings, show_error, spin
 
 OPS = ["=", "≠", "<", "≤", ">", "≥", "contains", "is set", "is empty"]
@@ -105,57 +106,6 @@ def apply_filter(df: pd.DataFrame, col: str, op: str, value: str) -> pd.DataFram
     val = value.lower()
     m = {"=": st == val, "≠": st != val, "<": st < val, "≤": st <= val, ">": st > val, "≥": st >= val}[op]
     return df[m]
-
-
-SAMPLE_BASE = ["sample", "sample_type", "material", "substrate", "orientation", "thickness_nm",
-               "measurements", "techniques"]
-
-
-def per_sample(df: pd.DataFrame) -> pd.DataFrame:
-    """One row per sample. Result columns (already '<technique> <key> (unit)') take the
-    latest saved value, synthesis parameters are taken once. Column 'ids' lists the
-    measurements that went into the row."""
-    if df.empty:
-        return pd.DataFrame(columns=SAMPLE_BASE + ["ids"])
-    res_cols = [c for c in df.columns[len(BASE_COLUMNS):] if not str(c).startswith("syn: ")]
-    syn_cols = [c for c in df.columns if str(c).startswith("syn: ")]
-    df = df.sort_values("saved_at", kind="stable")
-    rows = []
-    for sample, g in df.groupby("sample", sort=False):
-        first = g.iloc[0]
-        row = {"sample": sample, "sample_type": first["sample_type"], "material": first["material"],
-               "substrate": first["substrate"], "orientation": first["orientation"],
-               "thickness_nm": first["thickness_nm"], "measurements": len(g),
-               "techniques": ", ".join(sorted(g["technique"].unique())), "ids": list(g["id"])}
-        for c in res_cols + syn_cols:
-            s = g[c].dropna()
-            if len(s):
-                row[c] = s.iloc[-1]
-        rows.append(row)
-    out = pd.DataFrame(rows)
-    out = out[SAMPLE_BASE + ["ids"] + [c for c in res_cols + syn_cols if c in out.columns]]
-    for c in res_cols:
-        if c in out.columns:
-            conv = pd.to_numeric(out[c], errors="coerce")
-            if conv.notna().sum() == out[c].notna().sum():
-                out[c] = conv
-    return out
-
-
-def default_columns(df: pd.DataFrame, attrs: dict, sample_view: bool, details: bool, all_syn: bool) -> list:
-    """Visible columns in display order: sample info, key synthesis parameters, main
-    results, then (on request) details, remaining synthesis parameters and file info."""
-    head = (["sample", "material", "substrate", "orientation", "thickness_nm", "techniques", "measurements"]
-            if sample_view else ["sample", "technique", "material", "substrate", "orientation", "thickness_nm"])
-    cols_ = head + attrs.get("syn_key", []) + attrs.get("main", [])
-    if details:
-        cols_ += attrs.get("detail", [])
-    if all_syn or details:
-        cols_ += attrs.get("syn", [])
-    if details:
-        cols_ += ["sample_type"] if sample_view else ["sample_type", "label", "measured_at", "saved_at",
-                                                      "raw_path", "files"]
-    return [c for c in dict.fromkeys(cols_) if c in df.columns]
 
 
 class ColumnsDialog(QDialog):
@@ -247,13 +197,17 @@ class SampleDialog(QDialog):
         self.ed_sub = QLineEdit(s.get("substrate") or "")
         self.ed_or = QLineEdit(s.get("orientation") or "")
         self.ed_t = QLineEdit("" if s.get("thickness_nm") is None else fmt(s["thickness_nm"]))
+        from evalprog.db.archive import series_of
+        self.ed_series = QLineEdit(s.get("series") or "")
+        self.ed_series.setPlaceholderText(f"{series_of(name)}  (from the name; sets the archive folder)")
         self.ed_parent = QLineEdit(s.get("parent") or "")
         self.ed_parent.setPlaceholderText("e.g. parent crystal of a lamella")
         self.ed_notes = QPlainTextEdit(s.get("notes") or "")
         self.ed_notes.setMaximumHeight(70)
         for lab, w in (("Name", self.ed_name), ("Type", self.cb_type), ("Material", self.ed_mat),
                        ("Substrate (films)", self.ed_sub), ("Orientation", self.ed_or),
-                       ("Thickness (nm)", self.ed_t), ("Parent sample", self.ed_parent), ("Notes", self.ed_notes)):
+                       ("Thickness (nm)", self.ed_t), ("Sample series", self.ed_series),
+                       ("Parent sample", self.ed_parent), ("Notes", self.ed_notes)):
             form.addRow(lab, w)
         if s.get("elab_id"):
             form.addRow("elabFTW", QLabel(f"{s.get('elab_kind')} #{s['elab_id']}, modified {s.get('elab_modified')}"))
@@ -294,6 +248,7 @@ class SampleDialog(QDialog):
                                   substrate=self.ed_sub.text().strip() or None,
                                   orientation=self.ed_or.text().strip() or None,
                                   thickness_nm=float(t) if t else None,
+                                  series=self.ed_series.text().strip() or None,
                                   parent=self.ed_parent.text().strip() or None,
                                   notes=self.ed_notes.toPlainText().strip() or None)
             old = self.db.get_params(self.name)
@@ -432,7 +387,14 @@ class DatabaseTab(QWidget):
         b_db.clicked.connect(self.on_change_db)
         b_reload = QPushButton("Reload")
         b_reload.clicked.connect(self.reload)
-        lay.addWidget(group("Database", [self.lbl_db, hbox(b_db, b_reload)]))
+        b_move = QPushButton("Move database to the archive drive …")
+        b_move.setToolTip("Copies the database to a shared folder (e.g. on the chair drive) and uses it from there")
+        b_move.clicked.connect(self.on_move_db)
+        self.lbl_arch = info_label("")
+        b_arch = QPushButton("Change archive folder …")
+        b_arch.clicked.connect(self.on_archive_root)
+        lay.addWidget(group("Database", [self.lbl_db, hbox(b_db, b_reload), b_move]))
+        lay.addWidget(group("Archive of evaluated data", [self.lbl_arch, b_arch]))
 
         self.cb_view = combo(["per measurement", "per sample"])
         self.cb_view.setToolTip("per sample: one row per sample, results as '<technique>: <quantity>' "
@@ -545,6 +507,8 @@ class DatabaseTab(QWidget):
             db = current_db()
             self.full = db.table()
             self.lbl_db.setText(f"{db.path}<br>{len(db.sample_names())} samples, {len(self.full)} measurements")
+            ar_root = archive_root(self, ask=False)
+            self.lbl_arch.setText(ar_root or "not set (asked at the first archiving)")
             last = db.get_meta("elab_last_sync")
             self.lbl_sync.setText(("not configured" if not elab.is_configured() else
                                    f"last sync: {last or 'never'}"))
@@ -872,6 +836,42 @@ class DatabaseTab(QWidget):
         p, _ = QFileDialog.getSaveFileName(self, "Export table", str(Path.home() / "database.csv"), "CSV (*.csv)")
         if p:
             self.model.df.drop(columns=["ids"], errors="ignore").to_csv(p, index=False)
+
+    def on_archive_root(self):
+        cur = archive_root(self, ask=False) or ("G:\\" if Path("G:\\").exists() else str(Path.home()))
+        d = QFileDialog.getExistingDirectory(self, "Archive folder for evaluated data", cur)
+        if d:
+            settings().setValue("archive_root", d)
+            self.reload()
+
+    def on_move_db(self):
+        """Copy the database into a shared folder and switch to the copy."""
+        start = archive_root(self, ask=False) or str(Path.home())
+        d = QFileDialog.getExistingDirectory(self, "Folder for the shared database", start)
+        if not d:
+            return
+        db = current_db()
+        target = Path(d) / "evalprog.sqlite"
+        if target.resolve() == Path(db.path).resolve():
+            return
+        try:
+            if target.exists():
+                if QMessageBox.question(self, "Database exists",
+                                        f"{target} exists already.\nUse that database from now on? "
+                                        f"(Your current database is left untouched.)") != QMessageBox.Yes:
+                    return
+            else:
+                db.copy_to(target)
+        except Exception as exc:
+            show_error(self, "Move database", exc)
+            return
+        settings().setValue("db_path", str(target))
+        BUS.changed.emit()
+        QMessageBox.information(
+            self, "Database moved",
+            f"The program now uses\n{target}\n\nThe previous file {db.path} is unchanged (backup). "
+            "Several people can use the shared database one after the other; avoid saving from two "
+            "computers at the same time.")
 
     def on_change_db(self):
         p, _ = QFileDialog.getSaveFileName(self, "Database file (existing or new)", str(current_db().path),
