@@ -1260,7 +1260,8 @@ def export_comparison(lc: dict, dpi: int = 200) -> str:
                      [(pname, punit, "", dep["x"].to_numpy()), (ylabel, unit_o, where, dep["y"].to_numpy()),
                       ("B", "T", "", dep["B [Oe]"].to_numpy() / OE_PER_T), ("File", "", "", dep["File"].to_numpy())])
     img = img_dir(first, "comparison") / f"{base}.png"
-    save_figure(img, dpi, plot_comparison, *lc["args"], figsize=(13, 6))
+    save_figure(img, dpi, plot_comparison, *lc["args"], **lc.get("kw", {}),
+                figsize=(13, 6) if lc.get("kw", {}).get("show_right", True) else (9, 6))
     return base
 
 
@@ -1486,11 +1487,19 @@ def plot_hall(fig: Figure, items: list, unit: str, bmin_T: float, col: str):
 
 
 def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: str, offset: float,
-                    branches: str, dep: pd.DataFrame, fit, loglog: bool, b0_oe):
+                    branches: str, dep: pd.DataFrame, fit, loglog: bool, b0_oe,
+                    right: dict | None = None, show_right: bool = True):
+    """``right``: second signal on a right y-axis of the left plot (dict curves, unit, ylabel;
+    same colours, thinner and semi-transparent); ``show_right``: show the right plot
+    (values vs. parameter) or give the whole width to the left plot."""
     fig.clear()
-    gs = fig.add_gridspec(1, 2, width_ratios=[1.6, 1])
-    ax1 = fig.add_subplot(gs[0])
-    ax2 = fig.add_subplot(gs[1])
+    if show_right:
+        gs = fig.add_gridspec(1, 2, width_ratios=[1.6, 1])
+        ax1 = fig.add_subplot(gs[0])
+        ax2 = fig.add_subplot(gs[1])
+    else:
+        ax1 = fig.add_subplot()
+        ax2 = None
     pname, punit = PARAMS[param]
 
     ps = np.array([c["p"] if c["p"] is not None else np.nan for c in curves], float)
@@ -1516,6 +1525,15 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
     ax1.set_xlabel("Magnetic field [T]")
     ax1.set_ylabel(f"{ylabel} [{unit}]" + (f"  (+ offset {offset:g})" if offset else ""))
     ax1.grid(True, alpha=0.3)
+    if right and right.get("curves"):
+        axr = ax1.twinx()
+        for k, c in enumerate(right["curves"]):
+            color = CMAP(norm(ps[k])) if use_cbar and k < len(ps) and np.isfinite(ps[k])                 else CMAP(k / max(1, len(right["curves"]) - 1))
+            for br, ls in (("down", "-"), ("up", "--")):
+                if branches in ("both", br):
+                    m = c[BRANCH] == br
+                    axr.plot(c["B"][m] / OE_PER_T, c["y"][m], ls, color=color, lw=0.8, alpha=0.55)
+        axr.set_ylabel(f"{right['ylabel']} [{right['unit']}]  (thin, right axis)")
     if use_cbar:
         sm = ScalarMappable(norm=norm, cmap=CMAP)
         sm.set_array([])
@@ -1524,6 +1542,8 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
         ax1.legend(fontsize=7, ncol=1 if len(curves) <= 6 else 2)
     if branches == "both":
         ax1.set_title("solid: down,  dashed: up", fontsize=9)
+    if ax2 is None:
+        return
 
     if dep is not None and len(dep):
         x = dep["x"].to_numpy(float)
@@ -1561,11 +1581,11 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
         ax2.text(0.5, 0.5, "no parameter values\nfor this plot", ha="center", va="center", color="0.55")
 
 
-def save_figure(path: Path, dpi: int, draw, *args, figsize=(8, 7)):
+def save_figure(path: Path, dpi: int, draw, *args, figsize=(8, 7), **kw):
     fig = Figure(figsize=figsize, layout="constrained")
     FigureCanvasAgg(fig)
     with MPL_LOCK:
-        draw(fig, *args)
+        draw(fig, *args, **kw)
         fig.savefig(fit_path(path), dpi=dpi, bbox_inches="tight")
 
 

@@ -113,7 +113,13 @@ def test_harmonics_tab(window, tmp_path):
     assert all(r.hall for r in tab.sweeps.values())
     tab.list_cmp.selectAll()
     tab.on_compare()
+    tab.cb_cmp_sig2.setCurrentIndex(1)           # second signal on a right y-axis (replots)
+    assert len(tab.plot_cmp.figure.axes) >= 3    # left, right axis, right plot (+ colour bar)
+    tab.chk_right_plot.setChecked(False)         # right plot off
+    assert tab._last_cmp["kw"]["show_right"] is False
     tab.on_compare_save()
+    tab.chk_right_plot.setChecked(True)
+    tab.cb_cmp_sig2.setCurrentIndex(0)
     import sys
     errors = []
     old_hook, sys.excepthook = sys.excepthook, lambda *a: errors.append(a[1])

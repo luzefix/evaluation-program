@@ -238,6 +238,14 @@ class HarmonicsTab(QWidget):
         self.rb_b0.setChecked(True)
         self.sp_cmp_b0 = spin(1.0, -100, 100, 3, 0.5, " T")
         self.chk_loglog = QCheckBox("log-log + power-law fit")
+        self.chk_right_plot = QCheckBox("Right plot")
+        self.chk_right_plot.setChecked(True)
+        self.chk_right_plot.setToolTip("Values vs. parameter (right plot); off: the left plot uses the whole width")
+        self.cb_cmp_sig2 = combo(["off"] + list(hh.VOLTAGE_COLS))
+        self.cb_cmp_sig2.setToolTip("Second signal on a right y-axis of the left plot "
+                                    "(same component, quantity and normalisation)")
+        for w in (self.chk_right_plot, self.cb_cmp_sig2):
+            (w.toggled if isinstance(w, QCheckBox) else w.currentIndexChanged).connect(self._replot_compare)
         b_plot, b_save = QPushButton("Plot"), QPushButton("Save")
         b_plot.clicked.connect(self.on_compare)
         b_save.clicked.connect(self.on_compare_save)
@@ -246,7 +254,8 @@ class HarmonicsTab(QWidget):
                           hbox("Signal", self.cb_cmp_sig, "Component", self.cb_cmp_comp, "Quantity", self.cb_cmp_q),
                           hbox("Normalisation", self.cb_cmp_norm, "n =", self.sp_cmp_n, "Colour/x", self.cb_cmp_param,
                                "Branches", self.cb_cmp_branch, "Offset", self.sp_cmp_off),
-                          hbox("Right:", self.rb_b0, self.sp_cmp_b0, self.rb_max, self.chk_loglog, b_plot, b_save)],
+                          hbox("Left plot, right y-axis:", self.cb_cmp_sig2, self.chk_right_plot),
+                          hbox("Right plot:", self.rb_b0, self.sp_cmp_b0, self.rb_max, self.chk_loglog, b_plot, b_save)],
                          self.plot_cmp)
 
     # ================================================================ helpers
@@ -651,10 +660,19 @@ class HarmonicsTab(QWidget):
         fit = hh.power_fit(dep["x"].to_numpy(float), dep["y"].to_numpy(float)) if loglog and len(dep) else None
         ylabel = hh.comparison_ylabel(col, comp, quantity)
         args = (curves, unit, ylabel, param, offset, self.cb_cmp_branch.currentText(), dep, fit, loglog, b0)
+        kw = {"show_right": self.chk_right_plot.isChecked()}
+        col2 = self.cb_cmp_sig2.currentText()
+        if col2 != "off" and col2 != col:
+            curves2, unit2, skipped2 = hh.build_comparison(sel, col2, comp, quantity, norm, n, param)
+            for sk in skipped2:
+                self.log(f"  WARNING: right axis, skipped – {sk}")
+            if curves2:
+                kw["right"] = {"curves": curves2, "unit": unit2,
+                               "ylabel": hh.comparison_ylabel(col2, comp, quantity)}
         with hh.MPL_LOCK:
-            hh.plot_comparison(self.plot_cmp.figure, *args)
+            hh.plot_comparison(self.plot_cmp.figure, *args, **kw)
         self.plot_cmp.draw()
-        self._last_cmp = {"args": args, "col": col, "comp": comp, "quantity": quantity, "norm": norm,
+        self._last_cmp = {"args": args, "kw": kw, "col": col, "comp": comp, "quantity": quantity, "norm": norm,
                           "param": param, "first": sel[0], "n": n}
         pname, punit = hh.PARAMS[param]
         self.log(f"Comparison: {len(curves)} curves, {ylabel} [{unit}], colour/x = {pname}")
@@ -668,6 +686,11 @@ class HarmonicsTab(QWidget):
         Ts = [r.T_K for r in sel if r.T_K is not None]
         if param != "T" and Ts and max(Ts) - min(Ts) > 1.0:
             self.log(f"  Note: temperatures differ by {max(Ts) - min(Ts):.2f} K.")
+
+    def _replot_compare(self, *_):
+        """Right axis / right plot toggled: redraw if a comparison is shown."""
+        if self._last_cmp and self._selected(self.list_cmp):
+            self.on_compare()
 
     def on_compare_save(self):
         if not self._last_cmp:
