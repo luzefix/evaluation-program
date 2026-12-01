@@ -143,6 +143,11 @@ def test_append_result(tmp_path, monkeypatch):
     assert patch[0] == "PATCH" and body.startswith("<p>old</p>")
     assert "app/download.php?" in body and "f=ab%2Fabc.png" in body and "3.95 ± 0.002" in body
     assert "after anneal" in body
+    # parameters/details only inside a collapsed accordion; heading, comment and figure stay visible
+    det = body[body.index("<details"):body.index("</details>")]
+    assert "<summary>Parameters and details</summary>" in det
+    assert "3.95 ± 0.002" in det and "Added by Evaluation Program" in det
+    assert "<img" not in det and "after anneal" not in det and "<img" in body
 
 
 def test_create_experiment(monkeypatch):

@@ -276,19 +276,24 @@ def results_html(title: str, rows, comment: str = "", image_url: str | None = No
     if image_url:
         out.append(f'<p><img src="{esc(image_url)}" alt="{esc(title)}" width="700" /></p>')
     rows = list(rows)
+    # parameters and details only in a collapsed accordion, so the entry stays short
+    # (TinyMCE accordion = <details class="mce-accordion"><summary>)
+    det = []
     if rows:
-        out.append("<table><tbody><tr><td><strong>Quantity</strong></td><td><strong>Value</strong></td>"
+        det.append("<table><tbody><tr><td><strong>Quantity</strong></td><td><strong>Value</strong></td>"
                    "<td><strong>Unit</strong></td></tr>")
         for q, v, e, u in rows:
             if isinstance(v, float):
                 val = f"{v:.5g}" + (f" ± {e:.2g}" if isinstance(e, float) and e == e else "")
             else:
                 val = str(v)
-            out.append(f"<tr><td>{esc(str(q))}</td><td>{esc(val)}</td><td>{esc(u or '')}</td></tr>")
-        out.append("</tbody></table>")
+            det.append(f"<tr><td>{esc(str(q))}</td><td>{esc(val)}</td><td>{esc(u or '')}</td></tr>")
+        det.append("</tbody></table>")
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    out.append(f"<p><em>Added by Evaluation Program, {stamp}" + (f", data: {esc(source)}" if source else "")
+    det.append(f"<p><em>Added by Evaluation Program, {stamp}" + (f", data: {esc(source)}" if source else "")
                + "</em></p>")
+    out.append('<details class="mce-accordion"><summary>Parameters and details</summary>\n'
+               + "\n".join(det) + "\n</details>")
     return "\n".join(out)
 
 
