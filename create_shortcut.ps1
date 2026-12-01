@@ -5,6 +5,7 @@ $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desktop 
 $lnk.TargetPath = Join-Path $here "EvalProg.bat"
 $lnk.WorkingDirectory = $here
 $lnk.WindowStyle = 7
+$lnk.IconLocation = (Join-Path $here "assets/evalprog.ico") + ",0"
 $lnk.Description = "Evaluation program (thin films)"
 $lnk.Save()
 Write-Host "Shortcut created: $desktop\Evaluation Program.lnk"
