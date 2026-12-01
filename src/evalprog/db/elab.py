@@ -174,6 +174,10 @@ class Client:
     def upload(self, kind: str, eid: int, path, comment: str = "") -> dict:
         """Attach a file to an entry; returns the upload record (id, long_name, storage, ...)."""
         p = Path(path)
+        # the lab book is for visualisation only: figures yes, data files no (they go to the chair drive)
+        if p.suffix.lower() not in UPLOAD_SUFFIXES or p.stat().st_size > MAX_UPLOAD_BYTES:
+            raise ValueError(f"{p.name}: only figures (PNG/JPG/SVG, up to {MAX_UPLOAD_BYTES // 1024 // 1024} MB) "
+                             "are uploaded to the lab book; data files belong on the chair drive.")
         boundary = "----evalprog" + os.urandom(8).hex()
         parts = []
         for name, value in (("comment", comment),):
@@ -241,6 +245,8 @@ class Client:
         self._request("PATCH", f"{kind}/{int(eid)}", data, "application/json")
 
 
+UPLOAD_SUFFIXES = (".png", ".jpg", ".jpeg", ".svg")
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 LOCATION_MARK = "Data location (Evaluation Program):"
 LOCATION_RE = re.compile(r"<p[^>]*>\s*<strong>\s*Data location \(Evaluation Program\):\s*</strong>.*?</p>",
                          re.S | re.I)

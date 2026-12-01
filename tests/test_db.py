@@ -251,3 +251,11 @@ def test_migration_and_copy(tmp_path):
     db.update_sample("CIO1", series="CIO")
     db.copy_to(tmp_path / "share" / "copy.sqlite")
     assert Database(tmp_path / "share" / "copy.sqlite").get_sample("CIO1")["series"] == "CIO"
+
+
+def test_labbook_rejects_data_files(tmp_path):
+    c = elab.Client({"url": "https://elab.test", "api_key": "k"})
+    f = tmp_path / "curves.csv"
+    f.write_text("a,b"+chr(10)+"1,2"+chr(10))
+    with pytest.raises(ValueError, match="chair drive"):
+        c.upload("experiments", 7, f)
