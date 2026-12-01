@@ -339,3 +339,9 @@ schtasks /Create /SC DAILY /ST 07:00 /TN evalprog-elab /TR "pythonw -m evalprog.
 ```
 
 `pip install elabapi-python` uses the official client; without it plain HTTPS requests are made.
+
+## Start with a double-click (Windows)
+
+Double-click `EvalProg.bat` (starts without a console window, uses the `pythonw` on the PATH that has
+PySide6 installed). `create_shortcut.ps1` (right-click → Run with PowerShell) puts a shortcut on the desktop.
+If the program does not open, start it once with `python run.py` in a terminal to see the error.
