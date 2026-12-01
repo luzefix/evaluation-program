@@ -114,6 +114,20 @@ def test_harmonics_tab(window, tmp_path):
     tab.list_cmp.selectAll()
     tab.on_compare()
     tab.on_compare_save()
+    import sys
+    errors = []
+    old_hook, sys.excepthook = sys.excepthook, lambda *a: errors.append(a[1])
+    try:
+        assert tab.rb_rh.isChecked() or tab.rb_sym.isChecked()
+        for rb in (tab.rb_rh, tab.rb_raw, tab.rb_sym, tab.rb_rh):
+            rb.setChecked(True)
+        for i in range(tab.cb_quant.count()):
+            tab.cb_quant.setCurrentIndex(i)
+        tab.cb_harm.setCurrentIndex(tab.cb_harm.count() - 1)
+        tab.chk_err.setChecked(True)
+    finally:
+        sys.excepthook = old_hook
+    assert not errors, errors
     tab.rb_raw.setChecked(True)
     assert (tmp_path / "output").is_dir()
     from evalprog.gui.db_widgets import current_db

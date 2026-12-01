@@ -135,11 +135,11 @@ class HarmonicsTab(QWidget):
         self.cb_quant.currentIndexChanged.connect(self._update_preview)
         self.cb_harm.currentIndexChanged.connect(self._update_preview)
         self.rb_rh.toggled.connect(self._update_preview)
-        self.rb_rh.setChecked(True)
         self.cb_prev_file.currentIndexChanged.connect(self._on_prev_file)
         self.cb_prev_col.currentIndexChanged.connect(self._update_preview)
         self.rb_sym.toggled.connect(self._update_preview)
         self.plot_prev = PlotWidget()
+        self.rb_rh.setChecked(True)      # after plot_prev exists (the toggle redraws the preview)
         return self._tab([hbox("Measurement", self.cb_prev_file, "Signal", self.cb_prev_col,
                                self.rb_sym, self.rb_raw, self.rb_rh),
                                hbox("Quantity", self.cb_quant, "Harmonic", self.cb_harm, "Data", self.cb_data, self.chk_err)], self.plot_prev)
