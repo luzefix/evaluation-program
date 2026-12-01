@@ -55,6 +55,27 @@ except ImportError:  # older matplotlib
     _VIRIDIS = _cm.get_cmap("viridis")
 CMAP = ListedColormap(_VIRIDIS(np.linspace(0.0, 0.9, 256)))  # without the pale yellow
 
+COLORMAPS = ["viridis", "plasma", "inferno", "magma", "cividis", "turbo", "coolwarm", "Spectral",
+             "jet", "rainbow", "Blues", "Reds", "Greens", "tab10"]
+LINESTYLES = {"solid": "-", "dashed": "--", "dotted": ":", "dash-dot": "-."}
+
+
+def get_cmap(name: str = "viridis", reverse: bool = False):
+    """Colour map for the comparison; 'viridis' without the pale yellow end (default)."""
+    if name == "viridis":
+        cm = CMAP
+    else:
+        try:
+            cm = _colormaps[name]
+        except (NameError, KeyError):
+            from matplotlib import cm as _cm
+            cm = _cm.get_cmap(name)
+    return cm.reversed() if reverse else cm
+
+
+DEFAULT_STYLE = {"cmap": "viridis", "reverse": False, "lw": 1.3, "ls": "solid",
+                 "same_updown": False, "lw_up": 1.3, "ls_up": "dashed"}
+
 # ============================================================
 # Constants
 # ============================================================
@@ -1488,10 +1509,18 @@ def plot_hall(fig: Figure, items: list, unit: str, bmin_T: float, col: str):
 
 def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: str, offset: float,
                     branches: str, dep: pd.DataFrame, fit, loglog: bool, b0_oe,
-                    right: dict | None = None, show_right: bool = True):
+                    right: dict | None = None, show_right: bool = True, style: dict | None = None):
     """``right``: second signal on a right y-axis of the left plot (dict curves, unit, ylabel;
     same colours, thinner and semi-transparent); ``show_right``: show the right plot
-    (values vs. parameter) or give the whole width to the left plot."""
+    (values vs. parameter) or give the whole width to the left plot.
+    ``style``: colour map, line width and style (see DEFAULT_STYLE); up and down share the
+    down settings if ``same_updown``."""
+    st = {**DEFAULT_STYLE, **(style or {})}
+    cmap = get_cmap(st["cmap"], st["reverse"])
+    ls_dn = LINESTYLES.get(st["ls"], "-")
+    lw_dn = float(st["lw"])
+    ls_up = ls_dn if st["same_updown"] else LINESTYLES.get(st["ls_up"], "--")
+    lw_up = lw_dn if st["same_updown"] else float(st["lw_up"])
     fig.clear()
     if show_right:
         gs = fig.add_gridspec(1, 2, width_ratios=[1.6, 1])
@@ -1507,19 +1536,19 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
     norm = Normalize(np.nanmin(ps), np.nanmax(ps)) if use_cbar else None
     for k, c in enumerate(curves):
         if use_cbar and np.isfinite(ps[k]):
-            color = CMAP(norm(ps[k]))
+            color = cmap(norm(ps[k]))
         else:
-            color = CMAP(k / max(1, len(curves) - 1))
+            color = cmap(k / max(1, len(curves) - 1))
         if c["p"] is not None and param != "idx":
             lab = f"{c['p']:g} {punit}".strip()
         else:
             lab = c["res"].path.stem
         first = True
-        for br, ls in (("down", "-"), ("up", "--")):
+        for br, ls, lw in (("down", ls_dn, lw_dn), ("up", ls_up, lw_up)):
             if branches not in ("both", br):
                 continue
             m = c[BRANCH] == br
-            ax1.plot(c["B"][m] / OE_PER_T, c["y"][m] + k * offset, ls, color=color, lw=1.3,
+            ax1.plot(c["B"][m] / OE_PER_T, c["y"][m] + k * offset, ls, color=color, lw=lw,
                      label=lab if first else None)
             first = False
     ax1.set_xlabel("Magnetic field [T]")
@@ -1528,20 +1557,21 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
     if right and right.get("curves"):
         axr = ax1.twinx()
         for k, c in enumerate(right["curves"]):
-            color = CMAP(norm(ps[k])) if use_cbar and k < len(ps) and np.isfinite(ps[k])                 else CMAP(k / max(1, len(right["curves"]) - 1))
-            for br, ls in (("down", "-"), ("up", "--")):
+            color = cmap(norm(ps[k])) if use_cbar and k < len(ps) and np.isfinite(ps[k])                 else cmap(k / max(1, len(right["curves"]) - 1))
+            for br, ls, lw in (("down", ls_dn, lw_dn), ("up", ls_up, lw_up)):
                 if branches in ("both", br):
                     m = c[BRANCH] == br
-                    axr.plot(c["B"][m] / OE_PER_T, c["y"][m], ls, color=color, lw=0.8, alpha=0.55)
+                    axr.plot(c["B"][m] / OE_PER_T, c["y"][m], ls, color=color, lw=0.6 * lw, alpha=0.55)
         axr.set_ylabel(f"{right['ylabel']} [{right['unit']}]  (thin, right axis)")
     if use_cbar:
-        sm = ScalarMappable(norm=norm, cmap=CMAP)
+        sm = ScalarMappable(norm=norm, cmap=cmap)
         sm.set_array([])
         fig.colorbar(sm, ax=ax1, label=f"{pname} [{punit}]" if punit else pname, pad=0.01)
     if len(curves) <= 12:
         ax1.legend(fontsize=7, ncol=1 if len(curves) <= 6 else 2)
-    if branches == "both":
-        ax1.set_title("solid: down,  dashed: up", fontsize=9)
+    if branches == "both" and not st["same_updown"]:
+        names = {v: k for k, v in LINESTYLES.items()}
+        ax1.set_title(f"{names.get(ls_dn, ls_dn)}: down,  {names.get(ls_up, ls_up)}: up", fontsize=9)
     if ax2 is None:
         return
 

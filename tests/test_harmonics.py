@@ -104,3 +104,21 @@ def test_long_paths_are_shortened(tmp_path):
     f.write_bytes(b"x")                       # must be creatable
     other = hh.fit_path(d / f"{stem}_ImZ_1st_Harm_uOhm_cm_sym_antisym.png")
     assert other != f
+
+
+def test_comparison_style():
+    from matplotlib.figure import Figure
+    res = type("R", (), {"path": __import__("pathlib").Path("x.txt")})()
+    B = np.array([-1e4, 0.0, 1e4, 1e4, 0.0, -1e4])
+    br = np.array(["down"] * 3 + ["up"] * 3)
+    curves = [{"res": res, "B": B, hh.BRANCH: br, "y": B * (k + 1), "p": float(k)} for k in range(3)]
+    for same in (True, False):
+        fig = Figure()
+        hh.plot_comparison(fig, curves, "V", "S", "T", 0.0, "both", None, None, False, None,
+                           show_right=False, style={"cmap": "plasma", "ls": "dotted", "lw": 3.0,
+                                                    "same_updown": same, "ls_up": "dash-dot", "lw_up": 1.0})
+        lines = fig.axes[0].lines
+        up = lines[1]
+        assert lines[0].get_linestyle() == ":" and lines[0].get_linewidth() == 3.0
+        assert (up.get_linestyle() == ":" and up.get_linewidth() == 3.0) if same else \
+            (up.get_linestyle() == "-." and up.get_linewidth() == 1.0)

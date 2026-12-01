@@ -115,6 +115,13 @@ def test_harmonics_tab(window, tmp_path):
     tab.on_compare()
     tab.cb_cmp_sig2.setCurrentIndex(1)           # second signal on a right y-axis (replots)
     assert len(tab.plot_cmp.figure.axes) >= 3    # left, right axis, right plot (+ colour bar)
+    tab.cb_cmap.setCurrentText("plasma")         # colours / line style (replots)
+    tab.sp_lw.setValue(2.5)
+    tab.cb_ls.setCurrentText("dotted")
+    tab.chk_same_ud.setChecked(True)
+    assert not tab.cb_ls_up.isEnabled() and tab._last_cmp["kw"]["style"]["cmap"] == "plasma"
+    assert tab._last_cmp["kw"]["style"]["same_updown"] and tab._last_cmp["kw"]["style"]["lw"] == 2.5
+    tab.chk_same_ud.setChecked(False)
     tab.chk_right_plot.setChecked(False)         # right plot off
     assert tab._last_cmp["kw"]["show_right"] is False
     tab.on_compare_save()

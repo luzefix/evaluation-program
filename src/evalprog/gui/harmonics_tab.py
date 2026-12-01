@@ -244,6 +244,23 @@ class HarmonicsTab(QWidget):
         self.cb_cmp_sig2 = combo(["off"] + list(hh.VOLTAGE_COLS))
         self.cb_cmp_sig2.setToolTip("Second signal on a right y-axis of the left plot "
                                     "(same component, quantity and normalisation)")
+        self.cb_cmap = combo(hh.COLORMAPS, "viridis")
+        self.chk_cmap_rev = QCheckBox("reversed")
+        self.sp_lw = spin(1.3, 0.2, 10, 1, 0.1)
+        self.cb_ls = combo(hh.LINESTYLES, "solid")
+        self.chk_same_ud = QCheckBox("up = down")
+        self.chk_same_ud.setToolTip("Same line style and width for up and down sweep "
+                                    "(off: separate settings for up, drawn in the same colour)")
+        self.sp_lw_up = spin(1.3, 0.2, 10, 1, 0.1)
+        self.cb_ls_up = combo(hh.LINESTYLES, "dashed")
+        self.chk_same_ud.toggled.connect(self._sync_cmp_style)
+        self._sync_cmp_style()
+        for w in (self.cb_cmap, self.cb_ls, self.cb_ls_up):
+            w.currentIndexChanged.connect(self._replot_compare)
+        for w in (self.sp_lw, self.sp_lw_up):
+            w.valueChanged.connect(self._replot_compare)
+        for w in (self.chk_cmap_rev, self.chk_same_ud):
+            w.toggled.connect(self._replot_compare)
         for w in (self.chk_right_plot, self.cb_cmp_sig2):
             (w.toggled if isinstance(w, QCheckBox) else w.currentIndexChanged).connect(self._replot_compare)
         b_plot, b_save = QPushButton("Plot"), QPushButton("Save")
@@ -255,6 +272,8 @@ class HarmonicsTab(QWidget):
                           hbox("Normalisation", self.cb_cmp_norm, "n =", self.sp_cmp_n, "Colour/x", self.cb_cmp_param,
                                "Branches", self.cb_cmp_branch, "Offset", self.sp_cmp_off),
                           hbox("Left plot, right y-axis:", self.cb_cmp_sig2, self.chk_right_plot),
+                          hbox("Colours", self.cb_cmap, self.chk_cmap_rev, "Line", self.cb_ls, "width", self.sp_lw,
+                               self.chk_same_ud, "Up:", self.cb_ls_up, "width", self.sp_lw_up),
                           hbox("Right plot:", self.rb_b0, self.sp_cmp_b0, self.rb_max, self.chk_loglog, b_plot, b_save)],
                          self.plot_cmp)
 
@@ -660,7 +679,7 @@ class HarmonicsTab(QWidget):
         fit = hh.power_fit(dep["x"].to_numpy(float), dep["y"].to_numpy(float)) if loglog and len(dep) else None
         ylabel = hh.comparison_ylabel(col, comp, quantity)
         args = (curves, unit, ylabel, param, offset, self.cb_cmp_branch.currentText(), dep, fit, loglog, b0)
-        kw = {"show_right": self.chk_right_plot.isChecked()}
+        kw = {"show_right": self.chk_right_plot.isChecked(), "style": self._cmp_style()}
         col2 = self.cb_cmp_sig2.currentText()
         if col2 != "off" and col2 != col:
             curves2, unit2, skipped2 = hh.build_comparison(sel, col2, comp, quantity, norm, n, param)
@@ -686,6 +705,16 @@ class HarmonicsTab(QWidget):
         Ts = [r.T_K for r in sel if r.T_K is not None]
         if param != "T" and Ts and max(Ts) - min(Ts) > 1.0:
             self.log(f"  Note: temperatures differ by {max(Ts) - min(Ts):.2f} K.")
+
+    def _cmp_style(self) -> dict:
+        return {"cmap": self.cb_cmap.currentText(), "reverse": self.chk_cmap_rev.isChecked(),
+                "lw": self.sp_lw.value(), "ls": self.cb_ls.currentText(),
+                "same_updown": self.chk_same_ud.isChecked(),
+                "lw_up": self.sp_lw_up.value(), "ls_up": self.cb_ls_up.currentText()}
+
+    def _sync_cmp_style(self, *_):
+        for w in (self.cb_ls_up, self.sp_lw_up):
+            w.setEnabled(not self.chk_same_ud.isChecked())
 
     def _replot_compare(self, *_):
         """Right axis / right plot toggled: redraw if a comparison is shown."""
