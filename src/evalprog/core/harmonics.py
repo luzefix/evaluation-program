@@ -73,8 +73,40 @@ def get_cmap(name: str = "viridis", reverse: bool = False):
     return cm.reversed() if reverse else cm
 
 
+LEGEND_POSITIONS = {"auto": "best", "upper right": "upper right", "upper left": "upper left",
+                    "lower right": "lower right", "lower left": "lower left", "center left": "center left",
+                    "center right": "center right", "outside right": "outside", "off": None}
+LEGEND_FIELDS = {"param": "colour/x parameter", "orientation": "orientation (H, j)", "T": "temperature",
+                 "I": "current", "f": "frequency", "angle": "angle", "file": "file name"}
+
 DEFAULT_STYLE = {"cmap": "viridis", "reverse": False, "lw": 1.3, "ls": "solid",
-                 "same_updown": False, "lw_up": 1.3, "ls_up": "dashed"}
+                 "same_updown": False, "lw_up": 1.3, "ls_up": "dashed",
+                 "legend": "auto", "legend_size": 7.0, "legend_fields": ["param"]}
+
+
+def curve_label(c: dict, param: str, fields) -> str:
+    """Legend text of one curve from the chosen fields (see LEGEND_FIELDS)."""
+    res = c["res"]
+    parts = []
+    for f in fields:
+        if f == "param" and c.get("p") is not None and param != "idx":
+            name, unit = PARAMS[param]
+            parts.append(f"{c['p']:g} {unit}".strip())
+        elif f == "orientation":
+            o = getattr(res, "orientation", None)
+            if o is not None and o.label():
+                parts.append(o.label())
+        elif f == "T" and getattr(res, "T_K", None) is not None:
+            parts.append(f"{res.T_K:.3g} K")
+        elif f == "I" and getattr(res, "current_A", None):
+            parts.append(f"{res.current_A * 1e6:.3g} µA")
+        elif f == "f" and getattr(res, "f_Hz", None):
+            parts.append(f"{res.f_Hz:g} Hz")
+        elif f == "angle" and getattr(res, "angle", None) is not None:
+            parts.append(f"{res.angle:g}°")
+        elif f == "file":
+            parts.append(res.path.stem)
+    return ", ".join(parts) or res.path.stem
 
 # ============================================================
 # Constants
@@ -1747,10 +1779,7 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
             color = cmap(norm(ps[k]))
         else:
             color = cmap(k / max(1, len(curves) - 1))
-        if c["p"] is not None and param != "idx":
-            lab = f"{c['p']:g} {punit}".strip()
-        else:
-            lab = c["res"].path.stem
+        lab = curve_label(c, param, st["legend_fields"])
         first = True
         for br, ls, lw in (("down", ls_dn, lw_dn), ("up", ls_up, lw_up)):
             if branches not in ("both", br):
@@ -1775,8 +1804,11 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
         sm = ScalarMappable(norm=norm, cmap=cmap)
         sm.set_array([])
         fig.colorbar(sm, ax=ax1, label=f"{pname} [{punit}]" if punit else pname, pad=0.01)
-    if len(curves) <= 12:
-        ax1.legend(fontsize=7, ncol=1 if len(curves) <= 6 else 2)
+    pos = LEGEND_POSITIONS.get(st["legend"], "best")
+    if pos is not None and (st["legend"] != "auto" or len(curves) <= 12):
+        kw = dict(loc="center left", bbox_to_anchor=(1.02, 0.5), borderaxespad=0) if pos == "outside" \
+            else dict(loc=pos)
+        ax1.legend(fontsize=float(st["legend_size"]), ncol=1 if len(curves) <= 6 else 2, **kw)
     if branches == "both" and not st["same_updown"]:
         names = {v: k for k, v in LINESTYLES.items()}
         ax1.set_title(f"{names.get(ls_dn, ls_dn)}: down,  {names.get(ls_up, ls_up)}: up", fontsize=9)

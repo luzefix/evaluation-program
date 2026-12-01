@@ -248,6 +248,26 @@ class HarmonicsTab(QWidget):
         self.cb_cmp_sig2 = combo(["off"] + list(hh.VOLTAGE_COLS))
         self.cb_cmp_sig2.setToolTip("Second signal on a right y-axis of the left plot "
                                     "(same component, quantity and normalisation)")
+        from PySide6.QtGui import QAction
+        from PySide6.QtWidgets import QMenu, QToolButton
+        self.cb_legend = combo(hh.LEGEND_POSITIONS, "auto")
+        self.sp_leg = spin(7, 3, 30, 1, 1)
+        self.btn_legtxt = QToolButton()
+        self.btn_legtxt.setText("Legend text")
+        self.btn_legtxt.setPopupMode(QToolButton.InstantPopup)
+        self.btn_legtxt.setToolTip("What the legend entries contain")
+        menu = QMenu(self.btn_legtxt)
+        self.act_leg = {}
+        for k, name in hh.LEGEND_FIELDS.items():
+            a = QAction(name, menu)
+            a.setCheckable(True)
+            a.setChecked(k == "param")
+            a.toggled.connect(self._replot_compare)
+            menu.addAction(a)
+            self.act_leg[k] = a
+        self.btn_legtxt.setMenu(menu)
+        self.cb_legend.currentIndexChanged.connect(self._replot_compare)
+        self.sp_leg.valueChanged.connect(self._replot_compare)
         self.cb_cmap = combo(hh.COLORMAPS, "viridis")
         self.chk_cmap_rev = QCheckBox("reversed")
         self.sp_lw = spin(1.3, 0.2, 10, 1, 0.1)
@@ -278,6 +298,7 @@ class HarmonicsTab(QWidget):
                           hbox("Left plot, right y-axis:", self.cb_cmp_sig2, self.chk_right_plot),
                           hbox("Colours", self.cb_cmap, self.chk_cmap_rev, "Line", self.cb_ls, "width", self.sp_lw,
                                self.chk_same_ud, "Up:", self.cb_ls_up, "width", self.sp_lw_up),
+                          hbox("Legend", self.cb_legend, "size", self.sp_leg, self.btn_legtxt),
                           hbox("Right plot:", self.rb_b0, self.sp_cmp_b0, self.rb_max, self.chk_loglog, b_plot, b_save)],
                          self.plot_cmp)
 
@@ -875,7 +896,9 @@ class HarmonicsTab(QWidget):
         return {"cmap": self.cb_cmap.currentText(), "reverse": self.chk_cmap_rev.isChecked(),
                 "lw": self.sp_lw.value(), "ls": self.cb_ls.currentText(),
                 "same_updown": self.chk_same_ud.isChecked(),
-                "lw_up": self.sp_lw_up.value(), "ls_up": self.cb_ls_up.currentText()}
+                "lw_up": self.sp_lw_up.value(), "ls_up": self.cb_ls_up.currentText(),
+                "legend": self.cb_legend.currentText(), "legend_size": self.sp_leg.value(),
+                "legend_fields": [k for k, a in self.act_leg.items() if a.isChecked()]}
 
     def _sync_cmp_style(self, *_):
         for w in (self.cb_ls_up, self.sp_lw_up):

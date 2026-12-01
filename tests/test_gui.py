@@ -139,6 +139,11 @@ def test_harmonics_tab(window, tmp_path):
     assert not tab.cb_ls_up.isEnabled() and tab._last_cmp["kw"]["style"]["cmap"] == "plasma"
     assert tab._last_cmp["kw"]["style"]["same_updown"] and tab._last_cmp["kw"]["style"]["lw"] == 2.5
     tab.chk_same_ud.setChecked(False)
+    tab.cb_legend.setCurrentText("lower left")   # legend position / size / text
+    tab.sp_leg.setValue(10)
+    tab.act_leg["orientation"].setChecked(True)
+    st = tab._last_cmp["kw"]["style"]
+    assert st["legend"] == "lower left" and st["legend_size"] == 10 and "orientation" in st["legend_fields"]
     tab.chk_right_plot.setChecked(False)         # right plot off
     assert tab._last_cmp["kw"]["show_right"] is False
     tab.on_compare_save()

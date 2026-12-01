@@ -167,3 +167,25 @@ def test_series_title(tmp_path):
     res[0].orientation = res[1].orientation = res[2].orientation = None
     assert hh.series_title(res).endswith("orientation not specified")
     assert hh.varying_parameters(res) == ["T"]
+
+
+def test_comparison_legend():
+    from matplotlib.figure import Figure
+    import pathlib
+    o = hh.Orientation(j_axis="a", H_axis="b")
+    res = type("R", (), {"path": pathlib.Path("x.txt"), "orientation": o, "T_K": 5.0, "current_A": 1e-5,
+                         "f_Hz": 317.0, "angle": 0.0})()
+    B = np.array([-1e4, 0.0, 1e4, 1e4, 0.0, -1e4])
+    br = np.array(["down"] * 3 + ["up"] * 3)
+    curves = [{"res": res, "B": B, hh.BRANCH: br, "y": B * (k + 1), "p": 5.0 + k} for k in range(2)]
+    assert hh.curve_label(curves[0], "T", ["param", "orientation"]) == "5 K, H ∥ b, j ∥ a"
+    assert hh.curve_label(curves[0], "T", ["T", "I", "f", "file"]) == "5 K, 10 µA, 317 Hz, x"
+    for pos in ("upper left", "outside right", "off"):
+        fig = Figure()
+        hh.plot_comparison(fig, curves, "V", "S", "T", 0.0, "both", None, None, False, None, show_right=False,
+                           style={"legend": pos, "legend_size": 11, "legend_fields": ["param", "orientation"]})
+        leg = fig.axes[0].get_legend()
+        if pos == "off":
+            assert leg is None
+        else:
+            assert leg.get_texts()[0].get_text() == "5 K, H ∥ b, j ∥ a" and leg.get_texts()[0].get_fontsize() == 11
