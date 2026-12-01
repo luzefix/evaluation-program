@@ -114,6 +114,13 @@ def test_harmonics_tab(window, tmp_path):
     assert all(r.orientation and r.orientation.H_axis == "c" for r in tab.sweeps.values())
     tab.cb_o_H.setCurrentText("b")
     tab._apply_orient_selected()       # after the run: results follow
+    assert tab.series_title() == "Temperature series R(H) + R(T) - H ∥ b, j ∥ b" or \
+        tab.series_title().startswith("Temperature series R(H)")
+    assert "Temperature series R(H)" in tab.db.title()
+    tab.tbl_orient.clearSelection()
+    tab.cb_o_n.setCurrentText("c")
+    tab._apply_orient_selected(only_selected=False)   # whole batch
+    assert {o.normal for o in tab.orient.values()} == {"c"}
     assert all(r.meta["Orientation H vs j"].startswith("H ∥ j") for r in tab.sweeps.values())
     tab.on_rt_plot(save=True)
     tab.on_heating(all_=True)

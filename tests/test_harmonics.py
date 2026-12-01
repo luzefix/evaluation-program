@@ -150,3 +150,20 @@ def test_orientation_in_results(tmp_path):
     hh.apply_orientation(res, hh.Orientation(j_axis="a", H_axis="c"))
     assert res.meta["Orientation H vs j"] == "H ⊥ j (transverse)"
     assert dict(hh.orientation_results(res.orientation))["H axis"] == "c"
+
+
+def test_series_title(tmp_path):
+    o = hh.Orientation(j_axis="a", H_axis="b")
+    res = []
+    for k, T in enumerate((5.0, 10.0, 15.0)):
+        p = tmp_path / f"sw{k}.txt"
+        write_lockin_sweep(p, T=T, seed=k)
+        res.append(hh.process_path(p, hh.Settings(make_plots=False, write_files=False, orientation=o),
+                                   log=lambda m: None)[0])
+    assert hh.series_title(res[:1]) == "Single R(H) - H ∥ b, j ∥ a"
+    assert hh.series_title(res) == "Temperature series R(H) - H ∥ b, j ∥ a"
+    res[1].orientation = hh.Orientation(j_axis="a", H_axis="c")
+    assert "orientations: H ∥ b, j ∥ a | H ∥ c, j ∥ a" in hh.series_title(res)
+    res[0].orientation = res[1].orientation = res[2].orientation = None
+    assert hh.series_title(res).endswith("orientation not specified")
+    assert hh.varying_parameters(res) == ["T"]

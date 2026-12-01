@@ -93,7 +93,7 @@ class HarmonicsTab(QWidget):
         lay.addWidget(self.btn_run)
         lay.addWidget(self.progress)
         lay.addWidget(b_out)
-        self.db = SaveToDB("R(H)", self.db_record, self, figure=self._current_figure)
+        self.db = SaveToDB("R(H)", self.db_record, self, figure=self._current_figure, title=self.series_title)
         self.db.btn.setText("Save all evaluated curves to database")
         lay.addWidget(self.db.group)
 
@@ -296,8 +296,12 @@ class HarmonicsTab(QWidget):
         self.cb_o_j = combo(hh.AXES, "", editable=True)
         self.cb_o_H = combo(hh.AXES, "", editable=True)
         self.cb_o_n = combo(hh.AXES, "", editable=True)
-        b_apply = QPushButton("Apply to selected rows")
-        b_apply.clicked.connect(self._apply_orient_selected)
+        b_apply = QPushButton("Apply to selected")
+        b_apply.setToolTip("Individual measurements: mark the rows first")
+        b_apply.clicked.connect(lambda: self._apply_orient_selected(only_selected=True))
+        b_all = QPushButton("Apply to all (batch)")
+        b_all.setToolTip("Same orientation for the whole batch of measurements")
+        b_all.clicked.connect(lambda: self._apply_orient_selected(only_selected=False))
         b_guess = QPushButton("Guess from file names")
         b_guess.clicked.connect(lambda: self._guess_orientation(force=True))
         self.plot_orient = PlotWidget()
@@ -308,7 +312,7 @@ class HarmonicsTab(QWidget):
                        "(H along b, j along b). A leading perpendicular sign means perpendicular to that axis "
                        "(e.g. perp b); other directions e.g. [110]."),
             self.tbl_orient,
-            hbox("Set j", self.cb_o_j, "H", self.cb_o_H, "normal", self.cb_o_n, b_apply, b_guess)],
+            hbox("Set j", self.cb_o_j, "H", self.cb_o_H, "normal", self.cb_o_n, b_apply, b_all, b_guess)],
             self.plot_orient)
 
     def _refresh_orient(self):
@@ -335,9 +339,43 @@ class HarmonicsTab(QWidget):
             rel = QTableWidgetItem(o.relation())
             rel.setFlags(rel.flags() & ~Qt.ItemIsEditable)
             t.setItem(r, 5, rel)
+            self._mark_missing(r, o)
         t.resizeColumnsToContents()
         t.blockSignals(False)
         self._draw_orientation()
+
+    def _mark_missing(self, r: int, o: hh.Orientation):
+        """Rows without j and H are shown in yellow (a reminder; evaluating without is allowed)."""
+        from PySide6.QtGui import QBrush, QColor
+        brush = QBrush(QColor("#fff3bf")) if not o.label() else QBrush()
+        for c in (0, 4, 5):
+            it = self.tbl_orient.item(r, c)
+            if it is not None:
+                it.setBackground(brush)
+
+    def series_title(self) -> str:
+        """Heading of the evaluated measurements, e.g. 'Temperature series R(H) - H ∥ b, j ∥ a'."""
+        return hh.series_title(self._sorted_sweeps(), list(self.rts.values()))
+
+    def _remind_orientation(self) -> bool:
+        """Ask once per run if some files have no orientation. True: go on with the run."""
+        missing = [p.name for p in self.files if not (self.orient.get(p) and self.orient[p].label())]
+        if not missing or QApplication.platformName() == "offscreen":
+            return True
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Orientation missing")
+        box.setText(f"No crystal orientation (H and j) given for {len(missing)} of {len(self.files)} file(s).")
+        box.setInformativeText("The orientation goes into the heading, the CSV files and the database. "
+                               "You can also continue without it.")
+        b_enter = box.addButton("Enter orientation", QMessageBox.AcceptRole)
+        box.addButton("Continue without", QMessageBox.DestructiveRole)
+        box.exec()
+        if box.clickedButton() is b_enter:
+            self.tabs.setCurrentWidget(self.tbl_orient.parentWidget())
+            return False
+        return True
 
     def _on_orient_item(self, item):
         if item.column() == 4:
@@ -356,14 +394,16 @@ class HarmonicsTab(QWidget):
         self.orient[self.files[r]] = o
         self.tbl_orient.blockSignals(True)
         self.tbl_orient.item(r, 5).setText(o.relation())
+        self._mark_missing(r, o)
         self.tbl_orient.blockSignals(False)
         for res in self.sweeps.values():      # already evaluated: update the results (database entry)
             if res.path.stem.startswith(self.files[r].stem):
                 hh.apply_orientation(res, o)
         self._draw_orientation()
 
-    def _apply_orient_selected(self):
-        rows = sorted({i.row() for i in self.tbl_orient.selectedIndexes()}) or range(len(self.files))
+    def _apply_orient_selected(self, only_selected: bool = False):
+        sel = sorted({i.row() for i in self.tbl_orient.selectedIndexes()})
+        rows = sel if (only_selected and sel) else range(len(self.files))
         for r in rows:
             for c, cb in ((1, self.cb_o_j), (2, self.cb_o_H), (3, self.cb_o_n)):
                 if cb.currentText().strip():
@@ -558,6 +598,8 @@ class HarmonicsTab(QWidget):
         except ValueError as e:
             show_error(self, "Invalid input", e)
             return
+        if not self._remind_orientation():
+            return
         self.settings_used = s
         self._save_config()
         self.btn_run.setEnabled(False)
@@ -631,6 +673,10 @@ class HarmonicsTab(QWidget):
                                 else "No averaged steps found for this measurement "
                                      "(group 'steps' in the .h5 or <name>_steps.csv).")
 
+    def _preview_title(self, r) -> str:
+        o = r.orientation.label() if r.orientation else ""
+        return f"{r.path.stem}   ({r.tag})" + (f"\n{o}" if o else "")
+
     def _update_preview(self):
         r = self._sweep_by_label(self.cb_prev_file.currentText())
         self._sync_preview_controls(r)
@@ -644,11 +690,11 @@ class HarmonicsTab(QWidget):
             if self.rb_rh.isChecked():
                 h = self.cb_harm.currentText()
                 hh.plot_rh(fig, r, [1, 2, 3] if h == "all" else [int(h[0])],
-                           self.cb_quant.currentText(), f"{r.path.stem}   ({r.tag})",
+                           self.cb_quant.currentText(), self._preview_title(r),
                            show=("continuous", "steps", "both")[self.cb_data.currentIndex()],
                            errorbars=self.chk_err.isChecked())
             elif self.rb_sym.isChecked():
-                hh.plot_sym_antisym(fig, r.loop, col, r.unit, f"{r.path.stem}   ({r.tag})")
+                hh.plot_sym_antisym(fig, r.loop, col, r.unit, self._preview_title(r))
             else:
                 hh.plot_raw(fig, r, col)
         self.plot_prev.draw()
@@ -797,7 +843,8 @@ class HarmonicsTab(QWidget):
         fit = hh.power_fit(dep["x"].to_numpy(float), dep["y"].to_numpy(float)) if loglog and len(dep) else None
         ylabel = hh.comparison_ylabel(col, comp, quantity)
         args = (curves, unit, ylabel, param, offset, self.cb_cmp_branch.currentText(), dep, fit, loglog, b0)
-        kw = {"show_right": self.chk_right_plot.isChecked(), "style": self._cmp_style()}
+        kw = {"show_right": self.chk_right_plot.isChecked(), "style": self._cmp_style(),
+              "title": hh.series_title([c["res"] for c in curves])}
         col2 = self.cb_cmp_sig2.currentText()
         if col2 != "off" and col2 != col:
             curves2, unit2, skipped2 = hh.build_comparison(sel, col2, comp, quantity, norm, n, param)

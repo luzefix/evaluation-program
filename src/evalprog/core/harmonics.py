@@ -288,6 +288,14 @@ class Orientation:
             out.append("H ⊥ sample plane (out of plane)" if H[1] == n[1] else "H in the sample plane")
         return "; ".join(x for x in out if x)
 
+    def label(self) -> str:
+        """Short text for titles, e.g. 'H ∥ b, j ∥ a'."""
+        def part(name, tok):
+            if not tok:
+                return ""
+            return f"{name} ⊥ {tok.lstrip('⊥')}" if tok.startswith("⊥") else f"{name} ∥ {tok}"
+        return ", ".join(x for x in (part("H", self.H_axis), part("j", self.j_axis)) if x)
+
     def is_empty(self) -> bool:
         return not (self.j_axis or self.H_axis or self.normal or self.contacts)
 
@@ -373,6 +381,67 @@ def plot_orientation(fig: Figure, o: Orientation, title: str = ""):
     ax.text(0.0, -0.3, "\n".join(lines), fontsize=10, va="top", ha="left")
     if title:
         ax.set_title(title, fontsize=10)
+
+
+_SERIES_NAMES = {"T": "Temperature series", "I": "Current series", "angle": "Angle series",
+                 "f": "Frequency series"}
+_SERIES_TOL = {"T": lambda x, y: abs(x - y) > max(0.15, 0.01 * abs(y)),
+               "I": lambda x, y: abs(x - y) > 0.02 * abs(y),
+               "f": lambda x, y: abs(x - y) > max(0.5, 0.01 * abs(y)),
+               "angle": lambda x, y: abs(x - y) > 1.0}
+
+
+def varying_parameters(results: list) -> list:
+    """Which of T, I, angle, f differ between the field sweeps (same tolerances as the series selection)."""
+    out = []
+    for k, differs in _SERIES_TOL.items():
+        vals = [param_value(r, k) for r in results]
+        vals = [v for v in vals if v is not None]
+        if len(vals) > 1 and any(differs(v, vals[0]) for v in vals[1:]):
+            out.append(k)
+    return out
+
+
+def series_title(sweeps: list, rts: list | None = None) -> str:
+    """Heading for a lab-book entry / figure: 'Single R(H)', 'Temperature series R(H)',
+    'Current series R(H)' ... plus the crystal orientation, e.g.
+    'Temperature series R(H) - H ∥ b, j ∥ a'. Says so if no orientation was given."""
+    rts = rts or []
+    parts = []
+    if sweeps:
+        var = varying_parameters(sweeps) if len(sweeps) > 1 else []
+        if len(sweeps) == 1:
+            parts.append("Single R(H)")
+        elif len(var) == 1:
+            parts.append(f"{_SERIES_NAMES[var[0]]} R(H)")
+        elif var:
+            parts.append("R(H) series (varying: " + ", ".join(var) + ")")
+        else:
+            parts.append(f"R(H) repeated measurements ({len(sweeps)})")
+    if rts:
+        Bs = [(rt.B_oe or 0.0) for rt in rts]
+        if len(rts) == 1:
+            parts.append("Single R(T)")
+        elif max(Bs) - min(Bs) > 50:
+            parts.append("Field series R(T)")
+        else:
+            parts.append("R(T) series")
+    title = " + ".join(parts) or "R(H)"
+    labels, missing = [], 0
+    for r in sweeps:
+        o = getattr(r, "orientation", None)
+        if o is None or not o.label():
+            missing += 1
+        elif o.label() not in labels:
+            labels.append(o.label())
+    if sweeps:
+        if not labels:
+            title += " - orientation not specified"
+        elif len(labels) == 1 and not missing:
+            title += f" - {labels[0]}"
+        else:
+            title += " - orientations: " + " | ".join(labels) + (f" | {missing} unspecified" if missing else "")
+    return title
 
 
 def orientation_results(o: Orientation | None) -> list:
@@ -1645,7 +1714,8 @@ def plot_hall(fig: Figure, items: list, unit: str, bmin_T: float, col: str):
 
 def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: str, offset: float,
                     branches: str, dep: pd.DataFrame, fit, loglog: bool, b0_oe,
-                    right: dict | None = None, show_right: bool = True, style: dict | None = None):
+                    right: dict | None = None, show_right: bool = True, style: dict | None = None,
+                    title: str = ""):
     """``right``: second signal on a right y-axis of the left plot (dict curves, unit, ylabel;
     same colours, thinner and semi-transparent); ``show_right``: show the right plot
     (values vs. parameter) or give the whole width to the left plot.
@@ -1658,6 +1728,8 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
     ls_up = ls_dn if st["same_updown"] else LINESTYLES.get(st["ls_up"], "--")
     lw_up = lw_dn if st["same_updown"] else float(st["lw_up"])
     fig.clear()
+    if title:
+        fig.suptitle(title, fontsize=11)
     if show_right:
         gs = fig.add_gridspec(1, 2, width_ratios=[1.6, 1])
         ax1 = fig.add_subplot(gs[0])

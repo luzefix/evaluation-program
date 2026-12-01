@@ -76,8 +76,10 @@ class SaveToDB:
     """
 
     def __init__(self, technique: str, build: Callable[[], Measurement], parent=None,
-                 name_edit: QLineEdit | None = None, figure: Callable | None = None):
+                 name_edit: QLineEdit | None = None, figure: Callable | None = None,
+                 title: Callable[[], str] | None = None):
         self.technique = technique
+        self.title = title          # heading for elabFTW entries (None: technique + file name)
         self.build = build
         self.parent = parent
         self.figure = figure or (lambda: parent.plot.figure)
@@ -346,7 +348,8 @@ class SaveToDB:
         sample = self.sample()
         s = current_db().get_sample(sample) if sample else None
         src = next((Path(m.raw_path).name for m in ms if m.raw_path), "")
-        dlg = ElabTargetDialog(client, f"{self.technique}: {src}" if src else self.technique, sample,
+        default_title = (self.title() if self.title else "") or (f"{self.technique}: {src}" if src else self.technique)
+        dlg = ElabTargetDialog(client, default_title, sample,
                                (s or {}).get("elab_id"), self.parent)
         if not dlg.exec():
             return
