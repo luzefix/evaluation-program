@@ -292,6 +292,7 @@ class FileResult:
     heating: pd.DataFrame | None = None
     meta: dict = field(default_factory=dict)
     j_Am2: float | None = None
+    steps: "FileResult | None" = None   # averaged steps of the same measurement (lock-in program)
 
     @property
     def tag(self) -> str:
@@ -437,10 +438,10 @@ def read_segments(path: Path) -> list:
     return segs
 
 
-def _zi_segments(path: Path) -> list:
+def _zi_segments(path: Path, steps: bool = False) -> list:
     from . import zi_lockin
     segs = []
-    for dev, df, hdr in zi_lockin.harmonics_frames(path, ALL_COLUMNS):
+    for dev, df, hdr in zi_lockin.harmonics_frames(path, ALL_COLUMNS, steps=steps):
         df = df.dropna(subset=[TIME_COL, FIELD_COL]).reset_index(drop=True)
         parts = zi_lockin.split_by_current(df, CURRENT_COLS)
         for k, (a, b) in enumerate(parts):
@@ -460,7 +461,7 @@ def _zi_segments(path: Path) -> list:
                          "role": dev["role"],
                          "reason": "start of file" if k == 0 else "excitation current changed",
                          "gap_note": f"{big.size} time gap(s) up to {big.max():.0f} s" if big.size else None})
-    if not segs:
+    if not segs and not steps:
         raise ValueError("No measurement data found.")
     return segs
 
@@ -537,6 +538,9 @@ def to_resistivity(df: pd.DataFrame, current_A: float, factor: float):
         base = c.replace("[V]", "").strip()
         name = f"{base} [µOhm cm]"
         df[name] = df[c] / current_A * factor * RHO_OHM_M_TO_UOHM_CM
+        cs = re.sub(r"\s*\[", " sem [", c, count=1)
+        if cs in df.columns:
+            df[re.sub(r"\s*\[", " sem [", name, count=1)] = df[cs] / current_A * factor * RHO_OHM_M_TO_UOHM_CM
         cols.append(name)
     return df, cols
 
@@ -1198,6 +1202,92 @@ def plot_sym_antisym(fig: Figure, loop: pd.DataFrame, col: str, unit: str, title
     fig.suptitle(title, fontsize=10)
 
 
+QUANTITIES = ("X", "Y", "R", "theta")
+
+
+def harmonic_quantity(df: pd.DataFrame, cols: list, n: int, quantity: str):
+    """X (Re), Y (Im), R (magnitude) or theta (phase in degrees) of harmonic ``n`` from the
+    value columns ``cols`` of a sweep. Returns (values, label) or None if the harmonic is absent."""
+    key = {1: "1st", 2: "2nd", 3: "3rd"}[n]
+    re_c = next((c for c in cols if c.startswith("ReZ") and key in c), None)
+    im_c = next((c for c in cols if c.startswith("ImZ") and key in c), None)
+    if re_c is None or im_c is None or re_c not in df.columns:
+        return None
+    x, y = df[re_c].to_numpy(float), df[im_c].to_numpy(float)
+    unit = re.search(r"\[(.*?)\]", re_c).group(1)
+    if quantity == "X":
+        return x, f"X {key} [{unit}]"
+    if quantity == "Y":
+        return y, f"Y {key} [{unit}]"
+    if quantity == "R":
+        return np.hypot(x, y), f"R {key} [{unit}]"
+    return np.degrees(np.arctan2(y, x)), f"theta {key} [deg]"
+
+
+def harmonic_error(df: pd.DataFrame, cols: list, n: int, quantity: str):
+    """Standard error of ``harmonic_quantity`` from the ``... sem [..]`` columns (averaged
+    steps), propagated for R and theta (deg). None if there are no such columns."""
+    key = {1: "1st", 2: "2nd", 3: "3rd"}[n]
+    re_c = next((c for c in cols if c.startswith("ReZ") and key in c), None)
+    im_c = next((c for c in cols if c.startswith("ImZ") and key in c), None)
+    if re_c is None or im_c is None:
+        return None
+    sx_c, sy_c = (re.sub(r"\s*\[", " sem [", c, count=1) for c in (re_c, im_c))
+    if sx_c not in df.columns or sy_c not in df.columns:
+        return None
+    x, y = df[re_c].to_numpy(float), df[im_c].to_numpy(float)
+    sx, sy = df[sx_c].to_numpy(float), df[sy_c].to_numpy(float)
+    if quantity == "X":
+        return sx
+    if quantity == "Y":
+        return sy
+    r = np.maximum(np.hypot(x, y), 1e-300)
+    if quantity == "R":
+        return np.hypot(x * sx, y * sy) / r
+    return np.degrees(np.hypot(y * sx, x * sy) / r ** 2)
+
+
+def plot_rh(fig: Figure, res: FileResult, harmonics: list, quantity: str, title: str = "",
+            show: str = "continuous", errorbars: bool = False):
+    """R(H): down (+B -> -B) and up sweep of the selected harmonic(s) and quantity
+    (X/Y/R/theta) against the field in Oe (several harmonics: one panel each).
+    ``show``: "continuous", "steps" (averaged steps only) or "both" (steps over continuous)."""
+    fig.clear()
+    items = [(n, harmonic_quantity(res.down_raw, res.value_cols, n, quantity)) for n in harmonics]
+    items = [(n, d) for n, d in items if d is not None]
+    if not items:
+        return
+    axes = fig.subplots(len(items), 1, sharex=True, squeeze=False)[:, 0]
+    for ax, (n, (_, label)) in zip(axes, items):
+        st = res.steps
+        if show != "continuous" and st is None:
+            show = "continuous"
+        for src, kind in ((res, "continuous"), (st, "steps")):
+            if src is None or show not in (kind, "both"):
+                continue
+            both = show == "both"
+            for raw, name, color in ((src.down_raw, "down", "C0"), (src.up_raw, "up", "C1")):
+                v = harmonic_quantity(raw, src.value_cols, n, quantity)
+                if v is None or not len(raw):
+                    continue
+                lab = f"{name} ({kind})" if both else name
+                err = harmonic_error(raw, src.value_cols, n, quantity) if errorbars and kind == "steps" else None
+                if err is not None:
+                    ax.errorbar(raw[FIELD_COL], v[0], yerr=err, fmt="none", ecolor=color, elinewidth=0.9,
+                                capsize=2, zorder=2)
+                if kind == "steps":
+                    ax.plot(raw[FIELD_COL], v[0], "o" if both else "-o", ms=5 if both else 3, lw=1.0,
+                            color=color, mec="k", mew=0.6, label=lab)
+                else:
+                    ax.plot(raw[FIELD_COL], v[0], "-", lw=0.8 if both else 1.0, alpha=0.6 if both else 1,
+                            color=color, label=lab)
+        ax.set_ylabel(label)
+        ax.grid(True, alpha=0.3)
+        ax.legend(fontsize=8)
+    axes[-1].set_xlabel("Magnetic field [Oe]")
+    axes[0].set_title(title or res.path.stem, fontsize=10)
+
+
 def plot_raw(fig: Figure, res: FileResult, col: str):
     fig.clear()
     ax = fig.add_subplot()
@@ -1421,8 +1511,38 @@ def process_path(path: Path, s: Settings, log=print) -> list:
                 log(f"  WARNING: lock-in {d} cannot be evaluated: {e}")
         if not results:
             raise ValueError("; ".join(errors) or "No lock-in can be evaluated.")
+        if not zi_lockin_is_steps(path):
+            _attach_steps(path, results, s, log)
         return results
     return _process_segments(path, segs, s, log)
+
+
+def zi_lockin_is_steps(path: Path) -> bool:
+    from . import zi_lockin
+    return zi_lockin.is_steps_file(path)
+
+
+def _attach_steps(path: Path, results: list, s: Settings, log=print):
+    """Evaluate the averaged steps of the same measurement (group 'steps' or ``*_steps.csv``)
+    and attach them as ``FileResult.steps`` to the matching lock-in result."""
+    from dataclasses import replace
+    try:
+        segs = _zi_segments(path, steps=True)
+    except Exception as e:      # steps are optional
+        log(f"  WARNING: steps cannot be read: {e}")
+        return
+    s2 = replace(s, write_files=False, make_plots=False, min_points=min(s.min_points, 5))
+    for r in results:
+        dev = next((d for d in dict.fromkeys(g.get("device") for g in segs)
+                    if d and f"_{d}" in r.path.stem), None)
+        dsegs = [g for g in segs if g.get("device") == dev]
+        if not dsegs:
+            continue
+        try:
+            r.steps = _process_segments(r.path, dsegs[-1:], s2, lambda m: None)[0]
+            log(f"  steps: {len(r.steps.down_raw)} down / {len(r.steps.up_raw)} up")
+        except ValueError as e:
+            log(f"  WARNING: steps of {dev} cannot be evaluated: {e}")
 
 
 def _process_segments(path: Path, segs: list, s: Settings, log=print) -> list:
@@ -1595,7 +1715,7 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
                             plot_sym_antisym, loop, c, unit, f"{path.stem}   ({tag})")
             log(f"  {len(cols)} plots saved in output/figures/{plotdir.name}/")
 
-    keep = [FIELD_COL] + cols
+    keep = [FIELD_COL] + cols + [c for c in down.columns if " sem [" in c]
     return FileResult(
         path=path, unit=unit, value_cols=cols, loop=loop, vloop=vloop,
         down_raw=down[keep].copy(), up_raw=up[keep].copy(), csv_path=csv_path,

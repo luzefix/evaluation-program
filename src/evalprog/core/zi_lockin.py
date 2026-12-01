@@ -77,6 +77,8 @@ def read_meta(path) -> dict:
     """Root attributes of the HDF5 file (for a CSV copy: of the .h5 file next to it)."""
     path = Path(path)
     h5 = path if path.suffix.lower() in (".h5", ".hdf5") else path.with_suffix(".h5")
+    if not h5.exists() and path.stem.endswith("_steps"):
+        h5 = path.with_name(path.stem[:-6] + ".h5")
     if not h5.exists():
         return {}
     h5py = _h5py()
@@ -166,7 +168,59 @@ def _keep_rows(df: pd.DataFrame) -> np.ndarray:
     return keep
 
 
-def harmonics_frames(path, all_columns: list, log=print) -> list:
+def sem_name(col: str) -> str:
+    """'ReZ 1st Harm [V]' -> 'ReZ 1st Harm sem [V]'"""
+    return re.sub(r"\s*\[", " sem [", col, count=1)
+
+
+def steps_path(path):
+    """Where the averaged steps of a measurement are: the file itself if it is a steps file
+    (``*_steps.csv``), the HDF5 with a group 'steps', or a ``<stem>_steps.csv`` next to the
+    data file. None if there are none."""
+    path = Path(path)
+    if is_steps_file(path):
+        return path
+    cand = path.with_name(path.stem + "_steps.csv")
+    if cand.exists():
+        return cand
+    h5 = path if path.suffix.lower() in (".h5", ".hdf5") else path.with_suffix(".h5")
+    if h5.exists():
+        try:
+            with _h5py().File(h5, "r") as f:
+                if "steps" in f and "H_T" in f["steps"]:
+                    return h5
+        except Exception:
+            pass
+    return None
+
+
+def is_steps_file(path) -> bool:
+    """CSV with only the averaged steps (one row per step: columns n_rows, *_sem)."""
+    path = Path(path)
+    if path.suffix.lower() != ".csv":
+        return False
+    try:
+        cols = [c.strip() for c in _first_line(path).split(",")]
+    except Exception:
+        return False
+    return "n_rows" in cols and "step" in cols and "H_T" in cols
+
+
+def read_steps_table(path, columns=None) -> pd.DataFrame:
+    """Averaged steps as a table with the column names of the continuous data (x, y per
+    demodulator, H_T, T_K ...). ``path``: see ``steps_path``."""
+    path = Path(path)
+    if path.suffix.lower() in (".h5", ".hdf5"):
+        with _h5py().File(path, "r") as f:
+            g = f["steps"]
+            names = [c for c in (columns or list(g.keys())) if c in g]
+            return pd.DataFrame({c: g[c][:] for c in names})
+    head = [c.strip() for c in _first_line(path).split(",")]
+    use = [c for c in columns if c in head] if columns else None
+    return pd.read_csv(path, usecols=use, dtype=np.float64, na_values=["nan", "NaN", ""])
+
+
+def harmonics_frames(path, all_columns: list, log=print, steps: bool = False) -> list:
     """One table per lock-in in the column layout of the LabVIEW harmonics files
     (``all_columns`` = harmonics.ALL_COLUMNS): time, T, field (Oe), angle, frequency,
     ReZ/ImZ 1st..3rd harmonic (V), Re I / Im I (A). Returns a list of
@@ -180,9 +234,18 @@ def harmonics_frames(path, all_columns: list, log=print) -> list:
     for d in devs:
         for k in d["voltage"]:
             need += [f"{d['serial']}_d{k}_x", f"{d['serial']}_d{k}_y"]
+            if steps or is_steps_file(path):
+                need += [f"{d['serial']}_d{k}_x_sem", f"{d['serial']}_d{k}_y_sem"]
         if d["current"]:
             need += [f"{d['current'][0]}_d{d['current'][1]}_x", f"{d['current'][0]}_d{d['current'][1]}_y"]
-    df = read_table(path, list(dict.fromkeys(need)))
+    need = list(dict.fromkeys(need))
+    if steps:
+        sp = steps_path(path)
+        if sp is None:
+            return []
+        df = read_steps_table(sp, need)
+    else:
+        df = read_table(path, need)
     keep = _keep_rows(df)
     df = df[keep].reset_index(drop=True)
     if "phase" in df.columns and keep.size and not keep.all():
@@ -198,6 +261,9 @@ def harmonics_frames(path, all_columns: list, log=print) -> list:
         for i, k in enumerate(d["voltage"][:3]):
             f[all_columns[5 + 2 * i]] = df[f"{d['serial']}_d{k}_x"]
             f[all_columns[6 + 2 * i]] = df[f"{d['serial']}_d{k}_y"]
+            for j, ax in ((5 + 2 * i, "x"), (6 + 2 * i, "y")):   # standard error of the step average
+                if f"{d['serial']}_d{k}_{ax}_sem" in df.columns:
+                    f[sem_name(all_columns[j])] = df[f"{d['serial']}_d{k}_{ax}_sem"]
         if d["current"]:
             s, k = d["current"]
             f[all_columns[11]] = df[f"{s}_d{k}_x"]

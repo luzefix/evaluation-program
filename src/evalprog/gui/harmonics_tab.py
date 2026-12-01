@@ -125,13 +125,24 @@ class HarmonicsTab(QWidget):
         self.cb_prev_col = combo([])
         self.rb_sym = QRadioButton("Sym / antisym")
         self.rb_raw = QRadioButton("Raw data")
+        self.rb_rh = QRadioButton("R(H) up/down")
+        self.cb_quant = combo(["X", "Y", "R", "theta"])
+        self.cb_harm = combo(["1st", "2nd", "3rd", "all"])
+        self.cb_data = combo(["continuous", "steps", "steps over continuous"])
+        self.cb_data.currentIndexChanged.connect(self._update_preview)
+        self.chk_err = QCheckBox("Error bars (steps)")
+        self.chk_err.toggled.connect(self._update_preview)
+        self.cb_quant.currentIndexChanged.connect(self._update_preview)
+        self.cb_harm.currentIndexChanged.connect(self._update_preview)
+        self.rb_rh.toggled.connect(self._update_preview)
         self.rb_sym.setChecked(True)
         self.cb_prev_file.currentIndexChanged.connect(self._on_prev_file)
         self.cb_prev_col.currentIndexChanged.connect(self._update_preview)
         self.rb_sym.toggled.connect(self._update_preview)
         self.plot_prev = PlotWidget()
         return self._tab([hbox("Measurement", self.cb_prev_file, "Signal", self.cb_prev_col,
-                               self.rb_sym, self.rb_raw)], self.plot_prev)
+                               self.rb_sym, self.rb_raw, self.rb_rh),
+                               hbox("Quantity", self.cb_quant, "Harmonic", self.cb_harm, "Data", self.cb_data, self.chk_err)], self.plot_prev)
 
     def _build_rt(self):
         self.list_rt = QListWidget()
@@ -470,7 +481,13 @@ class HarmonicsTab(QWidget):
             self.plot_prev.draw()
             return
         with hh.MPL_LOCK:
-            if self.rb_sym.isChecked():
+            if self.rb_rh.isChecked():
+                h = self.cb_harm.currentText()
+                hh.plot_rh(fig, r, [1, 2, 3] if h == "all" else [int(h[0])],
+                           self.cb_quant.currentText(), f"{r.path.stem}   ({r.tag})",
+                           show=("continuous", "steps", "both")[self.cb_data.currentIndex()],
+                           errorbars=self.chk_err.isChecked())
+            elif self.rb_sym.isChecked():
                 hh.plot_sym_antisym(fig, r.loop, col, r.unit, f"{r.path.stem}   ({r.tag})")
             else:
                 hh.plot_raw(fig, r, col)

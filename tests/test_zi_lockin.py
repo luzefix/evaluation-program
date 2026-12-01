@@ -74,3 +74,50 @@ def test_lockin_labview_unchanged(tmp_path):
     p = tmp_path / "labview.txt"
     p.write_text("1.000,_Harm_,317.000,_Hz_,0.3,_V_,I=,0.00003282\n1\t2\t3\n", encoding="latin-1")
     assert not zi_lockin.is_zi_file(p)
+
+
+def test_rh_up_down_quantities(zi_files):
+    _, h5, _ = zi_files
+    res = hh.process_path(h5, hh.Settings(make_plots=False, write_files=False), log=lambda m: None)[0]
+    for q in hh.QUANTITIES:
+        v, label = hh.harmonic_quantity(res.down_raw, res.value_cols, 1, q)
+        assert len(v) == len(res.down_raw) and q[0].lower() in label.lower()
+    x, _ = hh.harmonic_quantity(res.up_raw, res.value_cols, 1, "X")
+    r, _ = hh.harmonic_quantity(res.up_raw, res.value_cols, 1, "R")
+    assert np.all(r >= np.abs(x) - 1e-30)
+    from matplotlib.figure import Figure
+    fig = Figure()
+    hh.plot_rh(fig, res, [1, 2, 3], "R")
+    assert len(fig.axes) == 3
+
+
+import re as _re
+
+
+def re_dxy(c):
+    return bool(_re.match(r"^DEV\d+_d\d+_[xy]$", c))
+
+
+def test_steps_file_detection_and_attach(tmp_path):
+    df = zi_loop_table()
+    cont = tmp_path / "m.csv"
+    df.to_csv(cont, index=False, na_rep="nan")
+    cols = [c for c in df.columns if c not in ("phase",)]
+    st = df[df.get("phase", 0) != 2].iloc[::5][cols].copy()
+    st.insert(0, "n_rows", 5)
+    for c in [c for c in st.columns if c.startswith("DEV") and re_dxy(c)]:
+        st[c + "_sem"] = 1e-9
+    st.to_csv(tmp_path / "m_steps.csv", index=False)
+    assert zi_lockin.is_steps_file(tmp_path / "m_steps.csv") and not zi_lockin.is_steps_file(cont)
+    assert zi_lockin.steps_path(cont) == tmp_path / "m_steps.csv"
+    res = hh.process_path(cont, hh.Settings(make_plots=False, write_files=False), log=lambda m: None)[0]
+    assert res.steps is not None and len(res.steps.down_raw) < len(res.down_raw)
+    from matplotlib.figure import Figure
+    fig = Figure()
+    hh.plot_rh(fig, res, [1], "X", show="both")
+    assert len(fig.axes[0].lines) == 4
+    err = hh.harmonic_error(res.steps.down_raw, res.steps.value_cols, 1, "R")
+    assert err is not None and np.allclose(err, 1e-9)
+    fig2 = Figure()
+    hh.plot_rh(fig2, res, [1], "theta", show="steps", errorbars=True)
+    assert len(fig2.axes[0].collections) >= 1
