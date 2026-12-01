@@ -31,6 +31,7 @@ Everything here is GUI-independent (matplotlib Figure API only, no pyplot).
 
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 from collections import Counter
@@ -137,6 +138,29 @@ def stamp() -> str:
 # ============================================================
 # Output (Origin-friendly CSV files)
 # ============================================================
+MAX_PATH_LEN = 240      # Windows: 260 characters for the whole path (incl. drive and folders)
+
+
+def _shorten(name: str, limit: int, tail: int = 45) -> str:
+    """Shorten a file/folder name to ``limit`` characters: beginning + hash of the whole
+    name + end (the end carries e.g. the signal and the suffix; the hash keeps it unique)."""
+    if len(name) <= limit:
+        return name
+    h = hashlib.md5(name.encode("utf-8")).hexdigest()[:6]
+    tail = min(tail, max(limit // 2, 8))
+    return f"{name[:max(limit - tail - 8, 1)]}~{h}~{name[-tail:]}"
+
+
+def fit_path(path) -> Path:
+    """Path with a file name shortened so that the whole path stays below the Windows limit
+    (long measurement names + folders on a network drive otherwise fail with FileNotFoundError)."""
+    path = Path(path)
+    room = MAX_PATH_LEN - len(str(path.parent)) - 1
+    if len(path.name) <= room:
+        return path
+    return path.with_name(_shorten(path.name, max(room, 40)))
+
+
 def out_dir(path: Path) -> Path:
     d = Path(path).parent / "output"
     d.mkdir(exist_ok=True)
@@ -144,7 +168,8 @@ def out_dir(path: Path) -> Path:
 
 
 def img_dir(path: Path, name: str | None = None) -> Path:
-    d = Path(path).parent / "output" / "figures" / (name or Path(path).stem)
+    d = Path(path).parent / "output" / "figures"
+    d = d / _shorten(name or Path(path).stem, max(MAX_PATH_LEN - len(str(d)) - 1 - 70, 30), 20)
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -184,7 +209,7 @@ def write_origin(path: Path, meta: dict, columns: list):
     data = pd.concat([pd.Series(np.asarray(c[3])) for c in columns], axis=1, ignore_index=True)
     body = data.to_csv(header=False, index=False, na_rep="", float_format="%.10g")
     text = "\n".join(lines) + "\n" + body.replace("\r\n", "\n")
-    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+    with open(fit_path(path), "w", encoding="utf-8-sig", newline="") as f:
         f.write(text.replace("\n", "\r\n"))
 
 
@@ -1541,7 +1566,7 @@ def save_figure(path: Path, dpi: int, draw, *args, figsize=(8, 7)):
     FigureCanvasAgg(fig)
     with MPL_LOCK:
         draw(fig, *args)
-        fig.savefig(path, dpi=dpi, bbox_inches="tight")
+        fig.savefig(fit_path(path), dpi=dpi, bbox_inches="tight")
 
 
 # ============================================================
@@ -1777,7 +1802,7 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
     tag = tag_of(T_K, current, f_Hz, angle)
     csv_path = None
     if s.write_files:
-        csv_path = out_dir(path) / f"{path.stem}_sym_antisym_{suffix}.csv"
+        csv_path = fit_path(out_dir(path) / f"{path.stem}_sym_antisym_{suffix}.csv")
         write_origin(csv_path, {**meta, "Content": f"symmetrised loop in {unit} (branch down: +B → -B; up: -B → +B)"},
                      field_columns(loop[FIELD_COL]) + df_columns(loop, tag))
         if s.make_plots:

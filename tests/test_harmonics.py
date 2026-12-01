@@ -91,3 +91,16 @@ def test_steps_symmetrised_without_grid():
     d = loop[loop[hh.BRANCH] == "down"]
     assert list(d[hh.FIELD_COL]) == list(B)              # the steps themselves, no grid
     assert np.allclose(d["v_sym"], 1.05) and not loop["mirror_interp"].any()
+
+
+def test_long_paths_are_shortened(tmp_path):
+    deep = tmp_path / "slow measurement"
+    deep.mkdir(parents=True)
+    stem = "HoAgGeL12_Hparab_jparab_MR_slow_RvsH_777.000_Hz_3.00000000_V_2.000_K_90.000_°_" * 2
+    sweep = deep / f"{stem}.txt"
+    d = hh.img_dir(sweep)
+    f = hh.fit_path(d / f"{stem}_ReZ_1st_Harm_uOhm_cm_sym_antisym.png")
+    assert len(str(f)) <= 260 and f.name.endswith("_sym_antisym.png")
+    f.write_bytes(b"x")                       # must be creatable
+    other = hh.fit_path(d / f"{stem}_ImZ_1st_Harm_uOhm_cm_sym_antisym.png")
+    assert other != f
