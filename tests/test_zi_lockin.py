@@ -79,7 +79,7 @@ def test_lockin_labview_unchanged(tmp_path):
 def test_rh_up_down_quantities(zi_files):
     _, h5, _ = zi_files
     res = hh.process_path(h5, hh.Settings(make_plots=False, write_files=False), log=lambda m: None)[0]
-    for q in hh.QUANTITIES:
+    for q in hh.RH_QUANTITIES:
         v, label = hh.harmonic_quantity(res.down_raw, res.value_cols, 1, q)
         assert len(v) == len(res.down_raw) and q[0].lower() in label.lower()
     x, _ = hh.harmonic_quantity(res.up_raw, res.value_cols, 1, "X")

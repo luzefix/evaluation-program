@@ -1202,7 +1202,7 @@ def plot_sym_antisym(fig: Figure, loop: pd.DataFrame, col: str, unit: str, title
     fig.suptitle(title, fontsize=10)
 
 
-QUANTITIES = ("X", "Y", "R", "theta")
+RH_QUANTITIES = ("X", "Y", "R", "theta")
 
 
 def harmonic_quantity(df: pd.DataFrame, cols: list, n: int, quantity: str):
