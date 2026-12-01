@@ -122,3 +122,31 @@ def test_comparison_style():
         assert lines[0].get_linestyle() == ":" and lines[0].get_linewidth() == 3.0
         assert (up.get_linestyle() == ":" and up.get_linewidth() == 3.0) if same else \
             (up.get_linestyle() == "-." and up.get_linewidth() == 1.0)
+
+
+def test_orientation_from_name_and_relation():
+    o = hh.orientation_from_name("HoAgGeL12_Hparab_jparab_MR_slow_RvsH_777.000_Hz.txt")
+    assert (o.j_axis, o.H_axis) == ("b", "b") and o.relation() == "H ∥ j (longitudinal)"
+    o = hh.orientation_from_name("x_Hperpb_jparab_y.txt")
+    assert o.H_axis == "⊥b" and o.relation() == "H ⊥ j (transverse)"
+    t = hh.Orientation(j_axis="a", H_axis="c", normal="c")
+    assert "H ⊥ j (transverse)" in t.relation() and "out of plane" in t.relation()
+    assert hh.orientation_from_name("nothing.txt").is_empty()
+    assert hh.Orientation(j_axis="[110]", H_axis="b").relation() == ""
+    from matplotlib.figure import Figure
+    fig = Figure()
+    hh.plot_orientation(fig, t, "x")
+    hh.plot_orientation(fig, hh.Orientation(j_axis="[110]", H_axis="⊥b", contacts="I: 1-4, V: 2-3"))
+    assert fig.axes
+
+
+def test_orientation_in_results(tmp_path):
+    p = tmp_path / "s_Hparab_jparab.txt"
+    write_lockin_sweep(p, T=5.0, seed=1)
+    o = hh.orientation_from_name(p.name)
+    res = hh.process_path(p, hh.Settings(make_plots=False, orientation=o), log=lambda m: None)[0]
+    assert res.orientation is o and res.meta["Orientation H vs j"].startswith("H ∥ j")
+    assert "Field direction H along crystal axis: b" in res.csv_path.read_text(encoding="utf-8-sig")
+    hh.apply_orientation(res, hh.Orientation(j_axis="a", H_axis="c"))
+    assert res.meta["Orientation H vs j"] == "H ⊥ j (transverse)"
+    assert dict(hh.orientation_results(res.orientation))["H axis"] == "c"

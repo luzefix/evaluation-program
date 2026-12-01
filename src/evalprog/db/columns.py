@@ -13,7 +13,7 @@ MAIN = {
     "RSM": ["a_ip", "c", "eps_xx", "eps_zz", "relaxation"],
     "R(T)": ["Tc_onset", "Tc_mid", "Tc_zero", "dTc", "T_MI*", "T_Rmin*", "hysteresis", "T_feature*",
              "RRR*", "rho(300 K)"],
-    "R(H)": ["T", "I", "R_H", "n", "dRxy/dB", "dT_2w max"],
+    "R(H)": ["T", "I", "j axis", "H axis", "H vs j", "R_H", "n", "dRxy/dB", "dT_2w max"],
     "AFM": ["Sq", "Sa", "Sz", "Step height*", "Mean |step|*", "Mean terrace width*", "Miscut angle",
             "Terrace width*", "pits: density", "pits: area fraction", "islands: density",
             "islands: area fraction"],

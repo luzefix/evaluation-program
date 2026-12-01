@@ -103,8 +103,18 @@ def test_harmonics_tab(window, tmp_path):
     write_lockin_rt(rt)
     tab.add_files(paths + [rt])
     tab.chk_plots.setChecked(False)
+    assert tab.tbl_orient.rowCount() == 3
+    tab.cb_o_j.setCurrentText("b")
+    tab.cb_o_H.setCurrentText("c")
+    tab.tbl_orient.selectAll()
+    tab._apply_orient_selected()
+    assert tab.orient[paths[0]].j_axis == "b" and "transverse" in tab.tbl_orient.item(0, 5).text()
     tab.on_run()
     assert len(tab.sweeps) == 2 and len(tab.rts) == 1
+    assert all(r.orientation and r.orientation.H_axis == "c" for r in tab.sweeps.values())
+    tab.cb_o_H.setCurrentText("b")
+    tab._apply_orient_selected()       # after the run: results follow
+    assert all(r.meta["Orientation H vs j"].startswith("H ∥ j") for r in tab.sweeps.values())
     tab.on_rt_plot(save=True)
     tab.on_heating(all_=True)
     assert all(r.heating is not None for r in tab.sweeps.values())

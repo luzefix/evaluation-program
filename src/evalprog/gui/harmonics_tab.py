@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 import subprocess
 import sys
 import traceback
@@ -12,7 +13,8 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QHBoxLayout,
                                QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar,
-                               QPushButton, QRadioButton, QSplitter, QTabWidget, QVBoxLayout, QWidget)
+                               QPushButton, QRadioButton, QSplitter, QTableWidget, QTableWidgetItem,
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from evalprog.core import harmonics as hh
 
@@ -35,6 +37,7 @@ class HarmonicsTab(QWidget):
         self.rts: dict[str, hh.RTCurve] = {}
         self.settings_used: hh.Settings | None = None
         self._last_cmp = None
+        self.orient: dict[Path, hh.Orientation] = {}    # crystal orientation per measurement file
         self._build()
 
     # ================================================================ UI
@@ -101,6 +104,7 @@ class HarmonicsTab(QWidget):
         self.tabs.addTab(self._build_heating(), "Heating (3f)")
         self.tabs.addTab(self._build_hall(), "Hall")
         self.tabs.addTab(self._build_compare(), "Comparison")
+        self.tabs.addTab(self._build_orientation(), "Orientation")
         right.addWidget(self.tabs)
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
@@ -277,6 +281,113 @@ class HarmonicsTab(QWidget):
                           hbox("Right plot:", self.rb_b0, self.sp_cmp_b0, self.rb_max, self.chk_loglog, b_plot, b_save)],
                          self.plot_cmp)
 
+    # ================================================================ orientation
+    ORIENT_COLS = ["File", "Current j ∥", "Field H ∥", "Surface normal", "Contacts", "H vs j"]
+
+    def _build_orientation(self):
+        self.tbl_orient = QTableWidget(0, len(self.ORIENT_COLS))
+        self.tbl_orient.setHorizontalHeaderLabels(self.ORIENT_COLS)
+        self.tbl_orient.horizontalHeader().setStretchLastSection(True)
+        self.tbl_orient.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl_orient.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tbl_orient.setMaximumHeight(220)
+        self.tbl_orient.itemSelectionChanged.connect(self._draw_orientation)
+        self.tbl_orient.itemChanged.connect(self._on_orient_item)
+        self.cb_o_j = combo(hh.AXES, "", editable=True)
+        self.cb_o_H = combo(hh.AXES, "", editable=True)
+        self.cb_o_n = combo(hh.AXES, "", editable=True)
+        b_apply = QPushButton("Apply to selected rows")
+        b_apply.clicked.connect(self._apply_orient_selected)
+        b_guess = QPushButton("Guess from file names")
+        b_guess.clicked.connect(lambda: self._guess_orientation(force=True))
+        self.plot_orient = PlotWidget()
+        return self._tab([
+            info_label("Crystal axes along the current j and the field H (and the sample surface normal). "
+                       "Enter before Run evaluation so that it is written into the CSV files; later changes "
+                       "go into the database entry. Names like ..._Hparab_jparab_... are recognised "
+                       "(H along b, j along b). A leading perpendicular sign means perpendicular to that axis "
+                       "(e.g. perp b); other directions e.g. [110]."),
+            self.tbl_orient,
+            hbox("Set j", self.cb_o_j, "H", self.cb_o_H, "normal", self.cb_o_n, b_apply, b_guess)],
+            self.plot_orient)
+
+    def _refresh_orient(self):
+        """Rebuild the table from the file list (keeps what was entered)."""
+        for p in self.files:
+            self.orient.setdefault(p, hh.orientation_from_name(p.name))
+        for p in list(self.orient):
+            if p not in self.files:
+                del self.orient[p]
+        t = self.tbl_orient
+        t.blockSignals(True)
+        t.setRowCount(len(self.files))
+        for r, p in enumerate(self.files):
+            o = self.orient[p]
+            it = QTableWidgetItem(p.name)
+            it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+            t.setItem(r, 0, it)
+            for c, val in ((1, o.j_axis), (2, o.H_axis), (3, o.normal)):
+                cb = combo(hh.AXES, None, editable=True)
+                cb.setCurrentText(val)
+                cb.currentTextChanged.connect(lambda _=None, rr=r: self._on_orient_edit(rr))
+                t.setCellWidget(r, c, cb)
+            t.setItem(r, 4, QTableWidgetItem(o.contacts))
+            rel = QTableWidgetItem(o.relation())
+            rel.setFlags(rel.flags() & ~Qt.ItemIsEditable)
+            t.setItem(r, 5, rel)
+        t.resizeColumnsToContents()
+        t.blockSignals(False)
+        self._draw_orientation()
+
+    def _on_orient_item(self, item):
+        if item.column() == 4:
+            self._on_orient_edit(item.row())
+
+    def _row_orientation(self, r: int) -> hh.Orientation:
+        t = self.tbl_orient
+        txt = lambda c: t.cellWidget(r, c).currentText().strip()
+        return hh.Orientation(j_axis=txt(1), H_axis=txt(2), normal=txt(3),
+                              contacts=(t.item(r, 4).text().strip() if t.item(r, 4) else ""))
+
+    def _on_orient_edit(self, r: int):
+        if not (0 <= r < len(self.files)):
+            return
+        o = self._row_orientation(r)
+        self.orient[self.files[r]] = o
+        self.tbl_orient.blockSignals(True)
+        self.tbl_orient.item(r, 5).setText(o.relation())
+        self.tbl_orient.blockSignals(False)
+        for res in self.sweeps.values():      # already evaluated: update the results (database entry)
+            if res.path.stem.startswith(self.files[r].stem):
+                hh.apply_orientation(res, o)
+        self._draw_orientation()
+
+    def _apply_orient_selected(self):
+        rows = sorted({i.row() for i in self.tbl_orient.selectedIndexes()}) or range(len(self.files))
+        for r in rows:
+            for c, cb in ((1, self.cb_o_j), (2, self.cb_o_H), (3, self.cb_o_n)):
+                if cb.currentText().strip():
+                    self.tbl_orient.cellWidget(r, c).setCurrentText(cb.currentText().strip())
+
+    def _guess_orientation(self, force=False):
+        for p in self.files:
+            g = hh.orientation_from_name(p.name)
+            if force and not g.is_empty():
+                o = self.orient[p]
+                o.j_axis, o.H_axis = g.j_axis, g.H_axis
+        self._refresh_orient()
+
+    def _draw_orientation(self):
+        fig = self.plot_orient.figure
+        rows = sorted({i.row() for i in self.tbl_orient.selectedIndexes()})
+        r = rows[0] if rows else (0 if self.files else None)
+        with hh.MPL_LOCK:
+            if r is None or r >= len(self.files):
+                fig.clear()
+            else:
+                hh.plot_orientation(fig, self.orient.get(self.files[r], hh.Orientation()), self.files[r].name)
+        self.plot_orient.draw()
+
     # ================================================================ helpers
     def log(self, text):
         self.log_box.appendPlainText(text)
@@ -352,6 +463,7 @@ class HarmonicsTab(QWidget):
             if p not in self.files:
                 self.files.append(p)
                 self.file_list.addItem(p.name)
+        self._refresh_orient()
         if paths and not self.db.sample():
             self.db.set_source(paths[0])
 
@@ -361,6 +473,7 @@ class HarmonicsTab(QWidget):
             if p not in self.files:
                 self.files.append(p)
                 self.file_list.addItem(p.name)
+        self._refresh_orient()
         if paths and not self.db.sample():
             self.db.set_source(paths[0])
 
@@ -385,6 +498,7 @@ class HarmonicsTab(QWidget):
                    Result("f", r.f_Hz, None, "Hz"), Result("angle", r.angle, None, "deg"),
                    Result("B_max", float(np.abs(r.loop[hh.FIELD_COL]).max()) / hh.OE_PER_T, None, "T"),
                    Result("geometry", r.geometry)]
+            res += [Result(k, v) for k, v in hh.orientation_results(r.orientation)]
             for col, fit in r.hall.items():
                 for k, v in hh.hall_numbers(r, fit, hh.hall_thickness(r, t_um)).items():
                     key, unit = (k.split(" [", 1) + [""])[:2]
@@ -425,10 +539,12 @@ class HarmonicsTab(QWidget):
         for r in rows:
             self.file_list.takeItem(r)
             del self.files[r]
+        self._refresh_orient()
 
     def on_clear(self):
         self.files.clear()
         self.file_list.clear()
+        self._refresh_orient()
         self.sweeps.clear()
         self.rts.clear()
         self.refresh_lists()
@@ -454,7 +570,9 @@ class HarmonicsTab(QWidget):
                 self.progress.setValue(i - 1)
                 self.log(f"[{i}/{len(self.files)}] {path.name}")
                 try:
-                    for res in hh.process_path(path, s, self.log):
+                    o = self.orient.get(path)
+                    sp = replace(s, orientation=o if o and not o.is_empty() else None)
+                    for res in hh.process_path(path, sp, self.log):
                         if isinstance(res, hh.FileResult):
                             self.sweeps[str(res.path)] = res
                             if res.csv_path:
