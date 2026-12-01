@@ -10,6 +10,10 @@ Formats:
   columns ``Timestamp, Temperature, Field, Angle, Frequency, ReZ/ImZ (1st..3rd
   harmonic), Re I, Im I``. Each demodulator voltage becomes a channel; the
   resistance is ``V / I`` with I from the header or from the measured current.
+* Files of the Python lock-in program (``.h5`` or its ``.csv`` copy, see
+  ``evalprog.core.zi_lockin``): the resistances R1..R3 (Ohm) and resistivities
+  rho1..rho3 (Ohm m) per lock-in that the program computed become channels;
+  field T → Oe (× 10⁴).
 * Any delimited numeric table with a column-name line (generic fallback).
 """
 
@@ -255,9 +259,41 @@ def read_table(path, t_col=None, r_cols=None) -> RTData:
                   source="table", table=df)
 
 
+def read_zi(path) -> RTData:
+    """File of the Python lock-in program (see module doc)."""
+    from .. import zi_lockin
+    path = Path(path)
+    r = zi_lockin.rt_channels(path)
+    df = r["df"]
+    chans = []
+    for c in r["rcols"]:
+        vals = df[c].to_numpy(float)
+        if np.isfinite(vals).sum() < 3:
+            continue
+        name = c[:-2] if c.endswith("_x") else c
+        if "_rho" in c:
+            chans.append(Channel(f"{name} [Ohm m]", vals, "Ohm m", "rho"))
+        elif "_R" in c:
+            chans.append(Channel(f"{name} [Ohm]", vals, "Ohm", "R"))
+        else:
+            chans.append(Channel(f"{name} [V]", vals, "V", "R"))
+    if not chans:
+        raise ValueError("No resistance columns with data found")
+    meta = r["meta"]
+    return RTData(path=path, temperature=df["T_K"].to_numpy(float), channels=chans,
+                  time=df["time"].to_numpy(float) if "time" in df else None,
+                  field_oe=df["H_T"].to_numpy(float) * zi_lockin.OE_PER_T if "H_T" in df else None,
+                  source="Lock-in program (ZI)",
+                  meta={"mode": meta.get("mode", ""), "sequence": meta.get("sequence_name", "")},
+                  table=df)
+
+
 def load_rt(path) -> RTData:
     """Detect the format and read the file."""
     path = Path(path)
+    from .. import zi_lockin
+    if zi_lockin.is_zi_file(path):
+        return read_zi(path)
     head = path.read_text(encoding="latin-1", errors="ignore")[:20000]
     if "[Data]" in head:
         return read_qd_dat(path)

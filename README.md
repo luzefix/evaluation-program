@@ -9,8 +9,9 @@ notebooks without the GUI.
 | --- | --- |
 | XRD (symmetric 2θ-ω) | substrate database, automatic substrate peak fit, zero-shift and sample-height correction, film peaks, out-of-plane strain |
 | RSM | 2D pseudo-Voigt fits, substrate-based Δ2θ/Δω correction, in-/out-of-plane lattice, strain, relaxation |
-| R(T) | QD ETO / Resistivity option / Zurich lock-in (LabVIEW) files, T_c analysis, magnetic kinks, MIT, RRR, ρ and R_sheet |
-| R(H) / Harmonics | Zurich lock-in (LabVIEW) field sweeps with 1f/2f/3f: symmetrisation, R(T), heating from 3f, normal Hall subtraction, R_H and n, series comparisons with power-law fits |
+| R(T) | QD ETO / Resistivity option / Zurich lock-in (LabVIEW and Python lock-in program .h5/.csv) files, T_c analysis, magnetic kinks, MIT, RRR, ρ and R_sheet |
+| R(H) / Harmonics | Zurich lock-in field sweeps (LabVIEW or Python lock-in program .h5/.csv) with 1f/2f/3f: symmetrisation, R(T), heating from 3f, normal Hall subtraction, R_H and n, series comparisons with power-law fits |
+| Noise | lock-in noise time series (HDF5/CSV, any size, streamed): Welch PSD with errors, lock-in filter correction, 1/f^α fit, integrated noise, lines, drift, spectrogram, comparison with references (ratio, χ² test) |
 | AFM | Bruker NanoScope `.spm` / ASCII matrices: scar removal, plane / polynomial / terrace levelling, line alignment, roughness, terrace levels and step heights, profiles, PSD, pits / islands |
 | MPMS, Ellipsometry, TEM | planned |
 
@@ -166,6 +167,61 @@ All results go to `<measurement folder>/output/` (CSV with Origin header lines) 
   size, depth, volume).
 * **Export**: corrected image as ASCII matrix (opens in Gwyddion), profile, results
   and feature tables as CSV, figures as PNG, into `<data folder>/output/`.
+
+## Files of the Python lock-in program
+
+R(T) and R(H)/Harmonics also read the files written by the Python lock-in program
+(Zurich Instruments MFLI + PPMS): `.h5` (group `data`, configuration as attributes)
+or its `.csv` copy (same columns; if the `.h5` file with the same name is next to it,
+its configuration is used). The format is detected automatically; LabVIEW files are
+read as before.
+
+* Columns in SI units: `time` (unix s), `T_K`, `H_T` (converted to Oe: × 10⁴),
+  `angle_deg`, `f_Hz`, `<DEV>_d<k>_x/_y` (demodulators), `<DEV>_R<n>_x`,
+  `<DEV>_rho<n>_x` (resistance in Ω / resistivity in Ω m computed by the program).
+* Harmonics: per lock-in, the 1st–3rd harmonic voltages are the demodulators listed in
+  the configuration (`voltage_demods`, default 0, 1, 2), the current is the current
+  demodulator (`current_demod` or `current_from`, default `d3` of the first lock-in);
+  the median measured current is used as I. Each lock-in becomes its own
+  measurement (`<file>_<DEV>_<role>`, e.g. `_DEV30985_xx`, `_DEV7669_xy`); a change of
+  the excitation current by > 5 % starts a new section.
+* Stepwise sequences: rows with `phase` 0 (idle) and 2 (settling) are skipped, ramp (1)
+  and averaging (3) rows are used.
+* R(T): the computed `R1…R3` (Ω) and `rho1…rho3` (Ω m) of every lock-in are channels.
+
+## Noise
+
+Noise spectra of lock-in time series (tab *Noise*), e.g. a measurement at a fixed field
+compared with references (high field, excitation off).
+
+* **Files**: HDF5 files of the Python lock-in program with `kind = noise_spectrum`
+  (one group per demodulator `DEV…_d<k>` with `t`, `x`, `y`; label, reference flag,
+  conditions T/B/f/I and lock-in settings as attributes) or CSV time series (time
+  column + `<name>_x`/`<name>_y`). Up to three files are compared; the first is the
+  measurement, the reference is chosen in the list (files marked `reference = 1` are
+  pre-selected).
+* **Large files**: the data are read in blocks of 2^20 samples and analysed as they
+  arrive; only the running sums of the periodograms are kept (≈ 100–200 MB RAM
+  independent of the file size, ≈ 100 MB/s of uncompressed data). The computation runs
+  in a background thread with progress bar and *Cancel*; *Use only first … M samples*
+  limits a first look.
+* **PSD**: Welch, Hann window, 50 % overlap, segment length in seconds (rounded to
+  2^n samples), mean or linear trend removed per segment, one-sided in V²/Hz
+  (optionally normalised S/⟨v⟩² = S_R/R²). Error per FFT bin S/√K_eff
+  (K segments, K_eff = K/(1 + 2ρ²), ρ = 0.167 for Hann/50 %). Time gaps (> 1.5 dt)
+  restart the segmentation (no interpolation); gaps and dt jitter are reported.
+* **Lock-in filter**: the PSD of X(t) at f is the sample noise at f_ref ± f behind the
+  demodulator low-pass |H|² = [1 + (2πfτ)²]^(−n). The −3 dB bandwidth is drawn as a
+  dotted line; optionally the PSD is divided by |H|² where the attenuation is < 20 dB.
+* **Evaluation in a band f₁…f₂**: fit S = A/f^α + W (A = 1/f part at 1 Hz; pure power
+  law if W cannot be separated), integrated noise ∫S df ± error and rms, narrow lines
+  (n·50 Hz and |f_ref − n·50 Hz| are labelled), block mean versus time (drift, jumps),
+  spectrogram (PSD per segment, log frequency bins).
+* **Comparison**: ratio measurement / reference on log bins with error band,
+  χ² of the difference (p-value for "same spectrum") and Δ∫S df in units of σ.
+* **Export** to `<data folder>/output/`: PSD (FFT bins and log-binned), drift,
+  results table and ratios as CSV with Origin header lines; PNG of the spectra and
+  spectrograms.
 
 ## Materials database
 

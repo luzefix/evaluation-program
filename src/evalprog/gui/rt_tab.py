@@ -121,7 +121,7 @@ class RTTab(QWidget):
 
     # --------------------------------------------------------------- data
     def on_add(self):
-        paths = open_files(self, "Open R(T) files", "Data (*.dat *.txt *.csv *.lvm);;All files (*)",
+        paths = open_files(self, "Open R(T) files", "Data (*.dat *.txt *.csv *.lvm *.h5);;All files (*)",
                            multi=True, key="rt_dir")
         for p in paths:
             self.add_file(p)

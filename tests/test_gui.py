@@ -285,3 +285,41 @@ def test_database(window, tmp_path):
     window.xrd.scan = None
     window.open_measurements(row)
     assert window.xrd.scan is not None and window.tabs.currentWidget() is window.xrd
+
+
+def test_noise_tab(window, tmp_path):
+    from synth import write_noise_h5
+    tab = window.noise
+    fs, n = 1000.0, 150_000
+    rng = np.random.default_rng(0)
+    paths = []
+    for i, (lvl, ref) in enumerate(((2e-14, 0), (1e-14, 1))):
+        p = tmp_path / f"noise{i}.h5"
+        x = 1e-3 + rng.normal(0, np.sqrt(lvl * fs / 2), n)
+        write_noise_h5(p, {"DEV1_d0": (x, x * 0)}, fs, label=f"file {i}", reference=ref,
+                       settings={"DEV1": [{"timeconstant": 0.002, "order": 4}]})
+        paths.append(p)
+        tab.add_file(p)
+    assert tab.list.count() == 2 and tab.cb_ref.currentIndex() == 2   # reference = file 2
+    tab.sp_seg.setValue(4.0)
+    tab.run_blocking()
+    assert len(tab.spectra) == 2
+    tab.sp_f1.setValue(1.0)
+    tab.sp_f2.setValue(30.0)
+    cmp = dict(tab.comparisons)
+    cr = next(iter(cmp.values()))
+    assert cr["mean_ratio"] == pytest.approx(2.0, rel=0.1)
+    tab.chk_norm.setChecked(True)
+    saved = tab.save()
+    assert all(p.exists() for p in saved)
+    assert (tmp_path / "output" / "noise0_DEV1_d0_x_noise_psd.csv").exists()
+    # background thread with progress
+    tab.on_run()
+    from PySide6.QtWidgets import QApplication
+    import time
+    t0 = time.time()
+    while tab._thread is not None and time.time() - t0 < 30:
+        QApplication.processEvents()
+        time.sleep(0.02)
+    assert tab._thread is None and tab.bar.value() == 100
+    tab.clear()

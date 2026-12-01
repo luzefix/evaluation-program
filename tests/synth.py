@@ -169,3 +169,84 @@ def write_nanoscope(path, channels, size_nm=2000.0, zsens=7.471396):
     data = b"".join(np.flipud(np.round(z / lsb_nm)).astype("<i4").tobytes() for _, z in channels)
     Path(path).write_bytes(hb + data)
     return lsb_nm
+
+
+# ---------------------------------------------------------------- lock-in program (ZI) files
+def zi_loop_table(n_down=60, I1=2.5e-6, I2=1.25e-6, R=48.0, Rxy0=0.02, seed=0):
+    """Rows like the 'data' table of the lock-in program: idle rows (phase 0), a field
+    loop +2 T → −2 T → +2 T with settling (2) and averaging (3) rows, then the same loop
+    with a second excitation current. Two lock-ins: DEV1 (xx, current on d3) and DEV2 (xy)."""
+    import pandas as pd
+    rng = np.random.default_rng(seed)
+    B = np.concatenate([np.linspace(2, -2, n_down), np.linspace(-2, 2, n_down)])
+    rows = []
+    t = 1.7e9
+    for k in range(3):                               # idle
+        rows.append(dict(H=2.0, phase=0, I=I1)); t += 1
+    for I in (I1, I2):
+        for b in B:
+            rows.append(dict(H=b, phase=2, I=I))      # settling: wrong value
+            for _ in range(3):
+                rows.append(dict(H=b, phase=3, I=I))
+    out = []
+    for i, r in enumerate(rows):
+        b, I = r["H"], r["I"]
+        good = r["phase"] == 3
+        Rxx = R * (1 + 0.01 * b ** 2) * (1 if good else 1.5)
+        Rxy = Rxy0 * b + 0.001 * np.sign(b)
+        row = {"time": t + i, "t_rel": float(i), "T_K": 1.8 + rng.normal(0, 1e-3), "H_T": b,
+               "T_set_K": np.nan, "H_set_T": b, "angle_deg": 90.0, "angle_set_deg": np.nan, "f_Hz": 771.0,
+               "ppms_age_s": 1.0, "step": i // 4, "phase": float(r["phase"])}
+        for dev, Rv in (("DEV1", Rxx), ("DEV2", Rxy)):
+            row[f"{dev}_d0_x"] = Rv * I + rng.normal(0, 1e-9)
+            row[f"{dev}_d0_y"] = rng.normal(0, 1e-9)
+            row[f"{dev}_d1_x"] = 1e-3 * Rv * I
+            row[f"{dev}_d1_y"] = 0.0
+            row[f"{dev}_d2_x"] = 1e-4 * Rv * I
+            row[f"{dev}_d2_y"] = 0.0
+            row[f"{dev}_R1_x"] = Rv
+            row[f"{dev}_rho1_x"] = Rv * 1.8e-8
+        row["DEV1_d3_x"] = I
+        row["DEV1_d3_y"] = 0.0
+        out.append(row)
+    return pd.DataFrame(out)
+
+
+def write_zi_h5(path, df, devices_config=True):
+    import json
+    import h5py
+    with h5py.File(path, "w") as f:
+        g = f.create_group("data")
+        for c in df.columns:
+            g.create_dataset(c, data=df[c].to_numpy(float), chunks=True)
+        cfg = {"lockins": {"devices": [
+            {"serial": "DEV1", "enabled": True, "label": "MFLI 1 (Leader)", "n_demods": 4,
+             "harmonics": {"voltage_demods": [0, 1, 2], "current_demod": 3, "role": "xx"}},
+            {"serial": "DEV2", "enabled": True, "label": "MFLI 2", "n_demods": 4,
+             "harmonics": {"voltage_demods": [0, 1, 2], "current_from": "DEV1_d3", "role": "xy"}}]}}
+        if devices_config:
+            f.attrs["config"] = json.dumps(cfg)
+        f.attrs["lockin_settings"] = json.dumps({"DEV1": [{"timeconstant": 0.03, "order": 4}]})
+        f.attrs["mode"] = "stepRH"
+
+
+def write_noise_h5(path, channels, fs, label="test", reference=0, conditions=None, settings=None,
+                   gap_at=None, gap_s=0.0):
+    """channels: dict name -> (x, y) arrays. Optional time gap after sample gap_at."""
+    import json
+    import h5py
+    with h5py.File(path, "w") as f:
+        f.attrs["kind"] = "noise_spectrum"
+        f.attrs["label"] = label
+        f.attrs["reference"] = reference
+        f.attrs["conditions"] = json.dumps(conditions or {"T_K": 2.0, "H_T": 0.1, "f_Hz": 771.0, "I_A": 1e-6})
+        f.attrs["settings"] = json.dumps(settings or {})
+        for name, (x, y) in channels.items():
+            n = len(x)
+            t = 1000.0 + np.arange(n) / fs
+            if gap_at is not None:
+                t[gap_at:] += gap_s
+            g = f.create_group(name)
+            g.create_dataset("t", data=t, chunks=(4096,), compression="gzip")
+            g.create_dataset("x", data=x, chunks=(4096,), compression="gzip")
+            g.create_dataset("y", data=y, chunks=(4096,), compression="gzip")

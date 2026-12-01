@@ -18,6 +18,7 @@ from .db_tab import DatabaseTab, start_sync
 from .db_widgets import current_db
 from .placeholder import PLANNED, PlaceholderTab
 from .harmonics_tab import HarmonicsTab
+from .noise_tab import NoiseTab
 from .rsm_tab import RSMTab
 from .rt_tab import RTTab
 from .widgets import settings
@@ -37,6 +38,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.rt, "R(T)")
         self.harmonics = HarmonicsTab()
         self.tabs.addTab(self.harmonics, "R(H) / Harmonics")
+        self.noise = NoiseTab()
+        self.tabs.addTab(self.noise, "Noise")
         self.afm = AFMTab()
         self.tabs.addTab(self.afm, "AFM")
         self.database = DatabaseTab()

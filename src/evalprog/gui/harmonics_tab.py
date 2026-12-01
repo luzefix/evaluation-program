@@ -306,7 +306,7 @@ class HarmonicsTab(QWidget):
 
     # ================================================================ files / run
     def on_add(self):
-        paths = open_files(self, "Add measurement files", "Data (*.txt *.dat *.csv *.lvm);;All files (*)",
+        paths = open_files(self, "Add measurement files", "Data (*.txt *.dat *.csv *.lvm *.h5);;All files (*)",
                            multi=True, key="hh_dir")
         for p in paths:
             p = Path(p)

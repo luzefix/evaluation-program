@@ -380,7 +380,13 @@ def read_segments(path: Path) -> list:
     jumps back. Large time gaps are only reported. Row order is kept (no sorting
     by time, otherwise two measurements would mix).
     Returns a list of dicts with header, df, start (line number), reason, gap_note.
+
+    Files of the Python lock-in program (.h5 or its .csv copy, see ``zi_lockin``) give
+    one section per lock-in (key 'device') and per excitation current.
     """
+    from . import zi_lockin
+    if zi_lockin.is_zi_file(path):
+        return _zi_segments(path)
     with open(path, "r", encoding="latin1") as f:
         lines = f.readlines()
 
@@ -428,6 +434,34 @@ def read_segments(path: Path) -> list:
                 "reason": b["reason"] if k == 0 else "time stamp jumps back",
                 "gap_note": f"{big.size} time gap(s) up to {big.max():.0f} s" if big.size else None,
             })
+    return segs
+
+
+def _zi_segments(path: Path) -> list:
+    from . import zi_lockin
+    segs = []
+    for dev, df, hdr in zi_lockin.harmonics_frames(path, ALL_COLUMNS):
+        df = df.dropna(subset=[TIME_COL, FIELD_COL]).reset_index(drop=True)
+        parts = zi_lockin.split_by_current(df, CURRENT_COLS)
+        for k, (a, b) in enumerate(parts):
+            part = df.iloc[a:b].reset_index(drop=True)
+            if part.empty:
+                continue
+            pdt = np.diff(part[TIME_COL].to_numpy(float))
+            pos = pdt[pdt > 0]
+            gap = max(600.0, 100.0 * float(np.median(pos))) if pos.size else np.inf
+            big = pdt[pdt > gap]
+            hd = dict(hdr)
+            if all(c in part.columns for c in CURRENT_COLS):   # measured current as 'I'
+                I = float(np.nanmedian(np.hypot(part[CURRENT_COLS[0]], part[CURRENT_COLS[1]])))
+                if np.isfinite(I) and I > 0:
+                    hd["I"] = I
+            segs.append({"header": hd, "df": part, "start": a + 1, "device": dev["serial"],
+                         "role": dev["role"],
+                         "reason": "start of file" if k == 0 else "excitation current changed",
+                         "gap_note": f"{big.size} time gap(s) up to {big.max():.0f} s" if big.size else None})
+    if not segs:
+        raise ValueError("No measurement data found.")
     return segs
 
 
@@ -1372,6 +1406,26 @@ def process_path(path: Path, s: Settings, log=print) -> list:
     (FileResult for sweeps, RTCurve for R(T) curves)."""
     path = Path(path)
     segs = read_segments(path)
+    devs = list(dict.fromkeys(g.get("device") for g in segs))
+    if devs != [None]:          # lock-in program: every lock-in is a measurement of its own
+        results, errors = [], []
+        for d in devs:
+            dsegs = [g for g in segs if g.get("device") == d]
+            role = dsegs[0].get("role") or ""
+            vpath = path.with_name(f"{path.stem}_{d}{'_' + role if role else ''}{path.suffix}")
+            log(f"  — lock-in {d}{' (' + role + ')' if role else ''} → {vpath.stem}")
+            try:
+                results += _process_segments(vpath, dsegs, s, log)
+            except ValueError as e:
+                errors.append(f"{d}: {e}")
+                log(f"  WARNING: lock-in {d} cannot be evaluated: {e}")
+        if not results:
+            raise ValueError("; ".join(errors) or "No lock-in can be evaluated.")
+        return results
+    return _process_segments(path, segs, s, log)
+
+
+def _process_segments(path: Path, segs: list, s: Settings, log=print) -> list:
     short = [g for g in segs if len(g["df"]) < 10]
     segs = [g for g in segs if len(g["df"]) >= 10]
     if short:
