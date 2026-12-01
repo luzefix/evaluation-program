@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from evalprog.core import harmonics as hh
@@ -80,3 +81,13 @@ def test_restart_in_same_file(tmp_path):
     assert len(segs) == 2
     s = hh.Settings(restart="each", make_plots=False)
     assert len(hh.process_path(r, s, log=lambda m: None)) == 2
+
+
+def test_steps_symmetrised_without_grid():
+    B = np.array([2000.0, 1000.0, 0.0, -1000.0, -2000.0])
+    down = pd.DataFrame({hh.FIELD_COL: B, "v": 1.0 + B / 1e4})
+    up = pd.DataFrame({hh.FIELD_COL: B[::-1], "v": 1.0 + B[::-1] / 1e4 + 0.1})
+    loop = hh.symmetrize_steps(down, up, ["v"])
+    d = loop[loop[hh.BRANCH] == "down"]
+    assert list(d[hh.FIELD_COL]) == list(B)              # the steps themselves, no grid
+    assert np.allclose(d["v_sym"], 1.05) and not loop["mirror_interp"].any()

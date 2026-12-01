@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 OE_PER_T = 1e4
+SET_FIELD_COL = "Field set [Oe]"
 _DEMOD = re.compile(r"^(DEV\d+)_d(\d+)_x$")
 CSV_CHUNK_ROWS = 200_000
 
@@ -230,11 +231,12 @@ def harmonics_frames(path, all_columns: list, log=print, steps: bool = False) ->
     devs = devices(path, meta)
     if not devs:
         raise ValueError(f"{path.name}: no lock-in demodulator columns found.")
-    need = ["time", "t_rel", "T_K", "H_T", "angle_deg", "f_Hz", "phase", "step"]
+    need = ["time", "t_rel", "T_K", "H_T", "H_set_T", "angle_deg", "f_Hz", "phase", "step"]
+    is_steps = steps or is_steps_file(path)
     for d in devs:
         for k in d["voltage"]:
             need += [f"{d['serial']}_d{k}_x", f"{d['serial']}_d{k}_y"]
-            if steps or is_steps_file(path):
+            if is_steps:
                 need += [f"{d['serial']}_d{k}_x_sem", f"{d['serial']}_d{k}_y_sem"]
         if d["current"]:
             need += [f"{d['current'][0]}_d{d['current'][1]}_x", f"{d['current'][0]}_d{d['current'][1]}_y"]
@@ -268,9 +270,11 @@ def harmonics_frames(path, all_columns: list, log=print, steps: bool = False) ->
             s, k = d["current"]
             f[all_columns[11]] = df[f"{s}_d{k}_x"]
             f[all_columns[12]] = df[f"{s}_d{k}_y"]
+        if is_steps and "H_set_T" in df.columns:     # set field of each step (grid without interpolation)
+            f[SET_FIELD_COL] = df["H_set_T"] * OE_PER_T
         fr = f[freq_c].to_numpy(float)
         hdr = {"raw": f"lock-in program, {d['label']} ({d['serial']}, {d['role'] or 'role ?'})",
-               "device": d["serial"], "role": d["role"], "format": "zi"}
+               "device": d["serial"], "role": d["role"], "format": "zi", "steps": is_steps}
         if np.isfinite(fr).any():
             hdr["f_Hz"] = float(np.nanmedian(fr))
         out.append((d, f, hdr))

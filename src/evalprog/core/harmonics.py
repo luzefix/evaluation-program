@@ -293,6 +293,7 @@ class FileResult:
     meta: dict = field(default_factory=dict)
     j_Am2: float | None = None
     steps: "FileResult | None" = None   # averaged steps of the same measurement (lock-in program)
+    is_steps: bool = False               # this result itself consists of averaged steps
 
     @property
     def tag(self) -> str:
@@ -663,9 +664,67 @@ def symmetrize(down_rs: pd.DataFrame, up_rs: pd.DataFrame, cols: list) -> pd.Dat
     return pd.concat([pd.DataFrame(down_part), pd.DataFrame(up_part)], ignore_index=True)
 
 
-def make_loop(down, up, grid, s: Settings, cols: list) -> pd.DataFrame:
+def make_loop(down, up, grid, s: Settings, cols: list, steps: bool = False) -> pd.DataFrame:
+    if steps:
+        return symmetrize_steps(down, up, cols)
     return symmetrize(resample(down, grid, s.field_step, cols, s.method),
                       resample(up, grid, s.field_step, cols, s.method), cols)
+
+
+SET_FIELD_COL = "Field set [Oe]"
+
+
+def step_keys(sweep: pd.DataFrame) -> np.ndarray:
+    """Field of each averaged step in Oe: the set field if known, otherwise the measured
+    field rounded to 10 Oe."""
+    if SET_FIELD_COL in sweep.columns and sweep[SET_FIELD_COL].notna().all():
+        return np.round(sweep[SET_FIELD_COL].to_numpy(float), 3)
+    return np.round(sweep[FIELD_COL].to_numpy(float), -1)
+
+
+def _steps_mean(sweep: pd.DataFrame, cols: list) -> pd.DataFrame:
+    """One row per step field (mean if a field was measured twice, e.g. at the turning point)."""
+    return sweep[cols].groupby(step_keys(sweep)).mean().sort_index()
+
+
+def _partner(other: pd.DataFrame, B: np.ndarray, c: str):
+    """S_other(-B): the step at -B if it was measured, otherwise linear between the two
+    neighbouring steps (only where the step fields are not mirror-symmetric). NaN outside."""
+    x = other.index.to_numpy(float)
+    y = other[c].to_numpy(float)
+    ok = np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if x.size < 2:
+        return np.full(B.shape, np.nan), np.zeros(B.shape, bool)
+    target = -B
+    exact = np.isin(np.round(target, 3), np.round(x, 3))
+    val = np.interp(target, x, y, left=np.nan, right=np.nan)
+    return val, ~exact & np.isfinite(val)
+
+
+def symmetrize_steps(down: pd.DataFrame, up: pd.DataFrame, cols: list) -> pd.DataFrame:
+    """Sym/antisym of averaged steps at their own fields, without resampling onto a grid:
+    sym_down(B) = [S_down(B) + S_up(-B)] / 2 with B = the measured steps of the down sweep
+    (and the same for up). Column ``mirror_interp``: S(-B) had to be interpolated between
+    two steps because no step was measured at exactly -B."""
+    d, u = _steps_mean(down, cols), _steps_mean(up, cols)
+    parts = []
+    for own, other, branch, sign in ((d, u, "down", 1.0), (u, d, "up", -1.0)):
+        B = own.index.to_numpy(float)
+        order = np.argsort(-B) if branch == "down" else np.argsort(B)   # down: +B -> -B
+        B = B[order]
+        part = {FIELD_COL: B, BRANCH: branch}
+        interp = np.zeros(B.shape, bool)
+        for c in cols:
+            v = own[c].to_numpy(float)[order]
+            m, ip = _partner(other, B, c)
+            interp |= ip
+            part[f"{c}_raw"] = v
+            part[f"{c}_sym"] = 0.5 * (v + m)
+            part[f"{c}_antisym"] = 0.5 * (v - m)     # down: S_down(B) - S_up(-B); up: S_up(B) - S_down(-B)
+        part["mirror_interp"] = interp
+        parts.append(pd.DataFrame(part))
+    return pd.concat(parts, ignore_index=True)
 
 
 # ============================================================
@@ -1259,10 +1318,13 @@ def plot_rh(fig: Figure, res: FileResult, harmonics: list, quantity: str, title:
         return
     axes = fig.subplots(len(items), 1, sharex=True, squeeze=False)[:, 0]
     for ax, (n, (_, label)) in zip(axes, items):
-        st = res.steps
-        if show != "continuous" and st is None:
-            show = "continuous"
-        for src, kind in ((res, "continuous"), (st, "steps")):
+        if res.is_steps:            # a steps file on its own
+            st, cont, show = res, None, "steps"
+        else:
+            st, cont = res.steps, res
+            if show != "continuous" and st is None:
+                show = "continuous"
+        for src, kind in ((cont, "continuous"), (st, "steps")):
             if src is None or show not in (kind, "both"):
                 continue
             both = show == "both"
@@ -1688,10 +1750,18 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
         log(f"  WARNING: {n}")
     log(f"  down sweep: {len(down)} points, up sweep: {len(up)} points")
 
-    grid = symmetric_grid(down, up, s.field_step)
-    log(f"  Field grid: ±{grid[-1]:.0f} Oe in {s.field_step:g} Oe steps ({len(grid)} points)")
-    loop = make_loop(down, up, grid, s, cols)
-    vloop = loop if s.mode == "voltage" else make_loop(down, up, grid, s, volt_cols)
+    steps = bool(header.get("steps"))
+    if steps:
+        loop0 = symmetrize_steps(down, up, volt_cols)
+        grid = np.sort(loop0[FIELD_COL].unique())
+        n_ip = int(loop0["mirror_interp"].sum())
+        log(f"  Steps: {len(grid)} field values, used as measured (no grid)"
+            + (f"; at {n_ip} steps no step at -B exists, partner interpolated between neighbours" if n_ip else ""))
+    else:
+        grid = symmetric_grid(down, up, s.field_step)
+        log(f"  Field grid: ±{grid[-1]:.0f} Oe in {s.field_step:g} Oe steps ({len(grid)} points)")
+    loop = make_loop(down, up, grid, s, cols, steps)
+    vloop = loop if s.mode == "voltage" else make_loop(down, up, grid, s, volt_cols, steps)
 
     j, j_src = current_density(current, header, s)
     meta = base_meta(path, "Field sweep (loop)", header, s, current, j, j_src, f_Hz, angle)
@@ -1699,7 +1769,9 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
     if T_K is not None:
         meta["Temperature [K]"] = f"{T_K:.3f} ± {df[TEMP_COL].std():.3f}"
     meta["Magnetic field [T]"] = f"{grid[0] / OE_PER_T:g} … {grid[-1] / OE_PER_T:g}"
-    meta["Field grid"] = f"{s.field_step:g} Oe; {METHODS[s.method]}; {len(down)} / {len(up)} points down / up"
+    meta["Field grid"] = (f"averaged steps at their set fields (no interpolation); {len(down)} / {len(up)} steps down / up"
+                          if steps else
+                          f"{s.field_step:g} Oe; {METHODS[s.method]}; {len(down)} / {len(up)} points down / up")
     meta["Symmetrisation"] = "sym(B) = [S_down(B) + S_up(-B)] / 2;  antisym(B) = [S_down(B) - S_up(-B)] / 2"
 
     tag = tag_of(T_K, current, f_Hz, angle)
@@ -1720,5 +1792,5 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
         path=path, unit=unit, value_cols=cols, loop=loop, vloop=vloop,
         down_raw=down[keep].copy(), up_raw=up[keep].copy(), csv_path=csv_path,
         current_A=current, T_K=T_K, f_Hz=f_Hz, angle=angle, field_step=s.field_step,
-        geometry=s.geometry, rho_factor=factor, meta=meta, j_Am2=j,
+        geometry=s.geometry, rho_factor=factor, meta=meta, j_Am2=j, is_steps=steps,
     )

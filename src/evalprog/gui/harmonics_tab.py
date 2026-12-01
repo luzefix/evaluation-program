@@ -135,7 +135,7 @@ class HarmonicsTab(QWidget):
         self.cb_quant.currentIndexChanged.connect(self._update_preview)
         self.cb_harm.currentIndexChanged.connect(self._update_preview)
         self.rb_rh.toggled.connect(self._update_preview)
-        self.rb_sym.setChecked(True)
+        self.rb_rh.setChecked(True)
         self.cb_prev_file.currentIndexChanged.connect(self._on_prev_file)
         self.cb_prev_col.currentIndexChanged.connect(self._update_preview)
         self.rb_sym.toggled.connect(self._update_preview)
@@ -472,8 +472,22 @@ class HarmonicsTab(QWidget):
         self.cb_prev_col.blockSignals(False)
         self._update_preview()
 
+    def _sync_preview_controls(self, r):
+        """Signal belongs to sym/antisym and raw data; quantity, harmonic and data to R(H)."""
+        rh = self.rb_rh.isChecked()
+        self.cb_prev_col.setEnabled(not rh)
+        for w in (self.cb_quant, self.cb_harm):
+            w.setEnabled(rh)
+        has_steps = bool(r and (r.steps is not None or r.is_steps))
+        self.cb_data.setEnabled(rh and bool(r and r.steps is not None))
+        self.chk_err.setEnabled(rh and has_steps)
+        self.cb_data.setToolTip("" if r is None or r.steps is not None or r.is_steps
+                                else "No averaged steps found for this measurement "
+                                     "(group 'steps' in the .h5 or <name>_steps.csv).")
+
     def _update_preview(self):
         r = self._sweep_by_label(self.cb_prev_file.currentText())
+        self._sync_preview_controls(r)
         col = self.cb_prev_col.currentText()
         fig = self.plot_prev.figure
         if not r or not col:
