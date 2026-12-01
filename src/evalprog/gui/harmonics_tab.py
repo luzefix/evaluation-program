@@ -13,7 +13,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QHBoxLayout,
                                QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar,
-                               QPushButton, QRadioButton, QSplitter, QTableWidget, QTableWidgetItem,
+                               QLineEdit, QPushButton, QRadioButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
 from evalprog.core import harmonics as hh
@@ -252,6 +252,11 @@ class HarmonicsTab(QWidget):
         from PySide6.QtWidgets import QMenu, QToolButton
         self.cb_legend = combo(hh.LEGEND_POSITIONS, "auto")
         self.sp_leg = spin(7, 3, 30, 1, 1)
+        self.ed_legnote = QLineEdit()
+        self.ed_legnote.setPlaceholderText("note, shown as title of the legend")
+        self.ed_legnote.setToolTip("Free text for the legend (e.g. sample, field direction). "
+                                   "Use \\n for a line break.")
+        self.ed_legnote.editingFinished.connect(self._replot_compare)
         self.btn_legtxt = QToolButton()
         self.btn_legtxt.setText("Legend text")
         self.btn_legtxt.setPopupMode(QToolButton.InstantPopup)
@@ -298,7 +303,7 @@ class HarmonicsTab(QWidget):
                           hbox("Left plot, right y-axis:", self.cb_cmp_sig2, self.chk_right_plot),
                           hbox("Colours", self.cb_cmap, self.chk_cmap_rev, "Line", self.cb_ls, "width", self.sp_lw,
                                self.chk_same_ud, "Up:", self.cb_ls_up, "width", self.sp_lw_up),
-                          hbox("Legend", self.cb_legend, "size", self.sp_leg, self.btn_legtxt),
+                          hbox("Legend", self.cb_legend, "size", self.sp_leg, self.btn_legtxt, "note", self.ed_legnote),
                           hbox("Right plot:", self.rb_b0, self.sp_cmp_b0, self.rb_max, self.chk_loglog, b_plot, b_save)],
                          self.plot_cmp)
 
@@ -898,7 +903,8 @@ class HarmonicsTab(QWidget):
                 "same_updown": self.chk_same_ud.isChecked(),
                 "lw_up": self.sp_lw_up.value(), "ls_up": self.cb_ls_up.currentText(),
                 "legend": self.cb_legend.currentText(), "legend_size": self.sp_leg.value(),
-                "legend_fields": [k for k, a in self.act_leg.items() if a.isChecked()]}
+                "legend_fields": [k for k, a in self.act_leg.items() if a.isChecked()],
+                "legend_note": self.ed_legnote.text().replace("\\n", "\n").strip()}
 
     def _sync_cmp_style(self, *_):
         for w in (self.cb_ls_up, self.sp_lw_up):

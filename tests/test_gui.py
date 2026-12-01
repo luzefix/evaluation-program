@@ -142,6 +142,9 @@ def test_harmonics_tab(window, tmp_path):
     tab.cb_legend.setCurrentText("lower left")   # legend position / size / text
     tab.sp_leg.setValue(10)
     tab.act_leg["orientation"].setChecked(True)
+    tab.ed_legnote.setText("HoAgGe L12")
+    tab.ed_legnote.editingFinished.emit()
+    assert tab._last_cmp["kw"]["style"]["legend_note"] == "HoAgGe L12"
     st = tab._last_cmp["kw"]["style"]
     assert st["legend"] == "lower left" and st["legend_size"] == 10 and "orientation" in st["legend_fields"]
     tab.chk_right_plot.setChecked(False)         # right plot off

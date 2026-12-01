@@ -81,7 +81,7 @@ LEGEND_FIELDS = {"param": "colour/x parameter", "orientation": "orientation (H, 
 
 DEFAULT_STYLE = {"cmap": "viridis", "reverse": False, "lw": 1.3, "ls": "solid",
                  "same_updown": False, "lw_up": 1.3, "ls_up": "dashed",
-                 "legend": "auto", "legend_size": 7.0, "legend_fields": ["param"]}
+                 "legend": "auto", "legend_size": 7.0, "legend_fields": ["param"], "legend_note": ""}
 
 
 def curve_label(c: dict, param: str, fields) -> str:
@@ -1808,7 +1808,13 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
     if pos is not None and (st["legend"] != "auto" or len(curves) <= 12):
         kw = dict(loc="center left", bbox_to_anchor=(1.02, 0.5), borderaxespad=0) if pos == "outside" \
             else dict(loc=pos)
-        ax1.legend(fontsize=float(st["legend_size"]), ncol=1 if len(curves) <= 6 else 2, **kw)
+        leg = ax1.legend(fontsize=float(st["legend_size"]), ncol=1 if len(curves) <= 6 else 2,
+                         title=st["legend_note"] or None, title_fontsize=float(st["legend_size"]), **kw)
+        if st["legend_note"]:
+            leg.get_title().set_multialignment("left")
+    elif st["legend_note"]:     # legend off: the note stays as a text box
+        ax1.text(0.02, 0.98, st["legend_note"], transform=ax1.transAxes, va="top", ha="left",
+                 fontsize=float(st["legend_size"]), bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.85))
     if branches == "both" and not st["same_updown"]:
         names = {v: k for k, v in LINESTYLES.items()}
         ax1.set_title(f"{names.get(ls_dn, ls_dn)}: down,  {names.get(ls_up, ls_up)}: up", fontsize=9)
