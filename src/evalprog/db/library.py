@@ -89,13 +89,26 @@ def load_library(client: elab.Client, kind: str, eid: int) -> list:
     return parse_library(client.entity(kind, eid))
 
 
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def _contains(filename_norm: str, name_norm: str) -> bool:
+    """Sample name in the file name; a name ending in a digit must not continue with a digit
+    (CIO1 must not match CIO13)."""
+    if not name_norm:
+        return False
+    pat = re.escape(name_norm) + (r"(?!\d)" if name_norm[-1].isdigit() else "")
+    return re.search(pat, filename_norm) is not None
+
+
 def match_rows(rows: list, filename: str) -> list:
-    """Library rows whose sample name occurs in a file name (case-insensitive, longest name first),
+    """Library rows whose sample name occurs in a file name (case-insensitive, longest name wins),
     most recently contacted first."""
-    low = re.sub(r"[^a-z0-9]", "", filename.lower())
-    hits = [r for r in rows if r["name"].strip() and re.sub(r"[^a-z0-9]", "", r["name"].lower()) in low]
+    low = _norm(filename)
+    hits = [r for r in rows if _contains(low, _norm(r["name"]))]
     if not hits:
         return []
-    best = max(len(re.sub(r"[^a-z0-9]", "", r["name"].lower())) for r in hits)
-    hits = [r for r in hits if len(re.sub(r"[^a-z0-9]", "", r["name"].lower())) == best]
+    best = max(len(_norm(r["name"])) for r in hits)
+    hits = [r for r in hits if len(_norm(r["name"])) == best]
     return sorted(hits, key=lambda r: r.get("contacted", ""), reverse=True)

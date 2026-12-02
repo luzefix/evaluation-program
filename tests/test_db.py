@@ -284,6 +284,8 @@ def test_library_rows_and_orientation():
     assert rows[0]["crystal"]["normal"] == "001" and rows[2]["crystal"] == {}
     m = library.match_rows(rows, "20261128_HoAgGe_Lamella13_run5_RH-step_1.79K.csv")
     assert [r["contacted"] for r in m] == ["2026-11-27", "2026-11-20"]       # newest first
+    assert library.match_rows([{"name": "CIO1"}, {"name": "CIO13"}], "x_CIO13_y.txt") == [{"name": "CIO13"}]
+    assert library.match_rows([{"name": "CIO1"}], "x_CIO13_y.txt") == []
     o = hh.orientation_from_library(rows[0])                                   # field along the normal z
     assert (o.j_axis, o.H_axis, o.normal) == ("[100]", "[001]", "(001)")
     assert o.angle_jH == 90.0 and o.out_of_plane is True and o.contacts == "I1→3, I2→4"
