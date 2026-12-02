@@ -67,11 +67,14 @@ class EllipsometryTab(QWidget):
         self.sp_p2 = spin(0.0, -180, 180, 2, 0.1, "°")
         self.sp_gain = spin(1.0, 0.1, 10, 3, 0.01)
         self.sp_gr = spin(1.0, 0.1, 10, 3, 0.01)
+        self.sp_perr = spin(0.0, -45, 45, 2, 0.1, "°")
+        self.sp_aerr = spin(0.0, -45, 45, 2, 0.1, "°")
+        self.sp_doff = spin(0.0, -180, 180, 2, 0.5, "°")
         self.sp_nref = ispin(200, 1, 100000)
         self.chk_rel = QCheckBox("Relative to start (bare substrate)")
         self.chk_rel.setChecked(True)
         for w in (self.sp_wl, self.sp_ang, self.sp_d0, self.sp_pf, self.sp_p2, self.sp_gain,
-                  self.sp_gr, self.sp_nref):
+                  self.sp_gr, self.sp_nref, self.sp_perr, self.sp_aerr, self.sp_doff):
             w.valueChanged.connect(self.redraw_pd)
         for w in (self.chk_rms, self.chk_rel):
             w.toggled.connect(self.redraw_pd)
@@ -80,9 +83,12 @@ class EllipsometryTab(QWidget):
             ("PEM amplitude δ0", self.sp_d0), self.chk_rms,
             ("Lock-in phase offset f / 2f", hbox(self.sp_pf, self.sp_p2)),
             ("Gain (both) / f vs 2f", hbox(self.sp_gain, self.sp_gr)),
+            ("Polariser / analyser error", hbox(self.sp_perr, self.sp_aerr)),
+            ("Static retardation Δ offset", self.sp_doff),
             self.chk_rel, ("Reference: first N points", self.sp_nref)]))
         lay.addWidget(info_label(
-            "Polarisers cannot be set perfectly: the phase offsets rotate the lock-in signals, the "
+            "Polarisers cannot be set perfectly: angle errors (deviation from 45° to the plane of "
+            "incidence) change the Ψ scale, not Δ; phase offsets rotate the lock-in signals, the "
             "gains scale them. Adjust until sin2Ψ ≤ 1 and Δ/Ψ of the bare substrate are flat. "
             "'Relative to start' removes constant offsets (Ψ−Ψ0, Δ−Δ0)."))
 
@@ -175,7 +181,8 @@ class EllipsometryTab(QWidget):
     def setup(self):
         return Setup(self.sp_wl.value(), self.sp_ang.value(), self.sp_d0.value(),
                      self.chk_rms.isChecked(), self.sp_pf.value(), self.sp_p2.value(),
-                     self.sp_gain.value(), self.sp_gr.value())
+                     self.sp_gain.value(), self.sp_gr.value(), self.sp_perr.value(),
+                     self.sp_aerr.value(), self.sp_doff.value())
 
     def pd_arrays(self):
         d = self.film
@@ -203,7 +210,7 @@ class EllipsometryTab(QWidget):
         ax[1].set_ylabel("Δ − Δ0 (°, unwrapped)" if rel else "Δ (°)")
         ax[2].plot(t, s2p, lw=0.8, color="k")
         ax[2].axhline(1, color="gray", ls=":")
-        ax[2].set_ylabel("sin 2Ψ (must be ≤ 1)")
+        ax[2].set_ylabel("q / q_max (= sin 2Ψ at 45°/45°, must be ≤ 1)")
         ax[2].set_xlabel("Time (s)")
         tt = t.to_numpy()
         if self.chk_status.isChecked():

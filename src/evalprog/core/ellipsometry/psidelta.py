@@ -6,6 +6,7 @@ Intensity at the detector (Esser, PhD thesis, eq. 3.6)::
 
 For a PEM amplitude δ0 = 138° J0 ≈ 0, so I_ω/I_DC = 2 J1 sin2Ψ sinΔ and
 I_2ω/I_DC = 2 J2 sin2Ψ cosΔ (the thesis prints J1 in eq. 3.11 where J2 belongs).
+Polariser/analyser angle errors are handled in :func:`psi_delta`.
 The lock-in phases are taken into account via the in-phase component R cos(θ − φ_offset).
 """
 
@@ -27,7 +28,9 @@ class Setup:
     phase_2f_deg: float = 0.0
     gain: float = 1.0                # common gain error of both channels (sin2Ψ scaled by 1/gain)
     gain_ratio: float = 1.0          # relative gain of the f channel vs the 2f channel
-    pol_offset_deg: float = 0.0      # reserved: polariser/analyser angle error (see correct_*)
+    pol_err_deg: float = 0.0         # polariser angle error (nominal 45° to the plane of incidence)
+    ana_err_deg: float = 0.0         # analyser angle error (nominal 45°)
+    delta_offset_deg: float = 0.0    # static retardation (windows/lenses), subtracted from Δ
 
     def bessel(self):
         d = np.deg2rad(self.delta0_deg)
@@ -35,18 +38,37 @@ class Setup:
 
 
 def psi_delta(df, s: Setup):
-    """Return (psi_deg, delta_deg, sin2psi) arrays; Δ is wrapped to (−180°, 180°]."""
-    _, J1, J2 = s.bessel()
+    """Return (psi_deg, delta_deg, q) arrays; Δ is wrapped to (−180°, 180°].
+
+    Model: polariser P = 45°+err, PEM axis in the plane of incidence, analyser A = 45°+err::
+
+        I = I0 [a + b (cosΔ cosδ + sinΔ sinδ)],  δ = δ0 sin ωt
+        a = tan²Ψ cos²A cos²P + sin²A sin²P,   b = ½ tanΨ sin2A sin2P
+
+    so I_ω/I_DC = 2J1 q sinΔ / (1 + q J0 cosΔ), I_2ω/I_DC = 2J2 q cosΔ / (1 + q J0 cosΔ) with
+    q = b/a. Δ follows from the ratio alone (independent of P, A); q is inverted for tanΨ
+    (smaller root, Ψ < 45° branch). For P = A = 45°, q = sin2Ψ.
+    """
+    J0, J1, J2 = s.bessel()
     k = np.sqrt(2.0) if s.rms else 1.0
     I = df["I"].to_numpy()
     xf = df["R_f"].to_numpy() * np.cos(np.deg2rad(df["theta_f"].to_numpy() - s.phase_f_deg))
     x2 = df["R_2f"].to_numpy() * np.cos(np.deg2rad(df["theta_2f"].to_numpy() - s.phase_2f_deg))
-    S1 = k * xf / I / (2 * J1) / (s.gain * s.gain_ratio)      # sin2Ψ sinΔ
-    S2 = k * x2 / I / (2 * J2) / s.gain                       # sin2Ψ cosΔ
-    delta = np.degrees(np.arctan2(S1, S2))
-    s2p = np.hypot(S1, S2)
-    psi = 0.5 * np.degrees(np.arcsin(np.clip(s2p, 0, 1)))
-    return psi, delta, s2p
+    u = k * xf / I / (2 * J1) / (s.gain * s.gain_ratio)       # q sinΔ / (1 + q J0 cosΔ)
+    v = k * x2 / I / (2 * J2) / s.gain                        # q cosΔ / (1 + q J0 cosΔ)
+    delta = np.arctan2(u, v)
+    den = np.sin(delta) - u * J0 * np.cos(delta)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q = np.where(np.abs(den) > 1e-12, u / den, np.hypot(u, v))
+    P, A = np.deg2rad(45.0 + s.pol_err_deg), np.deg2rad(45.0 + s.ana_err_deg)
+    B = 0.5 * np.sin(2 * A) * np.sin(2 * P)
+    c, sq = (np.cos(A) * np.cos(P)) ** 2, (np.sin(A) * np.sin(P)) ** 2
+    q_max = B / (2 * np.sqrt(c * sq))
+    qc = np.clip(q, 1e-12, q_max)
+    tau = (B - np.sqrt(np.maximum(B ** 2 - 4 * qc ** 2 * c * sq, 0))) / (2 * qc * c)
+    psi = np.degrees(np.arctan(tau))
+    delta_deg = (np.degrees(delta) - s.delta_offset_deg + 180) % 360 - 180
+    return psi, delta_deg, q / q_max
 
 
 def reference_correction(psi, delta, n_ref: int):
