@@ -2,3 +2,5 @@
 
 from .io import EllipsometryLog, load_log  # noqa: F401
 from .calibration import Baseline, make_baseline  # noqa: F401
+from .psidelta import Setup, psi_delta, reference_correction  # noqa: F401
+from .fringes import Substrate, find_fringes, fringe_temperature  # noqa: F401

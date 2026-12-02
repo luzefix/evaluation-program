@@ -5,12 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPushButton, QSplitter, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPushButton, QSplitter, QTabWidget, QWidget
 from PySide6.QtCore import Qt
 
-from evalprog.core.ellipsometry import load_log, make_baseline
+from evalprog.core.ellipsometry import (Setup, Substrate, find_fringes, fringe_temperature,
+                                        load_log, make_baseline, psi_delta, reference_correction)
 
-from .widgets import (PlotWidget, combo, group, hbox, info_label, open_files, save_file,
+from .widgets import (PlotWidget, combo, group, hbox, info_label, ispin, open_files, save_file,
                       scroll_panel, show_error, spin)
 
 FILTER = "Ellipsometer log (*.txt *.dat);;All files (*)"
@@ -55,16 +56,64 @@ class EllipsometryTab(QWidget):
                                                      ("Ignore below", self.sp_tmin)]))
         lay.addWidget(info_label(
             "x = R cosθ / I and y = R sinθ / I are the in-phase / quadrature lock-in signals at "
-            "f and 2f, normalised to the DC intensity. Conversion to Ψ/Δ needs the optical "
-            "set-up (wavelength, angle, modulator) and is not applied yet."))
+            "f and 2f, normalised to the DC intensity."))
+
+        self.sp_wl = spin(632.8, 200, 2000, 1, 1, " nm")
+        self.sp_ang = spin(65.0, 0, 89, 2, 0.5, "°")
+        self.sp_d0 = spin(138.0, 1, 360, 1, 1, "°")
+        self.chk_rms = QCheckBox("Lock-in amplitudes are RMS (×√2)")
+        self.chk_rms.setChecked(True)
+        self.sp_pf = spin(0.0, -180, 180, 2, 0.1, "°")
+        self.sp_p2 = spin(0.0, -180, 180, 2, 0.1, "°")
+        self.sp_gain = spin(1.0, 0.1, 10, 3, 0.01)
+        self.sp_gr = spin(1.0, 0.1, 10, 3, 0.01)
+        self.sp_nref = ispin(200, 1, 100000)
+        self.chk_rel = QCheckBox("Relative to start (bare substrate)")
+        self.chk_rel.setChecked(True)
+        for w in (self.sp_wl, self.sp_ang, self.sp_d0, self.sp_pf, self.sp_p2, self.sp_gain,
+                  self.sp_gr, self.sp_nref):
+            w.valueChanged.connect(self.redraw_pd)
+        for w in (self.chk_rms, self.chk_rel):
+            w.toggled.connect(self.redraw_pd)
+        lay.addWidget(group("Ψ / Δ (PMSA, polariser and analyser 45°)", [
+            ("Wavelength", self.sp_wl), ("Angle of incidence", self.sp_ang),
+            ("PEM amplitude δ0", self.sp_d0), self.chk_rms,
+            ("Lock-in phase offset f / 2f", hbox(self.sp_pf, self.sp_p2)),
+            ("Gain (both) / f vs 2f", hbox(self.sp_gain, self.sp_gr)),
+            self.chk_rel, ("Reference: first N points", self.sp_nref)]))
+        lay.addWidget(info_label(
+            "Polarisers cannot be set perfectly: the phase offsets rotate the lock-in signals, the "
+            "gains scale them. Adjust until sin2Ψ ≤ 1 and Δ/Ψ of the bare substrate are flat. "
+            "'Relative to start' removes constant offsets (Ψ−Ψ0, Δ−Δ0)."))
+
+        self.sp_th = spin(5.0, 0.1, 100, 2, 0.5, " mm")
+        self.sp_n = spin(1.766, 1, 4, 3, 0.01)
+        self.sp_al = spin(7.5, 0, 100, 2, 0.5, " ppm/K")
+        self.sp_dn = spin(13.0, 0, 200, 2, 1, " ppm/K")
+        self.sp_T0 = spin(25.0, -50, 500, 1, 5, " °C")
+        self.sp_sm = spin(1.0, 0.0, 60, 2, 0.5, " s")
+        self.sp_pr = spin(0.01, 0.0001, 1, 4, 0.005, " V")
+        for w in (self.sp_th, self.sp_n, self.sp_al, self.sp_dn, self.sp_T0, self.sp_sm,
+                  self.sp_pr):
+            w.valueChanged.connect(self.redraw_fr)
+        lay.addWidget(group("Temperature from fringes (calibration run)", [
+            ("Substrate thickness", self.sp_th), ("n (Al2O3)", self.sp_n),
+            ("Expansion α", self.sp_al), ("dn/dT", self.sp_dn), ("T at first fringe", self.sp_T0),
+            ("Smoothing", self.sp_sm), ("Min. prominence", self.sp_pr)]))
         self.btn_csv = QPushButton("Export table (CSV) …")
         self.btn_csv.clicked.connect(self.on_export)
         lay.addWidget(self.btn_csv)
 
         self.plot = PlotWidget(figsize=(9, 8))
+        self.plot_pd = PlotWidget(figsize=(9, 8))
+        self.plot_fr = PlotWidget(figsize=(9, 8))
+        self.views = QTabWidget()
+        self.views.addTab(self.plot, "Signals")
+        self.views.addTab(self.plot_pd, "Ψ / Δ")
+        self.views.addTab(self.plot_fr, "Fringes / temperature")
         split = QSplitter(Qt.Horizontal)
         split.addWidget(panel)
-        split.addWidget(self.plot)
+        split.addWidget(self.views)
         split.setStretchFactor(1, 1)
         box = QHBoxLayout(self)
         box.addWidget(split)
@@ -123,7 +172,88 @@ class EllipsometryTab(QWidget):
         b = np.where(d.df["T"].isna(), np.nan, b)
         return v / b if mode.startswith("divided") else v - b
 
+    def setup(self):
+        return Setup(self.sp_wl.value(), self.sp_ang.value(), self.sp_d0.value(),
+                     self.chk_rms.isChecked(), self.sp_pf.value(), self.sp_p2.value(),
+                     self.sp_gain.value(), self.sp_gr.value())
+
+    def pd_arrays(self):
+        d = self.film
+        if d is None:
+            return None
+        psi, delta, s2p = psi_delta(d.df, self.setup())
+        if self.chk_rel.isChecked():
+            psi, delta = reference_correction(psi, delta, self.sp_nref.value())
+            delta = np.degrees(np.unwrap(np.radians(delta)))
+        return psi, delta, s2p
+
+    def redraw_pd(self, *_):
+        fig = self.plot_pd.figure
+        fig.clear()
+        r = self.pd_arrays()
+        if r is None:
+            return self.plot_pd.draw()
+        psi, delta, s2p = r
+        t = self.film.df["t"]
+        ax = fig.subplots(3, 1, sharex=True)
+        rel = self.chk_rel.isChecked()
+        ax[0].plot(t, psi, lw=0.8)
+        ax[0].set_ylabel("Ψ − Ψ0 (°)" if rel else "Ψ (°)")
+        ax[1].plot(t, delta, lw=0.8, color="tab:red")
+        ax[1].set_ylabel("Δ − Δ0 (°, unwrapped)" if rel else "Δ (°)")
+        ax[2].plot(t, s2p, lw=0.8, color="k")
+        ax[2].axhline(1, color="gray", ls=":")
+        ax[2].set_ylabel("sin 2Ψ (must be ≤ 1)")
+        ax[2].set_xlabel("Time (s)")
+        tt = t.to_numpy()
+        if self.chk_status.isChecked():
+            for st, i0, i1 in self.film.segments():
+                c = STATUS_COLORS.get(st)
+                if c:
+                    for a in ax:
+                        a.axvspan(tt[i0], tt[min(i1, len(tt) - 1)], color=c, alpha=0.5, lw=0)
+        for a in ax:
+            a.grid(alpha=0.3)
+        ax[0].set_title(f"{self.film.name}: λ = {self.sp_wl.value():g} nm, "
+                        f"θ = {self.sp_ang.value():g}°, δ0 = {self.sp_d0.value():g}°")
+        self.plot_pd.draw()
+
+    def redraw_fr(self, *_):
+        fig = self.plot_fr.figure
+        fig.clear()
+        d = self.cal
+        if d is None:
+            return self.plot_fr.draw()
+        t, I = d.df["t"].to_numpy(), d.df["I"].to_numpy()
+        mx, mn, y = find_fringes(t, I, self.sp_sm.value(), self.sp_pr.value())
+        sub = Substrate(self.sp_th.value(), self.sp_n.value(), self.sp_al.value() * 1e-6,
+                        self.sp_dn.value() * 1e-6, self.sp_T0.value())
+        ext, T_ext, T_t, dT = fringe_temperature(t, mx, mn, sub, self.sp_wl.value(),
+                                                 self.sp_ang.value())
+        ax = fig.subplots(2, 1, sharex=True)
+        ax[0].plot(t, I, lw=0.5, color="0.6")
+        ax[0].plot(t, y, lw=0.8, color="k")
+        ax[0].plot(t[mx], y[mx], "r^", ms=3)
+        ax[0].plot(t[mn], y[mn], "bv", ms=3)
+        ax[0].set_ylabel("I (V)")
+        ax[0].set_title(f"{d.name}: {len(mx)} maxima, {len(mn)} minima, "
+                        f"ΔT per fringe ≈ {dT:.2f} K")
+        if T_t is not None:
+            ax[1].plot(t, T_t, lw=1, label="from fringes")
+        ax[1].plot(t, d.df["T"], lw=1, label="pyrometer")
+        ax[1].set_ylabel("T (°C)")
+        ax[1].set_xlabel("Time (s)")
+        ax[1].legend()
+        ax1b = ax[1].twinx()
+        ax1b.plot(t, d.df["heater_A"], lw=0.6, color="tab:gray")
+        ax1b.set_ylabel("Heater (A)")
+        for a in ax:
+            a.grid(alpha=0.3)
+        self.plot_fr.draw()
+
     def redraw(self, *_):
+        self.redraw_pd()
+        self.redraw_fr()
         fig = self.plot.figure
         fig.clear()
         d = self.film or self.cal
@@ -187,4 +317,7 @@ class EllipsometryTab(QWidget):
         if self.baseline is not None:
             for s in ("I", "x_f", "y_f", "x_2f", "y_2f"):
                 df[f"{s}_baseline"] = self.baseline.at(s, df["T"].fillna(0))
+        r = self.pd_arrays() if d is self.film else None
+        if r is not None:
+            df["psi_deg"], df["delta_deg"], df["sin2psi"] = r
         df.to_csv(p, index=False)
