@@ -72,7 +72,7 @@ class EllipsometryTab(QWidget):
         self.sp_aerr = spin(0.0, -45, 45, 2, 0.1, "°")
         self.sp_doff = spin(0.0, -180, 180, 2, 0.5, "°")
         self.sp_nref = ispin(200, 1, 100000)
-        self.sp_rn = spin(2.2, 0.1, 10, 4, 0.01)
+        self.sp_rn = spin(2.38, 0.1, 10, 4, 0.01)
         self.sp_rk = spin(0.0, 0, 10, 4, 0.01)
         self.sp_rpsi = spin(0.0, 0, 90, 3, 0.1, "°")
         self.sp_rdel = spin(0.0, -180, 180, 3, 0.1, "°")
