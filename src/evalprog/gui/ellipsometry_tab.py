@@ -8,8 +8,9 @@ import numpy as np
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPushButton, QSplitter, QTabWidget, QWidget
 from PySide6.QtCore import Qt
 
-from evalprog.core.ellipsometry import (Setup, Substrate, find_fringes, fringe_temperature,
-                                        load_log, make_baseline, psi_delta, reference_correction)
+from evalprog.core.ellipsometry import (Setup, Substrate, find_fringes, fit_to_reference,
+                                        fresnel_psi_delta, fringe_temperature, load_log,
+                                        make_baseline, psi_delta, reference_correction)
 
 from .widgets import (PlotWidget, combo, group, hbox, info_label, ispin, open_files, save_file,
                       scroll_panel, show_error, spin)
@@ -71,6 +72,15 @@ class EllipsometryTab(QWidget):
         self.sp_aerr = spin(0.0, -45, 45, 2, 0.1, "°")
         self.sp_doff = spin(0.0, -180, 180, 2, 0.5, "°")
         self.sp_nref = ispin(200, 1, 100000)
+        self.sp_rn = spin(2.2, 0.1, 10, 4, 0.01)
+        self.sp_rk = spin(0.0, 0, 10, 4, 0.01)
+        self.sp_rpsi = spin(0.0, 0, 90, 3, 0.1, "°")
+        self.sp_rdel = spin(0.0, -180, 180, 3, 0.1, "°")
+        self.cb_fit = combo(["gain", "analyser error", "polariser error"])
+        self.btn_fresnel = QPushButton("Ψ0, Δ0 from n, k")
+        self.btn_fresnel.clicked.connect(self.on_fresnel)
+        self.btn_fit = QPushButton("Fit to reference")
+        self.btn_fit.clicked.connect(self.on_fit)
         self.chk_rel = QCheckBox("Relative to start (bare substrate)")
         self.chk_rel.setChecked(True)
         for w in (self.sp_wl, self.sp_ang, self.sp_d0, self.sp_pf, self.sp_p2, self.sp_gain,
@@ -91,6 +101,15 @@ class EllipsometryTab(QWidget):
             "incidence) change the Ψ scale, not Δ; phase offsets rotate the lock-in signals, the "
             "gains scale them. Adjust until sin2Ψ ≤ 1 and Δ/Ψ of the bare substrate are flat. "
             "'Relative to start' removes constant offsets (Ψ−Ψ0, Δ−Δ0)."))
+
+        lay.addWidget(group("Reference: bare substrate at the start", [
+            ("Substrate n, k (at 632.8 nm, hot)", hbox(self.sp_rn, self.sp_rk)),
+            self.btn_fresnel, ("Reference Ψ0 / Δ0", hbox(self.sp_rpsi, self.sp_rdel)),
+            ("Adjust (plus Δ offset)", self.cb_fit), self.btn_fit]))
+        lay.addWidget(info_label(
+            "The first N points (set above) must be the bare substrate. The fit sets the Δ offset "
+            "and the chosen parameter so that mean Ψ, Δ equal the reference. Gain and angle errors "
+            "are not independent: fit only one."))
 
         self.sp_th = spin(5.0, 0.1, 100, 2, 0.5, " mm")
         self.sp_n = spin(1.766, 1, 4, 3, 0.01)
@@ -183,6 +202,30 @@ class EllipsometryTab(QWidget):
                      self.chk_rms.isChecked(), self.sp_pf.value(), self.sp_p2.value(),
                      self.sp_gain.value(), self.sp_gr.value(), self.sp_perr.value(),
                      self.sp_aerr.value(), self.sp_doff.value())
+
+    def on_fresnel(self):
+        psi, dl = fresnel_psi_delta(complex(self.sp_rn.value(), self.sp_rk.value()),
+                                    self.sp_ang.value())
+        self.sp_rpsi.setValue(psi)
+        self.sp_rdel.setValue(dl)
+
+    def on_fit(self):
+        if self.film is None:
+            return
+        key = {"gain": "gain", "analyser error": "ana_err_deg",
+               "polariser error": "pol_err_deg"}[self.cb_fit.currentText()]
+        try:
+            s = fit_to_reference(self.film.df, self.setup(), self.sp_rpsi.value(),
+                                 self.sp_rdel.value(), self.sp_nref.value(), key)
+        except Exception as e:  # noqa: BLE001
+            return show_error(self, "Fit to reference", e)
+        for w, v in ((self.sp_gain, s.gain), (self.sp_aerr, s.ana_err_deg),
+                     (self.sp_perr, s.pol_err_deg), (self.sp_doff, s.delta_offset_deg)):
+            w.blockSignals(True)
+            w.setValue(v)
+            w.blockSignals(False)
+        self.chk_rel.setChecked(False)
+        self.redraw_pd()
 
     def pd_arrays(self):
         d = self.film

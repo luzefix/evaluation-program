@@ -75,3 +75,42 @@ def reference_correction(psi, delta, n_ref: int):
     """Relative change to the mean of the first ``n_ref`` points (bare substrate)."""
     n = max(1, int(n_ref))
     return psi - np.nanmean(psi[:n]), (delta - np.nanmean(delta[:n]) + 180) % 360 - 180
+
+
+def fresnel_psi_delta(n_complex, angle_deg, n_ambient=1.0):
+    """Ψ, Δ (deg) of a bare, semi-infinite substrate; Δ = arg(r_p / r_s)."""
+    th = np.deg2rad(angle_deg)
+    n1, n2 = n_ambient, complex(n_complex)
+    ct1 = np.cos(th)
+    ct2 = np.sqrt(1 - (n1 * np.sin(th) / n2) ** 2)
+    rp = (n2 * ct1 - n1 * ct2) / (n2 * ct1 + n1 * ct2)
+    rs = (n1 * ct1 - n2 * ct2) / (n1 * ct1 + n2 * ct2)
+    rho = rp / rs
+    return float(np.degrees(np.arctan(abs(rho)))), float(np.degrees(np.angle(rho)))
+
+
+def fit_to_reference(df, s: Setup, psi_ref: float, delta_ref: float, n_ref: int,
+                     param: str = "gain"):
+    """Adjust ``param`` ('gain', 'ana_err_deg' or 'pol_err_deg') and ``delta_offset_deg`` so that
+    the mean Ψ, Δ of the first ``n_ref`` points equal the known reference. Returns a new Setup."""
+    from dataclasses import replace
+
+    from scipy.optimize import minimize_scalar
+
+    d = df.iloc[:max(1, int(n_ref))]
+    s0 = replace(s, delta_offset_deg=0.0)
+    _, dl, _ = psi_delta(d, s0)
+    mean_d = np.degrees(np.angle(np.mean(np.exp(1j * np.radians(dl)))))
+    s1 = replace(s0, delta_offset_deg=float(((mean_d - delta_ref) + 180) % 360 - 180))
+    lo, hi = {"gain": (0.2, 5.0), "ana_err_deg": (-40.0, 40.0), "pol_err_deg": (-40.0, 40.0)}[param]
+
+    def cost(x):
+        psi, _, _ = psi_delta(d, replace(s1, **{param: x}))
+        return (np.nanmean(psi) - psi_ref) ** 2
+
+    xs = np.linspace(lo, hi, 161)
+    x0 = xs[int(np.nanargmin([cost(x) for x in xs]))]
+    r = minimize_scalar(cost, bracket=None, bounds=(max(lo, x0 - (hi - lo) / 80),
+                                                    min(hi, x0 + (hi - lo) / 80)),
+                        method="bounded")
+    return replace(s1, **{param: float(r.x)})
