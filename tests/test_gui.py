@@ -112,6 +112,13 @@ def test_harmonics_tab(window, tmp_path):
     tab.on_run()
     assert len(tab.sweeps) == 2 and len(tab.rts) == 1
     assert all(r.orientation and r.orientation.H_axis == "c" for r in tab.sweeps.values())
+    from evalprog.core import harmonics as hh_
+    lib_o = hh_.Orientation(j_axis="[100]", H_axis="[001]", normal="(001)", angle_jH=90.0, out_of_plane=True,
+                            source="Probenbibliothek: X | 2026-11-20")
+    tab._apply_orientations({paths[0]: lib_o, paths[1]: None})    # as if chosen from the library
+    assert tab.orient[paths[0]] is lib_o and tab.tbl_orient.cellWidget(0, 2).currentText() == "[001]"
+    assert tab._row_orientation(0).source == lib_o.source          # extras survive while the axes are unchanged
+    assert all(r.meta.get("Orientation source") for r in tab.sweeps.values() if r.path.stem.startswith(paths[0].stem))
     tab.cb_o_H.setCurrentText("b")
     tab._apply_orient_selected()       # after the run: results follow
     assert tab.series_title() == "Temperature series R(H) + R(T) - H ∥ b, j ∥ b" or \

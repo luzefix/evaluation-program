@@ -328,6 +328,10 @@ class HarmonicsTab(QWidget):
         b_all = QPushButton("Apply to all (batch)")
         b_all.setToolTip("Same orientation for the whole batch of measurements")
         b_all.clicked.connect(lambda: self._apply_orient_selected(only_selected=False))
+        b_lib = QPushButton("From lab book library …")
+        b_lib.setToolTip("Take j, H, surface normal and contacts from the sample library in the lab book "
+                         "(read only). Applies to the marked rows, or to all if none is marked.")
+        b_lib.clicked.connect(self._from_library)
         b_guess = QPushButton("Guess from file names")
         b_guess.clicked.connect(lambda: self._guess_orientation(force=True))
         self.plot_orient = PlotWidget()
@@ -338,7 +342,8 @@ class HarmonicsTab(QWidget):
                        "(H along b, j along b). A leading perpendicular sign means perpendicular to that axis "
                        "(e.g. perp b); other directions e.g. [110]."),
             self.tbl_orient,
-            hbox("Set j", self.cb_o_j, "H", self.cb_o_H, "normal", self.cb_o_n, b_apply, b_all, b_guess)],
+            hbox("Set j", self.cb_o_j, "H", self.cb_o_H, "normal", self.cb_o_n, b_apply, b_all, b_guess),
+            hbox(b_lib)],
             self.plot_orient)
 
     def _refresh_orient(self):
@@ -410,8 +415,12 @@ class HarmonicsTab(QWidget):
     def _row_orientation(self, r: int) -> hh.Orientation:
         t = self.tbl_orient
         txt = lambda c: t.cellWidget(r, c).currentText().strip()
-        return hh.Orientation(j_axis=txt(1), H_axis=txt(2), normal=txt(3),
-                              contacts=(t.item(r, 4).text().strip() if t.item(r, 4) else ""))
+        o = hh.Orientation(j_axis=txt(1), H_axis=txt(2), normal=txt(3),
+                           contacts=(t.item(r, 4).text().strip() if t.item(r, 4) else ""))
+        old = self.orient.get(self.files[r]) if r < len(self.files) else None
+        if old and (old.j_axis, old.H_axis, old.normal) == (o.j_axis, o.H_axis, o.normal):
+            o.angle_jH, o.out_of_plane, o.source = old.angle_jH, old.out_of_plane, old.source   # from the library
+        return o
 
     def _on_orient_edit(self, r: int):
         if not (0 <= r < len(self.files)):
@@ -434,6 +443,47 @@ class HarmonicsTab(QWidget):
             for c, cb in ((1, self.cb_o_j), (2, self.cb_o_H), (3, self.cb_o_n)):
                 if cb.currentText().strip():
                     self.tbl_orient.cellWidget(r, c).setCurrentText(cb.currentText().strip())
+
+    def _from_library(self):
+        from evalprog.db import elab, library
+        from .library_dialog import LibraryDialog
+        cfg = elab.load_config()
+        if not elab.is_configured(cfg):
+            show_error(self, "Lab book", ValueError("Set up the elabFTW connection first "
+                                                    "(Database tab, elabFTW, Connection)."))
+            return
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            client = elab.Client(cfg)
+            libs = library.find_libraries(client)
+        except Exception as exc:
+            show_error(self, "Lab book", exc)
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not libs:
+            show_error(self, "Lab book", ValueError("No sample library entry (title with 'Probenbibliothek') found."))
+            return
+        dlg = LibraryDialog(client, libs, self.files, self)
+        if not dlg.exec():
+            return
+        sel = sorted({i.row() for i in self.tbl_orient.selectedIndexes()})
+        targets = [self.files[r] for r in sel] if sel else list(self.files)
+        self._apply_orientations(dlg.assignments(targets))
+
+    def _apply_orientations(self, assign: dict):
+        """path -> Orientation (None: leave as it is); also updates already evaluated results."""
+        n = 0
+        for p, o in assign.items():
+            if o is None:
+                continue
+            self.orient[p] = o
+            n += 1
+            for res in self.sweeps.values():
+                if res.path.stem.startswith(p.stem):
+                    hh.apply_orientation(res, o)
+        self._refresh_orient()
+        self.log(f"Orientation from the sample library for {n} of {len(assign)} file(s).")
 
     def _guess_orientation(self, force=False):
         for p in self.files:

@@ -259,3 +259,36 @@ def test_labbook_rejects_data_files(tmp_path):
     f.write_text("a,b"+chr(10)+"1,2"+chr(10))
     with pytest.raises(ValueError, match="chair drive"):
         c.upload("experiments", 7, f)
+
+
+def _library_entity():
+    import json
+    body = ("<p>Probenbibliothek</p><table><tbody><tr><td>Probe</td><td>kontaktiert</td><td>Kontaktierung</td>"
+            "<td>Orientierung</td></tr>"
+            "<tr><td>HoAgGe_Lamella13_run5</td><td>2026-11-20</td><td>I1→3, I2→4</td><td>(001) [100]</td></tr>"
+            "<tr><td>HoAgGe_Lamella13_run5</td><td>2026-11-27</td><td>I1→5, I2→6</td><td>(100) [010]</td></tr>"
+            "<tr><td>CIO9</td><td>2026-11-01</td><td></td><td></td></tr></tbody></table>")
+    cr = {"system": "ortho", "a": 4.0, "b": 5.0, "c": 6.0, "normal": "001", "xdir": "100", "bplane": "x"}
+    cr2 = dict(cr, normal="100", xdir="010")
+    meta = {"lockin_samples": {
+        "HoAgGe_Lamella13_run5|2026-11-20": {"bdir": "+z", "crystal": cr},
+        "HoAgGe_Lamella13_run5|2026-11-27": {"bdir": "x", "crystal": cr2}}}
+    return {"body": body, "metadata": json.dumps(meta)}
+
+
+def test_library_rows_and_orientation():
+    from evalprog.core import harmonics as hh
+    from evalprog.db import library
+    rows = library.parse_library(_library_entity())
+    assert [r["name"] for r in rows] == ["HoAgGe_Lamella13_run5", "HoAgGe_Lamella13_run5", "CIO9"]
+    assert rows[0]["crystal"]["normal"] == "001" and rows[2]["crystal"] == {}
+    m = library.match_rows(rows, "20261128_HoAgGe_Lamella13_run5_RH-step_1.79K.csv")
+    assert [r["contacted"] for r in m] == ["2026-11-27", "2026-11-20"]       # newest first
+    o = hh.orientation_from_library(rows[0])                                   # field along the normal z
+    assert (o.j_axis, o.H_axis, o.normal) == ("[100]", "[001]", "(001)")
+    assert o.angle_jH == 90.0 and o.out_of_plane is True and o.contacts == "I1→3, I2→4"
+    assert o.relation() == "H ⊥ j (transverse); H ⊥ sample plane (out of plane)"
+    assert o.label() == "H ∥ [001], j ∥ [100]" and "Probenbibliothek" in o.meta()["Orientation source"]
+    o2 = hh.orientation_from_library(rows[1])                                  # field along x = current
+    assert o2.relation().startswith("H ∥ j (longitudinal)") and o2.out_of_plane is False
+    assert hh.orientation_from_library(rows[2]).label() == ""                 # no crystal data

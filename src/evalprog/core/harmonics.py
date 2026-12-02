@@ -305,9 +305,19 @@ class Orientation:
     H_axis: str = ""       # crystal direction of the field H ("⊥b": perpendicular to b)
     normal: str = ""       # crystal direction of the sample surface normal (film / lamella)
     contacts: str = ""     # free text: contact layout, which contacts are used
+    angle_jH: float | None = None      # angle between j and H in degrees (from the library)
+    out_of_plane: bool | None = None   # H perpendicular to the sample plane (from the library)
+    source: str = ""                   # e.g. "Probenbibliothek: HoAgGe_Lamella13_run5 | 2026-11-20"
 
     def relation(self) -> str:
         """H relative to j (and to the sample plane) where this follows from the entries."""
+        if self.angle_jH is not None:       # exact angle known (library, crystal coordinates)
+            a = self.angle_jH
+            out = ["H ∥ j (longitudinal)" if a < 1.0 or a > 179.0 else
+                   ("H ⊥ j (transverse)" if abs(a - 90.0) < 1.0 else f"angle(H, j) = {a:.0f}°")]
+            if self.out_of_plane is not None:
+                out.append("H ⊥ sample plane (out of plane)" if self.out_of_plane else "H in the sample plane")
+            return "; ".join(out)
         j, H, n = (_axis_token(x) for x in (self.j_axis, self.H_axis, self.normal))
         out = []
         if j and H and not j[0]:
@@ -329,13 +339,13 @@ class Orientation:
         return ", ".join(x for x in (part("H", self.H_axis), part("j", self.j_axis)) if x)
 
     def is_empty(self) -> bool:
-        return not (self.j_axis or self.H_axis or self.normal or self.contacts)
+        return not (self.j_axis or self.H_axis or self.normal or self.contacts or self.source)
 
     def meta(self) -> dict:
         return {k: v for k, v in {
             "Current direction j along crystal axis": self.j_axis, "Field direction H along crystal axis": self.H_axis,
             "Sample surface normal": self.normal, "Orientation H vs j": self.relation(),
-            "Contacts": self.contacts}.items() if v}
+            "Contacts": self.contacts, "Orientation source": self.source}.items() if v}
 
 
 def orientation_from_name(name: str) -> Orientation:
@@ -349,7 +359,31 @@ def orientation_from_name(name: str) -> Orientation:
 
 
 _ORIENT_KEYS = ("Current direction j along crystal axis", "Field direction H along crystal axis",
-                "Sample surface normal", "Orientation H vs j", "Contacts")
+                "Sample surface normal", "Orientation H vs j", "Contacts", "Orientation source")
+
+
+def orientation_from_library(row: dict) -> Orientation:
+    """Orientation from a row of the lab-book sample library (see ``db.library``): current direction x,
+    field direction (bdir) and sample normal in crystal coordinates, wiring text as contacts."""
+    from . import crystal as cr
+    c = row.get("crystal") or {}
+    src = f"Probenbibliothek: {row.get('name', '')} | {row.get('contacted', '')}".strip(" |")
+    o = Orientation(contacts=row.get("wiring_txt", "") or "", source=src)
+    fr = cr.frame(c) if c else None
+    if fr is None:       # no (usable) crystal data: keep the text of the library column as a note
+        if row.get("crystal_txt"):
+            o.normal = ""
+            o.source += f" - {row['crystal_txt']}"
+        return o
+    x, y, z, _ = fr
+    H = cr.field0(c, row.get("bdir") or "+z", fr)
+    o.j_axis = cr.cart_to_dir(c, x)
+    o.H_axis = cr.cart_to_dir(c, H)
+    nd = cr.parse_idx(c.get("normal"))
+    o.normal = f"({cr._fmt(nd)})" if nd else ""
+    o.angle_jH = float(cr._ang(x, H))
+    o.out_of_plane = bool(abs(float(H @ z)) > 0.99)
+    return o
 
 
 def apply_orientation(res, o: Orientation):
