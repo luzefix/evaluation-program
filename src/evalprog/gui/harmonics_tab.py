@@ -254,6 +254,14 @@ class HarmonicsTab(QWidget):
         self.cb_dep_fit = combo(hh.DEP_FITS, "none")
         self.cb_dep_fit.setToolTip("Fit of the values vs. parameter in the right plot (result in the log)")
         self.cb_dep_fit.currentIndexChanged.connect(self._replot_compare)
+        self.chk_xlim2 = QCheckBox("set")
+        self.chk_xlim2.setToolTip("x-axis range of the right plot; the fit curve is drawn over the whole "
+                                  "range (outside the fit range dotted = extrapolation)")
+        self.sp_xlim2_lo = spin(0, -1e9, 1e9, 4, 1)
+        self.sp_xlim2_hi = spin(300, -1e9, 1e9, 4, 1)
+        self.chk_xlim2.toggled.connect(self._replot_compare)
+        for w in (self.sp_xlim2_lo, self.sp_xlim2_hi):
+            w.editingFinished.connect(self._replot_compare)
         self.chk_fit_lim = QCheckBox("only")
         self.chk_fit_lim.setToolTip("Fit only the values with from <= parameter <= to "
                                     "(units of the colour/x parameter, e.g. K or µA)")
@@ -374,6 +382,7 @@ class HarmonicsTab(QWidget):
         self.tabs_cmp.addTab(pair([("", self.chk_right_plot), ("Value", self.rb_b0, self.sp_cmp_b0), ("", self.rb_max)],
                                   [("Fit", self.cb_dep_fit),
                                    ("Fit range", self.chk_fit_lim, "from", self.sp_fit_lo, "to", self.sp_fit_hi),
+                                   ("x axis", self.chk_xlim2, "from", self.sp_xlim2_lo, "to", self.sp_xlim2_hi),
                                    ("", self.chk_loglog)]),
                              "Values vs. parameter")
         self.tabs_cmp.setMaximumHeight(150)
@@ -1062,6 +1071,8 @@ class HarmonicsTab(QWidget):
                           self.cb_dep_fit.currentText(), xlim) if len(dep) else None
         if pfit:
             kw["dep_fit_res"] = pfit
+        if self.chk_xlim2.isChecked():
+            kw["xlim2"] = (self.sp_xlim2_lo.value(), self.sp_xlim2_hi.value())
         elif self.cb_dep_fit.currentText() != "none":
             self.log("  WARNING: fit not possible (too few values vs. parameter"
                      + (" in the fit range)" if xlim else ")"))

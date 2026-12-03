@@ -1896,7 +1896,7 @@ def plot_hall(fig: Figure, items: list, unit: str, bmin_T: float, col: str):
 def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: str, offset: float,
                     branches: str, dep: pd.DataFrame, fit, loglog: bool, b0_oe,
                     right: dict | None = None, show_right: bool = True, style: dict | None = None,
-                    title: str = "", dep_fit_res: dict | None = None):
+                    title: str = "", dep_fit_res: dict | None = None, xlim2: tuple | None = None):
     """``right``: second signal on a right y-axis of the left plot (dict curves, unit, ylabel;
     same colours, thinner and semi-transparent); ``show_right``: show the right plot
     (values vs. parameter) or give the whole width to the left plot.
@@ -1989,6 +1989,9 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
         x = dep["x"].to_numpy(float)
         y = dep["y"].to_numpy(float)
         xlabel = f"{pname} [{punit}]" if punit else pname
+        # x range of the right plot (xlim2 = (lo, hi), None: from the data); the fit is drawn over all of it
+        x_lo = xlim2[0] if xlim2 and xlim2[0] is not None else float(np.nanmin(x))
+        x_hi = xlim2[1] if xlim2 and xlim2[1] is not None else float(np.nanmax(x))
         if loglog:
             ok = x > 0
             pos, neg = ok & (y > 0), ok & (y < 0)
@@ -2006,18 +2009,20 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
             ax2.xaxis.set_major_formatter(ScalarFormatter())
             ax2.xaxis.set_minor_formatter(ScalarFormatter())
             if dep_fit_res:
-                a, b = dep_fit_res["range"]
-                xx = np.geomspace(a, b, 200) if a > 0 else np.array([])
+                a, b = (x_lo, x_hi) if xlim2 else dep_fit_res["range"]
+                xx = np.geomspace(a, b, 200) if 0 < a < b else np.array([])
                 yy = np.abs(dep_fit_eval(dep_fit_res, xx))     # |S| on log axes
                 ax2.loglog(xx[yy > 0], yy[yy > 0], "--", color="C2", label=dep_fit_res["kind"].split(":")[0])
             ax2.set_ylabel(f"|S| [{unit}]")
             ax2.legend(fontsize=8)
+            if xlim2 and 0 < x_lo < x_hi:
+                ax2.set_xlim(x_lo, x_hi)
         else:
             order = np.argsort(x)
             ax2.plot(x[order], y[order], "o" if dep_fit_res else "o-", color="C0", lw=1.2)
             if dep_fit_res:
                 a, b = dep_fit_res["range"]
-                xx = np.linspace(x.min(), x.max(), 300)
+                xx = np.linspace(x_lo, x_hi, 400)
                 inside = (xx >= a) & (xx <= b)
                 r2 = "" if np.isnan(dep_fit_res["r2"]) else f", R² = {dep_fit_res['r2']:.4f}"
                 ax2.plot(xx[inside], dep_fit_eval(dep_fit_res, xx[inside]), "-", color="C3", lw=1.2,
@@ -2029,6 +2034,8 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
                 ax2.legend(fontsize=7)
             ax2.axhline(0, color="0.7", lw=0.8, zorder=0)
             ax2.set_ylabel(f"S [{unit}]")
+            if xlim2 and x_lo < x_hi:
+                ax2.set_xlim(x_lo, x_hi)
         ax2.set_xlabel(xlabel)
         ax2.grid(True, which="both", alpha=0.3)
         where = f"value at B = {b0_oe / OE_PER_T:g} T" if b0_oe is not None else "maximum |S| in the loop"
