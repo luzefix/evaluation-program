@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QFormLayout, QHBoxLayout,
                                QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar,
                                QLineEdit, QPushButton, QRadioButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
@@ -217,7 +217,7 @@ class HarmonicsTab(QWidget):
     def _build_compare(self):
         self.list_cmp = QListWidget()
         self.list_cmp.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.list_cmp.setMaximumHeight(120)
+        self.list_cmp.setMaximumHeight(150)
         b_all, b_none = QPushButton("All"), QPushButton("None")
         b_all.clicked.connect(self.list_cmp.selectAll)
         b_none.clicked.connect(self.list_cmp.clearSelection)
@@ -241,13 +241,17 @@ class HarmonicsTab(QWidget):
         self.sp_cmp_n = spin(2, -10, 10, 2, 1)
         self.cb_cmp_param = combo(hh.PARAM_LABELS.values())
         self.cb_cmp_branch = combo(hh.BRANCHES)
+        self.cb_cmp_branch.currentIndexChanged.connect(self._replot_compare)
         self.sp_cmp_off = spin(0, -1e12, 1e12, 6, 0)
         self.rb_b0 = QRadioButton("value at B₀ =")
         self.rb_max = QRadioButton("maximum |S|")
         self.rb_b0.setChecked(True)
+        grp_val = QButtonGroup(self)     # the two buttons sit in different columns
+        grp_val.addButton(self.rb_b0)
+        grp_val.addButton(self.rb_max)
         self.sp_cmp_b0 = spin(1.0, -100, 100, 3, 0.5, " T")
         self.chk_loglog = QCheckBox("log-log + power-law fit")
-        self.chk_right_plot = QCheckBox("Right plot")
+        self.chk_right_plot = QCheckBox("Show right plot (values vs. parameter)")
         self.chk_right_plot.setChecked(True)
         self.chk_right_plot.setToolTip("Values vs. parameter (right plot); off: the left plot uses the whole width")
         self.cb_cmp_sig2 = combo(["off"] + list(hh.VOLTAGE_COLS))
@@ -290,7 +294,7 @@ class HarmonicsTab(QWidget):
         self.chk_cmap_rev = QCheckBox("reversed")
         self.sp_lw = spin(1.3, 0.2, 10, 1, 0.1)
         self.cb_ls = combo(hh.LINESTYLES, "solid")
-        self.chk_same_ud = QCheckBox("up = down")
+        self.chk_same_ud = QCheckBox("up like down")
         self.chk_same_ud.setToolTip("Same line style and width for up and down sweep "
                                     "(off: separate settings for up, drawn in the same colour)")
         self.sp_lw_up = spin(1.3, 0.2, 10, 1, 0.1)
@@ -309,17 +313,64 @@ class HarmonicsTab(QWidget):
         b_plot.clicked.connect(self.on_compare)
         b_save.clicked.connect(self.on_compare_save)
         self.plot_cmp = PlotWidget()
-        return self._tab([top,
-                          hbox("Signal", self.cb_cmp_sig, "Component", self.cb_cmp_comp, "Quantity", self.cb_cmp_q),
-                          hbox("Normalisation", self.cb_cmp_norm, "n =", self.sp_cmp_n, "Colour/x", self.cb_cmp_param,
-                               "Branches", self.cb_cmp_branch, "Offset", self.sp_cmp_off),
-                          hbox("Left plot, right y-axis:", self.cb_cmp_sig2, "Component", self.cb_cmp_comp2,
-                               "Colour", self.cb_cmp_col2, self.chk_col2_rev, self.chk_right_plot),
-                          hbox("Colours", self.cb_cmap, self.chk_cmap_rev, "Line", self.cb_ls, "width", self.sp_lw,
-                               self.chk_same_ud, "Up:", self.cb_ls_up, "width", self.sp_lw_up),
-                          hbox("Legend", self.cb_legend, "size", self.sp_leg, self.btn_legtxt, "note", self.ed_legnote),
-                          hbox("Right plot:", self.rb_b0, self.sp_cmp_b0, self.rb_max, self.chk_loglog, b_plot, b_save)],
-                         self.plot_cmp)
+        self.cb_cmp_norm.currentIndexChanged.connect(self._sync_cmp_norm)
+        self._sync_cmp_norm()
+
+        def form(*rows):
+            """Page of the settings tabs: rows of (label, widget, widget, ...)."""
+            w = QWidget()
+            f = QFormLayout(w)
+            f.setContentsMargins(6, 4, 6, 4)
+            f.setVerticalSpacing(3)
+            for label, *ws in rows:
+                f.addRow(label, ws[0] if len(ws) == 1 else hbox(*ws))
+            return w
+
+        def pair(*rows):
+            """Two form columns side by side (keeps the settings tabs low)."""
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            for r in rows:
+                h.addWidget(form(*r))
+            h.addStretch(1)
+            return w
+
+        self.tabs_cmp = QTabWidget()
+        self.tabs_cmp.addTab(pair([("Signal", self.cb_cmp_sig), ("Component", self.cb_cmp_comp),
+                                   ("Quantity", self.cb_cmp_q)],
+                                  [("Normalisation", self.cb_cmp_norm, "n =", self.sp_cmp_n),
+                                   ("Branches", self.cb_cmp_branch), ("Offset per curve", self.sp_cmp_off)]),
+                             "Data")
+        self.tabs_cmp.addTab(pair([("Signal", self.cb_cmp_sig2), ("Component", self.cb_cmp_comp2)],
+                                  [("Colour", self.cb_cmp_col2, self.chk_col2_rev)]),
+                             "Right y-axis")
+        self.tabs_cmp.addTab(pair([("Colour by", self.cb_cmp_param), ("Colour map", self.cb_cmap, self.chk_cmap_rev)],
+                                  [("Down sweep", self.cb_ls, "width", self.sp_lw),
+                                   ("Up sweep", self.cb_ls_up, "width", self.sp_lw_up), ("", self.chk_same_ud)]),
+                             "Lines && colours")
+        self.tabs_cmp.addTab(pair([("Position", self.cb_legend, "size", self.sp_leg), ("Entries", self.btn_legtxt)],
+                                  [("Note", self.ed_legnote)]),
+                             "Legend")
+        self.tabs_cmp.addTab(pair([("", self.chk_right_plot), ("Value", self.rb_b0, self.sp_cmp_b0), ("", self.rb_max)],
+                                  [("", self.chk_loglog)]),
+                             "Values vs. parameter")
+        self.tabs_cmp.setMaximumHeight(150)
+        bv = QVBoxLayout()
+        for b in (b_plot, b_save):
+            b.setMinimumHeight(32)
+            bv.addWidget(b)
+        bv.addStretch(1)
+        h.addWidget(self.tabs_cmp, 2)
+        h.addLayout(bv)
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.addWidget(top)
+        v.addWidget(self.plot_cmp, 1)
+        return w
+
+    def _sync_cmp_norm(self, *_):
+        self.sp_cmp_n.setEnabled(_pick(hh.NORMS, self.cb_cmp_norm.currentText(), "none") == "In")
 
     # ================================================================ orientation
     ORIENT_COLS = ["File", "Current j ∥", "Field H ∥", "Surface normal", "Contacts", "H vs j"]
