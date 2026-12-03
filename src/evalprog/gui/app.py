@@ -20,6 +20,7 @@ from .placeholder import PLANNED, PlaceholderTab
 from .harmonics_tab import HarmonicsTab
 from .noise_tab import NoiseTab
 from .rsm_tab import RSMTab
+from .rocking_tab import RockingTab
 from .rt_tab import RTTab
 from .widgets import settings
 from .xrd_tab import XRDTab
@@ -33,7 +34,12 @@ class MainWindow(QMainWindow):
         self.xrd = XRDTab()
         self.rsm = RSMTab()
         self.rt = RTTab()
-        self.tabs.addTab(self.xrd, "XRD")
+        self.rocking = RockingTab()
+        # XRD tab: 2theta-omega scans and rocking curves as sub-tabs
+        self.xrd_tabs = QTabWidget()
+        self.xrd_tabs.addTab(self.xrd, "2θ-ω scan")
+        self.xrd_tabs.addTab(self.rocking, "Rocking curve")
+        self.tabs.addTab(self.xrd_tabs, "XRD")
         self.tabs.addTab(self.rsm, "RSM")
         self.tabs.addTab(self.rt, "R(T)")
         self.harmonics = HarmonicsTab()
@@ -77,6 +83,9 @@ class MainWindow(QMainWindow):
             if tech == "XRD":
                 self.xrd.load(paths[-1])
                 tab = self.xrd
+            elif tech == "XRC":
+                self.rocking.add_files(paths)
+                tab = self.rocking
             elif tech == "RSM":
                 self.rsm.load(paths[-1])
                 tab = self.rsm
@@ -99,7 +108,19 @@ class MainWindow(QMainWindow):
             tab.db._on_name()
             last = tab
         if last is not None:
-            self.tabs.setCurrentWidget(last)
+            self.show_tab(last)
+
+    def show_tab(self, tab):
+        """Bring an analysis tab to the front (also the sub-tabs of the XRD tab)."""
+        if self.xrd_tabs.indexOf(tab) >= 0:
+            self.xrd_tabs.setCurrentWidget(tab)
+            tab = self.xrd_tabs
+        self.tabs.setCurrentWidget(tab)
+
+    def current_tab(self):
+        """The visible analysis tab (resolves the XRD sub-tabs)."""
+        w = self.tabs.currentWidget()
+        return w.currentWidget() if w is self.xrd_tabs else w
 
     def auto_sync(self):
         try:

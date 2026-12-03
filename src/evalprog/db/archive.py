@@ -30,7 +30,7 @@ from . import columns as cols_mod
 from .overview import default_columns, per_sample
 from .store import Database, Measurement
 
-METHOD_DIR = {"XRD": "XRD", "RSM": "RSM", "AFM": "AFM", "R(T)": "RT", "R(H)": "RH", "MPMS": "MPMS",
+METHOD_DIR = {"XRD": "XRD", "XRC": "XRC", "RSM": "RSM", "AFM": "AFM", "R(T)": "RT", "R(H)": "RH", "MPMS": "MPMS",
               "other": "other"}
 
 
