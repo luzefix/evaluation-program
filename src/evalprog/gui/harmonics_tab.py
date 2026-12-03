@@ -287,6 +287,14 @@ class HarmonicsTab(QWidget):
             a.toggled.connect(self._replot_compare)
             menu.addAction(a)
             self.act_leg[k] = a
+        menu.addSeparator()
+        self.act_leg_common = QAction("values common to all curves once at the top", menu)
+        self.act_leg_common.setCheckable(True)
+        self.act_leg_common.setChecked(True)
+        self.act_leg_common.setToolTip("e.g. one orientation for all: shown once as legend title, "
+                                       "not in every entry")
+        self.act_leg_common.toggled.connect(self._replot_compare)
+        menu.addAction(self.act_leg_common)
         self.btn_legtxt.setMenu(menu)
         self.cb_legend.currentIndexChanged.connect(self._replot_compare)
         self.sp_leg.valueChanged.connect(self._replot_compare)
@@ -1071,6 +1079,7 @@ class HarmonicsTab(QWidget):
                 "legend": self.cb_legend.currentText(), "legend_size": self.sp_leg.value(),
                 "legend_fields": [k for k, a in self.act_leg.items() if a.isChecked()],
                 "legend_note": self.ed_legnote.text().replace("\\n", "\n").strip(),
+                "legend_common": self.act_leg_common.isChecked(),
                 "right_color": self.cb_cmp_col2.currentText(), "right_reverse": self.chk_col2_rev.isChecked()}
 
     def _sync_cmp_style(self, *_):

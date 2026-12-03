@@ -87,32 +87,53 @@ LEGEND_FIELDS = {"param": "colour/x parameter", "orientation": "orientation (H, 
 DEFAULT_STYLE = {"cmap": "viridis", "reverse": False, "lw": 1.3, "ls": "solid",
                  "same_updown": False, "lw_up": 1.3, "ls_up": "dashed",
                  "legend": "auto", "legend_size": 7.0, "legend_fields": ["param"], "legend_note": "",
-                 "right_color": "as left", "right_reverse": False}
+                 "legend_common": True, "right_color": "as left", "right_reverse": False}
 
 
 def curve_label(c: dict, param: str, fields) -> str:
     """Legend text of one curve from the chosen fields (see LEGEND_FIELDS)."""
+    return ", ".join(curve_parts(c, param, fields).values()) or c["res"].path.stem
+
+
+def legend_labels(curves: list, param: str, fields, common_on_top: bool = True):
+    """Legend entries of all curves and the header line. With ``common_on_top`` a field that
+    has the same value for every curve (e.g. one orientation) is shown once in the header
+    instead of in every entry. Returns (labels, header)."""
+    parts = [curve_parts(c, param, fields) for c in curves]
+    common = {}
+    if common_on_top and len(curves) > 1:
+        for f in fields:
+            vals = {p.get(f) for p in parts}
+            if len(vals) == 1 and None not in vals:
+                common[f] = vals.pop()
+    labels = [", ".join(v for f, v in p.items() if f not in common) or c["res"].path.stem
+              for p, c in zip(parts, curves)]
+    return labels, ", ".join(common.values())
+
+
+def curve_parts(c: dict, param: str, fields) -> dict:
+    """Texts of the chosen legend fields of one curve: field -> text (missing values left out)."""
     res = c["res"]
-    parts = []
+    parts = {}
     for f in fields:
         if f == "param" and c.get("p") is not None and param != "idx":
             name, unit = PARAMS[param]
-            parts.append(f"{c['p']:g} {unit}".strip())
+            parts[f] = f"{c['p']:g} {unit}".strip()
         elif f == "orientation":
             o = getattr(res, "orientation", None)
             if o is not None and o.label():
-                parts.append(o.label())
+                parts[f] = o.label()
         elif f == "T" and getattr(res, "T_K", None) is not None:
-            parts.append(f"{res.T_K:.3g} K")
+            parts[f] = f"{res.T_K:.3g} K"
         elif f == "I" and getattr(res, "current_A", None):
-            parts.append(f"{res.current_A * 1e6:.3g} µA")
+            parts[f] = f"{res.current_A * 1e6:.3g} µA"
         elif f == "f" and getattr(res, "f_Hz", None):
-            parts.append(f"{res.f_Hz:g} Hz")
+            parts[f] = f"{res.f_Hz:g} Hz"
         elif f == "angle" and getattr(res, "angle", None) is not None:
-            parts.append(f"{res.angle:g}°")
+            parts[f] = f"{res.angle:g}°"
         elif f == "file":
-            parts.append(res.path.stem)
-    return ", ".join(parts) or res.path.stem
+            parts[f] = res.path.stem
+    return parts
 
 # ============================================================
 # Constants
@@ -1847,12 +1868,14 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
     ps = np.array([c["p"] if c["p"] is not None else np.nan for c in curves], float)
     use_cbar = np.isfinite(ps).sum() >= 2 and np.nanmax(ps) > np.nanmin(ps)
     norm = Normalize(np.nanmin(ps), np.nanmax(ps)) if use_cbar else None
+    labels, common = legend_labels(curves, param, st["legend_fields"], st["legend_common"])
+    head = "\n".join(t for t in (st["legend_note"], common) if t)     # legend title: note + common values
     for k, c in enumerate(curves):
         if use_cbar and np.isfinite(ps[k]):
             color = cmap(norm(ps[k]))
         else:
             color = cmap(k / max(1, len(curves) - 1))
-        lab = curve_label(c, param, st["legend_fields"])
+        lab = labels[k]
         first = True
         for br, ls, lw in (("down", ls_dn, lw_dn), ("up", ls_up, lw_up)):
             if branches not in ("both", br):
@@ -1893,11 +1916,11 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
         kw = dict(loc="center left", bbox_to_anchor=(1.02, 0.5), borderaxespad=0) if pos == "outside" \
             else dict(loc=pos)
         leg = ax1.legend(fontsize=float(st["legend_size"]), ncol=1 if len(curves) <= 6 else 2,
-                         title=st["legend_note"] or None, title_fontsize=float(st["legend_size"]), **kw)
-        if st["legend_note"]:
+                         title=head or None, title_fontsize=float(st["legend_size"]), **kw)
+        if head:
             leg.get_title().set_multialignment("left")
-    elif st["legend_note"]:     # legend off: the note stays as a text box
-        ax1.text(0.02, 0.98, st["legend_note"], transform=ax1.transAxes, va="top", ha="left",
+    elif head:     # legend off: note and common values stay as a text box
+        ax1.text(0.02, 0.98, head, transform=ax1.transAxes, va="top", ha="left",
                  fontsize=float(st["legend_size"]), bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.85))
     if branches == "both" and not st["same_updown"]:
         names = {v: k for k, v in LINESTYLES.items()}
