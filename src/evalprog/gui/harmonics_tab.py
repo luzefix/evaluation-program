@@ -251,6 +251,9 @@ class HarmonicsTab(QWidget):
         grp_val.addButton(self.rb_max)
         self.sp_cmp_b0 = spin(1.0, -100, 100, 3, 0.5, " T")
         self.chk_loglog = QCheckBox("log-log + power-law fit")
+        self.cb_dep_fit = combo(hh.DEP_FITS, "none")
+        self.cb_dep_fit.setToolTip("Fit of the values vs. parameter in the right plot (result in the log)")
+        self.cb_dep_fit.currentIndexChanged.connect(self._replot_compare)
         self.chk_right_plot = QCheckBox("Show right plot (values vs. parameter)")
         self.chk_right_plot.setChecked(True)
         self.chk_right_plot.setToolTip("Values vs. parameter (right plot); off: the left plot uses the whole width")
@@ -361,7 +364,7 @@ class HarmonicsTab(QWidget):
                                   [("Note", self.ed_legnote)]),
                              "Legend")
         self.tabs_cmp.addTab(pair([("", self.chk_right_plot), ("Value", self.rb_b0, self.sp_cmp_b0), ("", self.rb_max)],
-                                  [("", self.chk_loglog)]),
+                                  [("Fit", self.cb_dep_fit), ("", self.chk_loglog)]),
                              "Values vs. parameter")
         self.tabs_cmp.setMaximumHeight(150)
         bv = QVBoxLayout()
@@ -1044,6 +1047,12 @@ class HarmonicsTab(QWidget):
         args = (curves, unit, ylabel, param, offset, self.cb_cmp_branch.currentText(), dep, fit, loglog, b0)
         kw = {"show_right": self.chk_right_plot.isChecked(), "style": self._cmp_style(),
               "title": hh.series_title([c["res"] for c in curves])}
+        pfit = hh.dep_fit(dep["x"].to_numpy(float), dep["y"].to_numpy(float),
+                          self.cb_dep_fit.currentText()) if len(dep) else None
+        if pfit:
+            kw["dep_fit_res"] = pfit
+        elif self.cb_dep_fit.currentText() != "none":
+            self.log("  WARNING: fit not possible (too few values vs. parameter)")
         col2 = self.cb_cmp_sig2.currentText()
         comp2 = _pick(hh.COMPONENTS, self.cb_cmp_comp2.currentText(), comp)
         if col2 != "off" and (col2 != col or comp2 != comp):
@@ -1067,6 +1076,9 @@ class HarmonicsTab(QWidget):
         if fit:
             err = "" if np.isnan(fit["err"]) else f" ± {fit['err']:.3f}"
             self.log(f"  power law |S| ∝ {pname}^n:  n = {fit['n']:.3f}{err}")
+        if pfit:
+            r2 = "" if np.isnan(pfit["r2"]) else f",  R² = {pfit['r2']:.5f}"
+            self.log(f"  fit {pfit['kind']} (x = {pname} [{punit}], S in {unit}):  {pfit['text']}{r2}")
         Ts = [r.T_K for r in sel if r.T_K is not None]
         if param != "T" and Ts and max(Ts) - min(Ts) > 1.0:
             self.log(f"  Note: temperatures differ by {max(Ts) - min(Ts):.2f} K.")

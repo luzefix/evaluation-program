@@ -1547,6 +1547,47 @@ def power_fit(x: np.ndarray, y: np.ndarray):
     return {"n": float(p[0]), "ln_a": float(p[1]), "err": err}
 
 
+# fits of the values vs. parameter (right plot of the comparison): name -> powers of x
+DEP_FITS = {"none": None, "linear: a + b·x": (0, 1), "proportional: b·x": (1,),
+            "quadratic: a + b·x + c·x²": (0, 1, 2), "parabola: a + c·x²": (0, 2), "pure square: c·x²": (2,),
+            "cubic: a + b·x + c·x² + d·x³": (0, 1, 2, 3)}
+_COEF = {0: "a", 1: "b", 2: "c", 3: "d"}
+
+
+def dep_fit(x: np.ndarray, y: np.ndarray, kind: str):
+    """Least-squares fit y = sum c_k x^k over the powers of DEP_FITS[kind].
+    Returns dict kind, powers, coef, err (1 sigma, NaN without enough points), r2, text; None if impossible."""
+    powers = DEP_FITS.get(kind)
+    if not powers:
+        return None
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if len(x) < len(powers) or np.unique(x).size < len(powers):
+        return None
+    A = np.column_stack([x ** k for k in powers])
+    coef, *_ = np.linalg.lstsq(A, y, rcond=None)
+    res = y - A @ coef
+    dof = len(x) - len(powers)
+    err = np.full(len(powers), np.nan)
+    if dof > 0:
+        try:
+            cov = np.linalg.inv(A.T @ A) * float(res @ res) / dof
+            err = np.sqrt(np.clip(np.diag(cov), 0, None))
+        except np.linalg.LinAlgError:
+            pass
+    ss = float(((y - y.mean()) ** 2).sum())
+    r2 = 1 - float(res @ res) / ss if ss > 0 else np.nan
+    parts = [f"{_COEF[k]} = {c:.4g}" + ("" if np.isnan(e) else f" ± {e:.2g}")
+             for k, c, e in zip(powers, coef, err)]
+    return {"kind": kind, "powers": list(powers), "coef": [float(c) for c in coef],
+            "err": [float(e) for e in err], "r2": r2, "text": ", ".join(parts)}
+
+
+def dep_fit_eval(fit: dict, x: np.ndarray) -> np.ndarray:
+    return sum(c * np.asarray(x, float) ** k for k, c in zip(fit["powers"], fit["coef"]))
+
+
 def same_series(a: FileResult, b: FileResult, vary: str) -> bool:
     """True if a and b differ at most in the parameter 'vary'."""
     if a.geometry != b.geometry:
@@ -1608,6 +1649,10 @@ def export_comparison(lc: dict, dpi: int = 200) -> str:
         if fit:
             dmeta["Power law |S| ∝ x^n"] = f"n = {fit['n']:.4f}" + (
                 "" if np.isnan(fit["err"]) else f" ± {fit['err']:.4f}")
+        pf = lc.get("kw", {}).get("dep_fit_res")
+        if pf:
+            dmeta[f"Fit {pf['kind']}"] = pf["text"] + (
+                "" if np.isnan(pf["r2"]) else f"; R² = {pf['r2']:.5f}")
         write_origin(out_dir(first) / f"{base}_values.csv", dmeta,
                      [(pname, punit, "", dep["x"].to_numpy()), (ylabel, unit_o, where, dep["y"].to_numpy()),
                       ("B", "T", "", dep["B [Oe]"].to_numpy() / OE_PER_T), ("File", "", "", dep["File"].to_numpy())])
@@ -1841,7 +1886,7 @@ def plot_hall(fig: Figure, items: list, unit: str, bmin_T: float, col: str):
 def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: str, offset: float,
                     branches: str, dep: pd.DataFrame, fit, loglog: bool, b0_oe,
                     right: dict | None = None, show_right: bool = True, style: dict | None = None,
-                    title: str = ""):
+                    title: str = "", dep_fit_res: dict | None = None):
     """``right``: second signal on a right y-axis of the left plot (dict curves, unit, ylabel;
     same colours, thinner and semi-transparent); ``show_right``: show the right plot
     (values vs. parameter) or give the whole width to the left plot.
@@ -1950,11 +1995,21 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
             ax2.set_yscale("log")
             ax2.xaxis.set_major_formatter(ScalarFormatter())
             ax2.xaxis.set_minor_formatter(ScalarFormatter())
+            if dep_fit_res:
+                xx = np.geomspace(x[ok].min(), x[ok].max(), 200) if ok.any() else np.array([])
+                yy = np.abs(dep_fit_eval(dep_fit_res, xx))     # |S| on log axes
+                ax2.loglog(xx[yy > 0], yy[yy > 0], "--", color="C2", label=dep_fit_res["kind"].split(":")[0])
             ax2.set_ylabel(f"|S| [{unit}]")
             ax2.legend(fontsize=8)
         else:
             order = np.argsort(x)
-            ax2.plot(x[order], y[order], "o-", color="C0", lw=1.2)
+            ax2.plot(x[order], y[order], "o" if dep_fit_res else "o-", color="C0", lw=1.2)
+            if dep_fit_res:
+                xx = np.linspace(x.min(), x.max(), 200)
+                r2 = "" if np.isnan(dep_fit_res["r2"]) else f", R² = {dep_fit_res['r2']:.4f}"
+                ax2.plot(xx, dep_fit_eval(dep_fit_res, xx), "-", color="C3", lw=1.2,
+                         label=f"{dep_fit_res['kind']}{r2}" + chr(10) + dep_fit_res["text"])
+                ax2.legend(fontsize=7)
             ax2.axhline(0, color="0.7", lw=0.8, zorder=0)
             ax2.set_ylabel(f"S [{unit}]")
         ax2.set_xlabel(xlabel)
