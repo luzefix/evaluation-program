@@ -1884,6 +1884,8 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
             ax1.plot(c["B"][m] / OE_PER_T, c["y"][m] + k * offset, ls, color=color, lw=lw,
                      label=lab if first else None)
             first = False
+    if ax2 is not None and b0_oe is not None:     # field at which the right plot reads the values
+        ax1.axvline(b0_oe / OE_PER_T, ls="--", color="0.35", lw=1.0, zorder=0.5)
     ax1.set_xlabel("Magnetic field [T]")
     ax1.set_ylabel(f"{ylabel} [{unit}]" + (f"  (+ offset {offset:g})" if offset else ""))
     ax1.grid(True, alpha=0.3)
