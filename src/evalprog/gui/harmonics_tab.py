@@ -217,7 +217,7 @@ class HarmonicsTab(QWidget):
     def _build_compare(self):
         self.list_cmp = QListWidget()
         self.list_cmp.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.list_cmp.setMaximumHeight(150)
+        self.list_cmp.setMinimumHeight(140)
         b_all, b_none = QPushButton("All"), QPushButton("None")
         b_all.clicked.connect(self.list_cmp.selectAll)
         b_none.clicked.connect(self.list_cmp.clearSelection)
@@ -227,7 +227,7 @@ class HarmonicsTab(QWidget):
         top = QWidget()
         h = QHBoxLayout(top)
         h.setContentsMargins(0, 0, 0, 0)
-        h.addWidget(self.list_cmp, 1)
+        h.addWidget(self.list_cmp, 3)
         v = QVBoxLayout()
         for w in (b_all, b_none, QLabel("Series of the marked\nmeasurement, varied:"), self.cb_vary, b_series):
             v.addWidget(w)
@@ -361,13 +361,15 @@ class HarmonicsTab(QWidget):
             b.setMinimumHeight(32)
             bv.addWidget(b)
         bv.addStretch(1)
-        h.addWidget(self.tabs_cmp, 2)
+        h.addWidget(self.tabs_cmp, 2, Qt.AlignTop)
         h.addLayout(bv)
-        w = QWidget()
-        v = QVBoxLayout(w)
-        v.addWidget(top)
-        v.addWidget(self.plot_cmp, 1)
-        return w
+        split = QSplitter(Qt.Vertical)     # drag the handle to make the measurement list larger
+        split.addWidget(top)
+        split.addWidget(self.plot_cmp)
+        split.setChildrenCollapsible(False)
+        split.setStretchFactor(1, 1)
+        split.setSizes([260, 600])
+        return split
 
     def _sync_cmp_norm(self, *_):
         self.sp_cmp_n.setEnabled(_pick(hh.NORMS, self.cb_cmp_norm.currentText(), "none") == "In")
@@ -634,7 +636,8 @@ class HarmonicsTab(QWidget):
 
     def _row(self, r: hh.FileResult):
         extra = (" · Hall" if r.hall else "") + (" · ΔT" if r.heating is not None else "")
-        return (f"{r.path.stem}   T={hh.fmt(r.T_K, '.2f')} K, I={hh.fmt(r.current_A * 1e6 if r.current_A else None, '.3g')} µA, "
+        steps = " · steps" if r.is_steps else ""
+        return (f"{r.path.name}{steps}   T={hh.fmt(r.T_K, '.2f')} K, I={hh.fmt(r.current_A * 1e6 if r.current_A else None, '.3g')} µA, "
                 f"f={hh.fmt(r.f_Hz, '.1f')} Hz, {hh.fmt(r.angle, '.1f')}°, {r.geometry}{extra}")
 
     def refresh_lists(self):
@@ -668,14 +671,7 @@ class HarmonicsTab(QWidget):
     def on_add(self):
         paths = open_files(self, "Add measurement files", "Data (*.txt *.dat *.csv *.lvm *.h5);;All files (*)",
                            multi=True, key="hh_dir")
-        for p in paths:
-            p = Path(p)
-            if p not in self.files:
-                self.files.append(p)
-                self.file_list.addItem(p.name)
-        self._refresh_orient()
-        if paths and not self.db.sample():
-            self.db.set_source(paths[0])
+        self.add_files(paths)
 
     def add_files(self, paths):
         paths = list(map(Path, paths))
@@ -683,9 +679,34 @@ class HarmonicsTab(QWidget):
             if p not in self.files:
                 self.files.append(p)
                 self.file_list.addItem(p.name)
+        self._drop_duplicate_files()
         self._refresh_orient()
         if paths and not self.db.sample():
             self.db.set_source(paths[0])
+
+    def _drop_duplicate_files(self):
+        """The lock-in program writes <name>.h5, a CSV copy <name>.csv and the averaged steps
+        <name>_steps.csv. Evaluating all three gives the same loop twice plus the steps as a
+        separate loop; the steps are attached to <name> anyway (Preview: data = steps).
+        Keeps the .h5 (or the .csv without .h5) and drops the others from the file list."""
+        names = {(p.parent, p.name.lower()) for p in self.files}
+        drop = {}
+        for p in self.files:
+            low = p.name.lower()
+            if p.suffix.lower() == ".csv" and low.endswith("_steps.csv"):
+                base = p.name[:-len("_steps.csv")]
+                if any((p.parent, (base + ext).lower()) in names for ext in (".h5", ".hdf5", ".csv")):
+                    drop[p] = f"averaged steps of {base} (attached automatically, Preview: data = steps)"
+            elif p.suffix.lower() == ".csv":
+                if any((p.parent, (p.stem + ext).lower()) in names for ext in (".h5", ".hdf5")):
+                    drop[p] = f"CSV copy of {p.stem}.h5"
+        if not drop:
+            return
+        for r in range(len(self.files) - 1, -1, -1):
+            if self.files[r] in drop:
+                self.log(f"Not added: {self.files[r].name} – {drop[self.files[r]]}")
+                self.file_list.takeItem(r)
+                del self.files[r]
 
     # ================================================================ database
     def _current_figure(self):
