@@ -17,6 +17,7 @@ MAIN = {
     "AFM": ["Sq", "Sa", "Sz", "Step height*", "Mean |step|*", "Mean terrace width*", "Miscut angle",
             "Terrace width*", "pits: density", "pits: area fraction", "islands: density",
             "islands: area fraction"],
+    "MPMS": ["Ms*", "Mr*", "Hc*", "H_EB*", "Tc*", "T_irr*", "theta_CW", "mu_eff", "measurement"],
 }
 # keys shown under another name
 ALIAS = {("XRD", "c"): "c mean", ("RSM", "c"): "c"}

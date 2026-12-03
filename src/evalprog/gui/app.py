@@ -18,6 +18,7 @@ from .db_tab import DatabaseTab, start_sync
 from .db_widgets import current_db
 from .placeholder import PLANNED, PlaceholderTab
 from .harmonics_tab import HarmonicsTab
+from .mpms_tab import MPMSTab
 from .noise_tab import NoiseTab
 from .rsm_tab import RSMTab
 from .rt_tab import RTTab
@@ -42,6 +43,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.noise, "Noise")
         self.afm = AFMTab()
         self.tabs.addTab(self.afm, "AFM")
+        self.mpms = MPMSTab()
+        self.tabs.addTab(self.mpms, "MPMS")
         self.database = DatabaseTab()
         self.database.open_in_tab = self.open_measurements
         self.tabs.addTab(self.database, "Database")
@@ -83,6 +86,10 @@ class MainWindow(QMainWindow):
             elif tech == "AFM":
                 self.afm.load(paths[-1])
                 tab = self.afm
+            elif tech == "MPMS":
+                for p in paths:
+                    self.mpms.load(p)
+                tab = self.mpms
             elif tech == "R(H)":
                 self.harmonics.add_files(paths)
                 tab = self.harmonics
