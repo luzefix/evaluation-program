@@ -18,6 +18,7 @@ MAIN = {
     "AFM": ["Sq", "Sa", "Sz", "Step height*", "Mean |step|*", "Mean terrace width*", "Miscut angle",
             "Terrace width*", "pits: density", "pits: area fraction", "islands: density",
             "islands: area fraction"],
+    "Noise": ["alpha", "A_1Hz", "W", "P_band", "rms", "mean"],
     "MPMS": ["Ms*", "Mr*", "Hc*", "H_EB*", "Tc*", "T_irr*", "theta_CW", "mu_eff", "measurement"],
 }
 # keys shown under another name
@@ -29,7 +30,7 @@ KEY_SYNTHESIS = ["T_Dep", "T_Shutter", "Dep volume", "Dep sps", "Air-Flow", "Sol
 
 SAMPLE_COLUMNS = ["sample", "technique", "material", "substrate", "orientation", "thickness_nm"]
 META_COLUMNS = ["sample_type", "label", "measured_at", "saved_at", "raw_path", "files"]
-TECH_ORDER = ["XRD", "XRC", "RSM", "AFM", "R(T)", "R(H)", "MPMS", "other"]
+TECH_ORDER = ["XRD", "XRC", "RSM", "AFM", "R(T)", "R(H)", "MPMS", "Noise", "other"]
 
 
 def _match(key: str, pattern: str) -> bool:

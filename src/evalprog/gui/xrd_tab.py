@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.ticker import MaxNLocator
 from matplotlib.widgets import SpanSelector
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QPushButton, QSplitter,
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget,
                                QVBoxLayout, QWidget)
 from PySide6.QtCore import Qt
 
@@ -20,14 +20,19 @@ from evalprog.core.xrd.substrate import EMPYREAN_RADIUS_MM, Correction, find_and
 
 from evalprog.db.store import Curve, Measurement, Result
 
+from evalprog.core.export import now, write_frame, write_origin
+
+from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair, remember
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
-                      open_files, save_file, scroll_panel, show_error, spin)
+                      open_files, scroll_panel, show_error, spin)
 
 COLORS = ["tab:red", "tab:blue", "tab:green", "tab:purple", "tab:orange", "tab:brown"]
 
 
 class XRDTab(QWidget):
+    STATE = ("scan", "sub_result", "correction", "film_peaks", "last_fit", "span_range")
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.scan: xio.Scan1D | None = None
@@ -35,18 +40,25 @@ class XRDTab(QWidget):
         self.correction = Correction()
         self.film_peaks = []
         self.span = None
+        self.span_range = None
         self.last_fit = None
+        self.entries: list[dict] = []     # one per loaded scan: its own substrate fit, correction, film peaks
+        self._cur = -1
         self._build()
 
     # ------------------------------------------------------------------ UI
     def _build(self):
         panel, lay = scroll_panel()
-
-        self.btn_load = QPushButton("Load scan (.xy / .xrdml) …")
-        self.btn_load.clicked.connect(self.on_load)
+        self.log_box = LogPanel()
+        self.log = self.log_box.log
+        self.files = FileListGroup(self.on_load, self.on_remove, self.on_clear, min_height=90,
+                                   hint="The highlighted scan is shown and evaluated; each scan keeps its own "
+                                        "substrate fit, correction and film peaks.")
+        self.list = self.files.list
+        self.list.currentRowChanged.connect(self._on_current)
         self.lbl_file = info_label("No file loaded.")
-        lay.addWidget(self.btn_load)
-        lay.addWidget(self.lbl_file)
+        self.files.group.layout().addRow(self.lbl_file)
+        lay.addWidget(self.files.group)
 
         self.cb_sub = combo(materials.substrate_names(), "SrTiO3")
         self.cb_orient = combo([])
@@ -60,12 +72,12 @@ class XRDTab(QWidget):
         self.chk_extra.setChecked(True)
         self.cb_model = combo(["auto", "zero shift only", "zero shift + sample height", "none"])
         self.sp_radius = spin(EMPYREAN_RADIUS_MM, 50, 1000, 1, 1, " mm")
-        self.btn_sub = QPushButton("Find && fit substrate peaks")
+        self.btn_sub = QPushButton("▶  Find && fit substrate peaks")
         self.btn_sub.clicked.connect(self.on_fit_substrate)
         self.cb_model.currentIndexChanged.connect(self._recompute_correction)
         self.sp_radius.valueChanged.connect(self._recompute_correction)
         self.lbl_corr = info_label("")
-        lay.addWidget(group("Substrate", [
+        lay.addWidget(group("2  Substrate", [
             ("Substrate", self.cb_sub), ("Orientation", self.cb_orient),
             ("Max. peaks", self.sp_npeaks), ("Search ±", self.sp_search),
             self.chk_split, self.chk_extra,
@@ -76,35 +88,32 @@ class XRDTab(QWidget):
         self.sp_h, self.sp_k, self.sp_l = ispin(0, -20, 20), ispin(0, -20, 20), ispin(1, -20, 20)
         self.cb_fmodel = combo(["00l", "cubic"])
         self.chk_fextra = QCheckBox("allow one extra peak")
-        self.btn_film = QPushButton("Fit selected range")
+        self.btn_film = QPushButton("▶  Fit selected range")
         self.btn_film.clicked.connect(self.on_fit_film)
         self.btn_del = QPushButton("Remove selected")
         self.btn_del.clicked.connect(self.on_remove_film)
-        lay.addWidget(group("Film peak (drag a range in the upper plot)", [
-            ("Phase", self.cb_phase), ("h k l", hbox(self.sp_h, self.sp_k, self.sp_l)),
-            ("Model", self.cb_fmodel), self.chk_fextra, hbox(self.btn_film, self.btn_del)]))
-
         self.lbl_film = info_label("")
-        lay.addWidget(self.lbl_film)
+        lay.addWidget(group("3  Film peak (drag a range in the upper plot)", [
+            ("Phase", self.cb_phase), ("h k l", hbox(self.sp_h, self.sp_k, self.sp_l)),
+            ("Model", self.cb_fmodel), self.chk_fextra, hbox(self.btn_film, self.btn_del), self.lbl_film]))
 
         self.btn_save_tab = QPushButton("Save results (.csv)")
         self.btn_save_tab.clicked.connect(self.on_save_results)
-        self.btn_save_xy = QPushButton("Save corrected scan (.xy)")
+        self.btn_save_xy = QPushButton("Save corrected scan (.csv)")
         self.btn_save_xy.clicked.connect(self.on_save_xy)
         self.btn_save_fig = QPushButton("Save figure (.png)")
         self.btn_save_fig.clicked.connect(self.on_save_fig)
-        lay.addWidget(group("Export", [self.btn_save_tab, self.btn_save_xy, self.btn_save_fig]))
-        self.db = SaveToDB("XRD", self.db_record, self)
+        self.export = ExportGroup(lambda: output_dir(self.scan.path) if self.scan and self.scan.path else None,
+                                  [self.btn_save_tab, self.btn_save_xy, self.btn_save_fig])
+        lay.addWidget(self.export.group)
+        self.db = SaveToDB("XRD", self.db_record, self, figure=self._current_figure)
         lay.addWidget(self.db.group)
 
-        right = QSplitter(Qt.Vertical)
         self.plot = PlotWidget(figsize=(9, 7))
         gs = self.plot.figure.add_gridspec(3, 1, height_ratios=[2.2, 1.4, 0.5])
         self.ax_main = self.plot.figure.add_subplot(gs[0])
         self.ax_zoom = self.plot.figure.add_subplot(gs[1])
         self.ax_res = self.plot.figure.add_subplot(gs[2], sharex=self.ax_zoom)
-        right.addWidget(self.plot)
-
         tables = QWidget()
         tl = QHBoxLayout(tables)
         tl.setContentsMargins(0, 0, 0, 0)
@@ -119,13 +128,109 @@ class XRDTab(QWidget):
         v2.addWidget(self.tab_film)
         tl.addLayout(v1)
         tl.addLayout(v2)
-        right.addWidget(tables)
-        right.setSizes([650, 220])
+        prev = QSplitter(Qt.Vertical)
+        prev.addWidget(self.plot)
+        prev.addWidget(tables)
+        prev.setSizes([650, 220])
 
-        main = QHBoxLayout(self)
-        main.addWidget(panel)
-        main.addWidget(right, 1)
+        self.chk_c_corr = QCheckBox("corrected 2θ (own correction of each scan)")
+        self.chk_c_corr.setChecked(True)
+        self.chk_c_norm = QCheckBox("normalise to maximum")
+        self.chk_c_log = QCheckBox("log. intensity")
+        self.chk_c_log.setChecked(True)
+        self.chk_c_marks = QCheckBox("film peaks of the scans as lines")
+        self.cmp = ComparisonPanel(self._cmp_curves, self.log, self.export.dpi, params={},
+                                   legend_fields={"file": "file name", "sample": "sample (name box)"},
+                                   default_param="idx", name="XRD_comparison", legend_checked=("file",),
+                                   data_page=pair([("", self.chk_c_corr), ("", self.chk_c_norm)],
+                                                  [("", self.chk_c_log), ("", self.chk_c_marks)]))
+        for w in (self.chk_c_corr, self.chk_c_norm, self.chk_c_log, self.chk_c_marks):
+            w.toggled.connect(self.cmp.replot)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(prev, "Preview")
+        self.tabs.addTab(self.cmp, "Comparison")
+        analysis_layout(self, panel, self.tabs, self.log_box)
+        remember("xrd", {"sub": self.cb_sub, "orient": self.cb_orient, "model": self.cb_model,
+                         "radius": self.sp_radius, "phase": self.cb_phase})
         self._empty_plot()
+
+    def _current_figure(self):
+        return self.cmp.figure if self.tabs.currentWidget() is self.cmp else self.plot.figure
+
+    # ------------------------------------------------------------- several scans
+    def _store(self):
+        if 0 <= self._cur < len(self.entries):
+            self.entries[self._cur].update({k: getattr(self, k) for k in self.STATE})
+
+    def _on_current(self, row):
+        self._store()
+        self._cur = row
+        if 0 <= row < len(self.entries):
+            for k in self.STATE:
+                setattr(self, k, self.entries[row][k])
+            sc = self.scan
+            self.lbl_file.setText(f"{Path(sc.path).name if sc.path else ''}  ({sc.two_theta.size} points, "
+                                  f"{sc.two_theta.min():.2f}–{sc.two_theta.max():.2f}°, λ = {sc.wavelength:.5f} Å)")
+            self.lbl_corr.setText(self.correction.describe() if self.sub_result is not None else "")
+            if sc.path:
+                self.db.set_source(sc.path)
+        else:
+            self.scan, self.sub_result, self.correction = None, None, Correction()
+            self.film_peaks, self.last_fit, self.span_range = [], None, None
+            self.lbl_file.setText("No file loaded.")
+            self.lbl_corr.setText("")
+        self._refresh()
+
+    def on_remove(self, rows):
+        self._store()
+        for r in rows:
+            if 0 <= r < len(self.entries):
+                del self.entries[r]
+                self.files.take(r)
+        self._cur = -1
+        self._refresh_cmp()
+        self._on_current(self.list.currentRow())
+
+    def on_clear(self):
+        self.entries.clear()
+        self.files.clear()
+        self._cur = -1
+        self._refresh_cmp()
+        self._on_current(-1)
+
+    def _refresh_cmp(self):
+        self.cmp.set_items([(id(e), Path(e["scan"].path).name if e["scan"].path else f"scan {i + 1}")
+                            for i, e in enumerate(self.entries)])
+
+    def _cmp_curves(self, keys, param, right_sig):
+        self._store()
+        by_id = {id(e): e for e in self.entries}
+        corr, norm, log = self.chk_c_corr.isChecked(), self.chk_c_norm.isChecked(), self.chk_c_log.isChecked()
+        curves, marks, first = [], [], None
+        for k in keys:
+            e = by_id.get(k)
+            if e is None:
+                continue
+            sc = e["scan"]
+            x = e["correction"].apply(sc.two_theta) if corr else sc.two_theta
+            y = sc.intensity.astype(float)
+            if norm and np.nanmax(y) > 0:
+                y = y / np.nanmax(y)
+            if log:
+                y = np.clip(y, (0.5 / np.nanmax(sc.intensity)) if norm else 0.5, None)
+            name = Path(sc.path).stem if sc.path else "scan"
+            parts = {"file": name}
+            if self.db.sample():
+                parts["sample"] = self.db.sample()
+            curves.append({"x": x, "y": y, "p": None, "parts": parts, "name": name})
+            if self.chk_c_marks.isChecked():
+                marks += [fp["peak"].two_theta for fp in e["film_peaks"]]
+            first = first or sc.path
+        if not curves:
+            raise ValueError("No scans marked.")
+        return {"curves": curves, "xlabel": "2θ (°)" + (" corrected" if corr else ""),
+                "ylabel": "Intensity" + (" (normalised)" if norm else " (counts)"), "ylog": log,
+                "marks": marks, "path": first, "columns": ("2theta", "deg", "Intensity", "norm." if norm else "counts")}
 
     def _update_orientations(self):
         self.cb_orient.clear()
@@ -141,10 +246,10 @@ class XRDTab(QWidget):
 
     # ------------------------------------------------------------- actions
     def on_load(self):
-        paths = open_files(self, "Open XRD scan", "XRD scans (*.xy *.txt *.csv *.dat *.xrdml);;All files (*)",
-                           key="xrd_dir")
-        if paths:
-            self.load(paths[0])
+        paths = open_files(self, "Open XRD scans", "XRD scans (*.xy *.txt *.csv *.dat *.xrdml);;All files (*)",
+                           multi=True, key="xrd_dir")
+        for p in paths:
+            self.load(p)
 
     def load(self, path):
         try:
@@ -152,18 +257,20 @@ class XRDTab(QWidget):
             if isinstance(scan, xio.AreaScan):
                 raise ValueError("This file is a 2D map: open it in the RSM tab")
         except Exception as exc:
+            self.log(f"  ✗ {Path(path).name}: {exc}")
             show_error(self, "Could not read file", exc)
             return
-        self.scan = scan
-        self.sub_result = None
-        self.correction = Correction()
-        self.film_peaks = []
-        self.last_fit = None
-        self.lbl_file.setText(f"{Path(path).name}  ({scan.two_theta.size} points, "
-                              f"{scan.two_theta.min():.2f}–{scan.two_theta.max():.2f}°, λ = {scan.wavelength:.5f} Å)")
-        self.lbl_corr.setText("")
-        self.db.set_source(path)
-        self._refresh()
+        self._store()
+        self.entries.append({"scan": scan, "sub_result": None, "correction": Correction(), "film_peaks": [],
+                             "last_fit": None, "span_range": None})
+        self.files.add_item(Path(path).name)
+        self.log(f"Loaded {Path(path).name}: {scan.two_theta.size} points, "
+                 f"{scan.two_theta.min():.2f}–{scan.two_theta.max():.2f}°, λ = {scan.wavelength:.5f} Å")
+        self._refresh_cmp()
+        self._cur = -1                       # the new entry is complete, nothing to store
+        self.list.setCurrentRow(len(self.entries) - 1)
+        if self.list.currentRow() == len(self.entries) - 1 and self._cur != len(self.entries) - 1:
+            self._on_current(len(self.entries) - 1)
 
     def corrected_x(self):
         return self.correction.apply(self.scan.two_theta)
@@ -184,6 +291,8 @@ class XRDTab(QWidget):
         if not self.sub_result.peaks:
             self.lbl_corr.setText("No substrate peak found. Check substrate / orientation or the search window.")
         self._recompute_correction()
+        self.log(f"Substrate {self.sub_result.substrate.label}: {len(self.sub_result.peaks)} peak(s); "
+                 f"{self.correction.describe()}")
 
     def _recompute_correction(self):
         if self.sub_result is None:
@@ -260,6 +369,8 @@ class XRDTab(QWidget):
         self.film_peaks.append({"peak": peak, "raw_center": raw, "model": self.cb_fmodel.currentText(),
                                 "fit": fr})
         self.last_fit = fr
+        self.log(f"Film peak {peak.phase} {peak.hkl_label}: 2θ = {peak.two_theta:.4f}°, FWHM = {peak.fwhm:.3f}°, "
+                 f"d = {peak.d:.5f} Å, c = {peak.lattice:.4f} Å, R_wp = {fr.r_wp:.3f}")
         self._refresh(zoom=(lo, hi))
         self.db.auto()
 
@@ -375,8 +486,10 @@ class XRDTab(QWidget):
 
     # --------------------------------------------------------------- export
     def _base(self):
-        p = Path(self.scan.path) if self.scan and self.scan.path else Path.home() / "scan"
-        return p.with_suffix("")
+        """<data folder>/output/<scan name> – exports go to the output folder (as R(H))."""
+        if self.scan and self.scan.path:
+            return output_dir(self.scan.path) / Path(self.scan.path).stem
+        return Path.home() / "scan"
 
     def results_frame(self) -> pd.DataFrame:
         rows = []
@@ -430,28 +543,29 @@ class XRDTab(QWidget):
     def on_save_results(self):
         if self.scan is None:
             return
-        p = save_file(self, "Save results", f"{self._base()}_xrd_results.csv", "CSV (*.csv)")
-        if not p:
-            return
+        p = f"{self._base()}_xrd_results.csv"
         df = self.results_frame()
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(f"# file: {self.scan.path}\n# correction: {self.correction.describe()}\n")
-            df.to_csv(f, index=False)
+        write_frame(p, {"Content": "XRD fit results", "Evaluated": now(), "File": self.scan.path,
+                        "Correction": self.correction.describe()}, df)
+        self.log(f"Results saved: {p}")
         self.db.attach(p, "results csv")
 
     def on_save_xy(self):
         if self.scan is None:
             return
-        p = save_file(self, "Save corrected scan", f"{self._base()}_corrected.xy", "xy (*.xy)")
-        if p:
-            np.savetxt(p, np.column_stack([self.corrected_x(), self.scan.intensity]), fmt="%.5f",
-                       header=f"2theta_corrected intensity  ({self.correction.describe()})")
-            self.db.attach(p, "corrected scan")
+        p = f"{self._base()}_corrected.csv"
+        write_origin(p, {"Content": "corrected 2theta-omega scan", "Evaluated": now(), "File": self.scan.path,
+                         "Correction": self.correction.describe()},
+                     [("2theta corrected", "deg", "", self.corrected_x()),
+                      ("Intensity", "counts", "", self.scan.intensity)])
+        self.log(f"Corrected scan saved: {p}")
+        self.db.attach(p, "corrected scan")
 
     def on_save_fig(self):
         if self.scan is None:
             return
-        p = save_file(self, "Save figure", f"{self._base()}_xrd.png", "PNG (*.png);;PDF (*.pdf)")
-        if p:
-            self.plot.figure.savefig(p, dpi=300)
-            self.db.attach(p, "figure")
+        fig = self._current_figure()
+        p = f"{self._base()}_xrd{'_comparison' if fig is not self.plot.figure else ''}.png"
+        fig.savefig(p, dpi=self.export.dpi())
+        self.log(f"Figure saved: {p}")
+        self.db.attach(p, "figure")

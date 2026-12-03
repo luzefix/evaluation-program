@@ -10,7 +10,7 @@ import pandas as pd
 from matplotlib.patches import Ellipse, Rectangle
 from matplotlib.widgets import RectangleSelector
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPushButton, QSplitter, QWidget
+from PySide6.QtWidgets import QCheckBox, QPushButton, QSplitter, QTabWidget, QWidget
 from scipy.ndimage import gaussian_filter
 
 from evalprog import materials
@@ -19,14 +19,21 @@ from evalprog.core.xrd import io as xio
 
 from evalprog.db.store import Measurement, Result
 
+from evalprog.core.export import now, write_frame
+
+from .common import ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, remember, tab_page
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
-                      open_files, save_file, scroll_panel, show_error, spin)
+                      open_files, scroll_panel, show_error, spin)
 
 
 class RSMTab(QWidget):
+    STATE = ("rsm", "path", "offset", "peaks", "roi")
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.entries: list[dict] = []     # one per loaded map: its own offset correction and peaks
+        self._cur = -1
         self.rsm: ra.RSMap | None = None
         self.path = None
         self.offset = None
@@ -38,11 +45,16 @@ class RSMTab(QWidget):
 
     def _build(self):
         panel, lay = scroll_panel()
-        self.btn_load = QPushButton("Load RSM (.xrdml / .csv) …")
-        self.btn_load.clicked.connect(self.on_load)
+        self.log_box = LogPanel()
+        self.log = self.log_box.log
+        self.files = FileListGroup(self.on_load, self.on_remove, self.on_clear, min_height=90,
+                                   hint="RSM (.xrdml / .csv). The highlighted map is shown and evaluated; each "
+                                        "map keeps its own offset correction and film peaks.")
+        self.list = self.files.list
+        self.list.currentRowChanged.connect(self._on_current)
         self.lbl_file = info_label("No file loaded.")
-        lay.addWidget(self.btn_load)
-        lay.addWidget(self.lbl_file)
+        self.files.group.layout().addRow(self.lbl_file)
+        lay.addWidget(self.files.group)
 
         self.cb_scale = combo(["log10", "linear"])
         self.cb_smooth = combo(["raw", "smooth 0.6", "smooth 1.0"])
@@ -57,9 +69,6 @@ class RSMTab(QWidget):
             w.currentIndexChanged.connect(self.redraw)
         for w in (self.sp_vmin, self.sp_vmax):
             w.valueChanged.connect(self.redraw)
-        lay.addWidget(group("Display", [("Scale", self.cb_scale), ("Smoothing", self.cb_smooth),
-                                         ("Colormap", self.cb_cmap),
-                                         ("min / max", hbox(self.sp_vmin, self.sp_vmax))]))
 
         self.cb_sub = combo(materials.substrate_names(), "SrTiO3")
         self.cb_orient = combo([])
@@ -75,7 +84,7 @@ class RSMTab(QWidget):
         self.btn_reset = QPushButton("Remove correction")
         self.btn_reset.clicked.connect(self.on_reset_offset)
         self.lbl_offset = info_label("")
-        lay.addWidget(group("Substrate reference", [
+        lay.addWidget(group("2  Substrate reference", [
             ("Substrate", self.cb_sub), ("Orientation", self.cb_orient), ("In-plane dir.", self.cb_dir),
             ("h k l", hbox(self.sh, self.sk, self.sl)), self.btn_offset, self.btn_offset_roi,
             self.btn_reset, self.lbl_offset]))
@@ -91,34 +100,88 @@ class RSMTab(QWidget):
         self.btn_del = QPushButton("Remove selected")
         self.btn_del.clicked.connect(self.on_delete)
         self.lbl_fit = info_label("")
-        lay.addWidget(group("Film peak", [
+        lay.addWidget(group("3  Film peak", [
             ("Phase", self.cb_phase), ("h k l (film cell)", hbox(self.fh, self.fk, self.fl)),
             ("Weighting", self.cb_weight), self.chk_sub, self.chk_robust,
             hbox(self.btn_fit, self.btn_del), self.lbl_fit]))
 
         self.btn_save = QPushButton("Save results (.csv) and figure")
         self.btn_save.clicked.connect(self.on_save)
-        lay.addWidget(self.btn_save)
+        self.export = ExportGroup(lambda: output_dir(self.path) if self.path else None, [self.btn_save])
+        lay.addWidget(self.export.group)
         self.db = SaveToDB("RSM", self.db_record, self)
         lay.addWidget(self.db.group)
 
-        right = QSplitter(Qt.Vertical)
         self.plot = PlotWidget(figsize=(9, 8))
         gs = self.plot.figure.add_gridspec(2, 2, height_ratios=[2.4, 1])
         self.ax = self.plot.figure.add_subplot(gs[0, :])
         self.ax_cx = self.plot.figure.add_subplot(gs[1, 0])
         self.ax_cz = self.plot.figure.add_subplot(gs[1, 1])
-        right.addWidget(self.plot)
         self.table = ResultsTable(["Phase", "hkl", "Qx", "Qz", "a_ip (Å)", "c (Å)", "ε_xx %", "ε_zz %",
                                    "R %", "a_relaxed", "R(ν) %", "ν_eff", "R²", "rel.RMSE", "χ²_red"],
                                   formats=[None, None, ".4f", ".4f", ".4f", ".4f", "+.3f", "+.3f", ".1f",
                                            ".4f", ".1f", ".3f", ".4f", ".4f", ".2f"])
         self.table.itemSelectionChanged.connect(self._show_cuts)
-        right.addWidget(self.table)
-        right.setSizes([700, 180])
-        main = QHBoxLayout(self)
-        main.addWidget(panel)
-        main.addWidget(right, 1)
+        prev = QSplitter(Qt.Vertical)
+        prev.addWidget(tab_page([hbox("Scale", self.cb_scale, "Smoothing", self.cb_smooth, "Colour map",
+                                      self.cb_cmap, "min / max", self.sp_vmin, self.sp_vmax)], self.plot))
+        prev.addWidget(self.table)
+        prev.setSizes([700, 180])
+        self.tabs = QTabWidget()
+        self.tabs.addTab(prev, "Map")
+        analysis_layout(self, panel, self.tabs, self.log_box)
+        remember("rsm", {"scale": self.cb_scale, "smooth": self.cb_smooth, "cmap": self.cb_cmap,
+                         "sub": self.cb_sub, "orient": self.cb_orient, "phase": self.cb_phase,
+                         "weight": self.cb_weight})
+
+    # ------------------------------------------------------------- several maps
+    def _store(self):
+        if 0 <= self._cur < len(self.entries):
+            self.entries[self._cur].update({k: getattr(self, k) for k in self.STATE})
+
+    def _on_current(self, row):
+        self._store()
+        self._cur = row
+        if 0 <= row < len(self.entries):
+            for k in self.STATE:
+                setattr(self, k, self.entries[row][k])
+            a = self.entries[row]["area"]
+            self.lbl_file.setText(f"{self.path.name}: {a.intensity.shape[0]} × {a.intensity.shape[1]} points, "
+                                  f"λ = {a.wavelength:.5f} Å")
+            o = self.offset
+            self.lbl_offset.setText("" if o is None else f"Δ2θ = {o.d_two_theta:+.4f}°, Δω = {o.d_omega:+.4f}°")
+            self.db.set_source(self.path)
+            self._update_table()
+            self.redraw(keep_view=False)
+        else:
+            self.rsm, self.path, self.offset, self.peaks, self.roi = None, None, None, [], None
+            self.lbl_file.setText("No file loaded.")
+            self.lbl_offset.setText("")
+            self._update_table()
+            for ax in (self.ax, self.ax_cx, self.ax_cz):
+                ax.clear()
+            if self._cbar is not None:
+                try:
+                    self._cbar.remove()
+                except Exception:
+                    pass
+                self._cbar = None
+            self.plot.draw()
+
+    def on_remove(self, rows):
+        self._store()
+        for r in rows:
+            if 0 <= r < len(self.entries):
+                del self.entries[r]
+                self.files.take(r)
+        self._cur = -1
+        self._on_current(self.list.currentRow())
+
+    def on_clear(self):
+        self.entries.clear()
+        self.files.clear()
+        self._cur = -1
+        self._on_current(-1)
 
     def _update_orient(self):
         self.cb_orient.clear()
@@ -141,26 +204,29 @@ class RSMTab(QWidget):
 
     # ------------------------------------------------------------- loading
     def on_load(self):
-        paths = open_files(self, "Open RSM", "RSM (*.xrdml *.csv);;All files (*)", key="rsm_dir")
-        if paths:
-            self.load(paths[0])
+        paths = open_files(self, "Open RSM", "RSM (*.xrdml *.csv);;All files (*)", multi=True, key="rsm_dir")
+        for p in paths:
+            self.load(p)
 
     def load(self, path):
         try:
             area = xio.load_area(path)
+            rsm = ra.RSMap.from_area(area)
         except Exception as exc:
+            self.log(f"  ✗ {Path(path).name}: {exc}")
             show_error(self, "Could not read RSM", exc)
             return
-        self.rsm = ra.RSMap.from_area(area)
-        self.path = Path(path)
-        self.offset = None
-        self.peaks = []
-        self.roi = None
-        self.lbl_file.setText(f"{self.path.name}: {area.intensity.shape[0]} × {area.intensity.shape[1]} points, "
-                              f"λ = {area.wavelength:.5f} Å")
-        self.lbl_offset.setText("")
-        self.db.set_source(path)
-        self.redraw(keep_view=False)
+        self._store()
+        self.entries.append({"rsm": rsm, "path": Path(path), "offset": None, "peaks": [], "roi": None,
+                             "area": area})
+        self.files.add_item(Path(path).name)
+        self.log(f"Loaded {Path(path).name}: {area.intensity.shape[0]} × {area.intensity.shape[1]} points, "
+                 f"λ = {area.wavelength:.5f} Å")
+        self._cur = -1
+        n = len(self.entries) - 1
+        self.list.setCurrentRow(n)
+        if self._cur != n:
+            self._on_current(n)
 
     # ------------------------------------------------------------- drawing
     def _display(self):
@@ -269,6 +335,8 @@ class RSMTab(QWidget):
             f"Δ2θ = {self.offset.d_two_theta:+.4f}°, Δω = {self.offset.d_omega:+.4f}°<br>"
             f"expected Q = ({self.offset.qx_expected:.4f}, {self.offset.qz_expected:.4f}) 1/Å<br>"
             f"substrate fit: R² = {pk.r2:.4f}, rel. RMSE = {pk.rel_rmse:.4f}")
+        self.log(f"Offset {self.path.name}: Δ2θ = {self.offset.d_two_theta:+.4f}°, Δω = {self.offset.d_omega:+.4f}°, "
+                 f"substrate fit R² = {pk.r2:.4f}")
         self.roi = None
         self._refit_all()
         self.redraw(keep_view=False)
@@ -332,6 +400,7 @@ class RSMTab(QWidget):
             txt += (f"<br>ε_xx = {st.eps_xx * 100:+.2f} %, ε_zz = {st.eps_zz * 100:+.2f} %, "
                     f"relaxation R = {st.relaxation * 100:.1f} %")
         self.lbl_fit.setText(txt)
+        self.log(f"Film peak {self.path.name}: " + txt.replace("<br>", "; "))
         self.roi = None
         self._update_table()
         self.table.selectRow(len(self.peaks) - 1)
@@ -441,17 +510,15 @@ class RSMTab(QWidget):
     def on_save(self):
         if self.rsm is None:
             return
-        base = self.path.with_suffix("") if self.path else Path.home() / "rsm"
-        p = save_file(self, "Save RSM results", f"{base}_rsm_results.csv", "CSV (*.csv)")
-        if not p:
-            return
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(f"# file: {self.path}\n")
-            if self.offset is not None:
-                f.write(f"# substrate: {self.substrate().label}, hkl {self._hkl_sub()}, "
-                        f"d2theta = {self.offset.d_two_theta:.5f} deg, domega = {self.offset.d_omega:.5f} deg\n")
-            self.results_frame().to_csv(f, index=False)
-        self.plot.figure.savefig(Path(p).with_suffix(".png"), dpi=250)
+        base = output_dir(self.path) / self.path.stem if self.path else Path.home() / "rsm"
+        p = f"{base}_rsm_results.csv"
+        meta = {"Content": "RSM fit results", "Evaluated": now(), "File": self.path}
+        if self.offset is not None:
+            meta["Substrate"] = f"{self.substrate().label}, hkl {self._hkl_sub()}"
+            meta["Offset"] = f"d2theta = {self.offset.d_two_theta:.5f} deg, domega = {self.offset.d_omega:.5f} deg"
+        write_frame(p, meta, self.results_frame())
+        self.plot.figure.savefig(Path(p).with_suffix(".png"), dpi=self.export.dpi())
+        self.log(f"Saved: {p} and {Path(p).with_suffix('.png').name}")
         if self.peaks:
             self.db.attach(p, "results csv")
             self.db.attach(Path(p).with_suffix(".png"), "figure")

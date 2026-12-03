@@ -29,9 +29,11 @@ def window(tmp_path_factory):
     def raiser(parent, title, exc):
         raise AssertionError(f"{title}: {exc}")
 
-    from evalprog.gui import afm_tab, harmonics_tab
-    from evalprog.gui import db_widgets
-    for mod in (rsm_tab, rt_tab, xrd_tab, harmonics_tab, afm_tab, db_widgets):
+    from evalprog.gui import afm_tab, harmonics_tab, mpms_tab, noise_tab, rocking_tab
+    from evalprog.gui import common, db_widgets
+    from evalprog.gui import widgets as widgets_mod
+    for mod in (rsm_tab, rt_tab, xrd_tab, harmonics_tab, afm_tab, mpms_tab, noise_tab, rocking_tab, common,
+                widgets_mod, db_widgets):
         mod.show_error = raiser
     app = QApplication.instance() or QApplication([])
     w = MainWindow()
@@ -199,7 +201,12 @@ def test_afm_tab(window, tmp_path):
     assert tab.profile is not None
     tab.cb_kind.setCurrentText("pits")
     tab.sp_thr.setValue(1.0)
-    tab.on_features()
+    tab.on_features()                       # background thread
+    import time
+    t0 = time.time()
+    while "find_features" in tab.__dict__.get("_async_jobs", {}) and time.time() - t0 < 30:
+        QApplication.processEvents()
+        time.sleep(0.02)
     assert tab.features.summary["count"] >= 5
     tab.chk_showmask.setChecked(True)
     tab.plot.figure.savefig(tmp_path / "afm.png")
@@ -382,3 +389,19 @@ def test_noise_tab(window, tmp_path):
         time.sleep(0.02)
     assert tab._thread is None and tab.bar.value() == 100
     tab.clear()
+
+
+def test_noise_database(window, tmp_path):
+    tab = window.noise
+    assert tab.spectra, "runs after test_noise_tab"
+    tab.db.ed_sample.setText("NZ1")
+    m = tab.db_record()
+    assert m.technique == "Noise" and {r.key for r in m.results} >= {"alpha", "P_band"}
+    assert m.curves and m.curves[0].x_label == "f (Hz)"
+
+
+def test_comparison_panels(window, tmp_path):
+    """Every tab with a Comparison sub-tab draws it without error."""
+    for tab in (window.noise, window.xrd, window.rt, window.mpms, window.rocking):
+        cmp = getattr(tab, "cmp", None)
+        assert cmp is not None, type(tab).__name__

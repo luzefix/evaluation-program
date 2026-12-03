@@ -42,52 +42,20 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.cm import ScalarMappable
-from matplotlib.colors import ListedColormap, Normalize
 from matplotlib.figure import Figure
 from matplotlib.ticker import ScalarFormatter
 
-try:
-    from matplotlib import colormaps as _colormaps
-    _VIRIDIS = _colormaps["viridis"]
-except ImportError:  # older matplotlib
-    from matplotlib import cm as _cm
-    _VIRIDIS = _cm.get_cmap("viridis")
-CMAP = ListedColormap(_VIRIDIS(np.linspace(0.0, 0.9, 256)))  # without the pale yellow
+from .export import (MAX_PATH_LEN, MPL_LOCK, ORIGIN_NOTE, _clean, fit_path, img_dir, now, out_dir,  # noqa: F401
+                     safe_name, save_figure, split_unit, stamp, write_origin)
 
-COLORMAPS = ["viridis", "plasma", "inferno", "magma", "cividis", "turbo", "coolwarm", "Spectral",
-             "jet", "rainbow", "Blues", "Reds", "Greens", "tab10"]
-LINESTYLES = {"solid": "-", "dashed": "--", "dotted": ":", "dash-dot": "-."}
-# colour of the right-axis curves in the comparison: as the left curves, one fixed colour
-# (axis label and ticks in that colour too) or another colour map ("map: <name>")
-RIGHT_COLORS = {"as left": None, "black": "black", "grey": "0.45", "red": "tab:red", "blue": "tab:blue",
-                "green": "tab:green", "orange": "tab:orange", "purple": "tab:purple", "brown": "tab:brown",
-                **{f"map: {m}": m for m in COLORMAPS}}
+# colour maps, line styles, legend and right axis: shared with all tabs (core/plotstyle.py)
+from . import plotstyle as ps
+from .plotstyle import (CMAP, COLORMAPS, DEFAULT_STYLE, LEGEND_POSITIONS, LINESTYLES, RIGHT_COLORS,  # noqa: F401
+                        add_colorbar, color_for, draw_legend, get_cmap, legend_from_parts, legend_head,
+                        param_norm, right_colors, style_of, style_right_axis)
 
-
-def get_cmap(name: str = "viridis", reverse: bool = False):
-    """Colour map for the comparison; 'viridis' without the pale yellow end (default)."""
-    if name == "viridis":
-        cm = CMAP
-    else:
-        try:
-            cm = _colormaps[name]
-        except (NameError, KeyError):
-            from matplotlib import cm as _cm
-            cm = _cm.get_cmap(name)
-    return cm.reversed() if reverse else cm
-
-
-LEGEND_POSITIONS = {"auto": "best", "upper right": "upper right", "upper left": "upper left",
-                    "lower right": "lower right", "lower left": "lower left", "center left": "center left",
-                    "center right": "center right", "outside right": "outside", "off": None}
 LEGEND_FIELDS = {"param": "colour/x parameter", "orientation": "orientation (H, j)", "T": "temperature",
                  "I": "current", "f": "frequency", "angle": "angle", "file": "file name"}
-
-DEFAULT_STYLE = {"cmap": "viridis", "reverse": False, "lw": 1.3, "ls": "solid",
-                 "same_updown": False, "lw_up": 1.3, "ls_up": "dashed",
-                 "legend": "auto", "legend_size": 7.0, "legend_fields": ["param"], "legend_note": "",
-                 "legend_common": True, "right_color": "as left", "right_reverse": False}
 
 
 def curve_label(c: dict, param: str, fields) -> str:
@@ -100,15 +68,7 @@ def legend_labels(curves: list, param: str, fields, common_on_top: bool = True, 
     has the same value for every curve (e.g. one orientation) is shown once in the header
     instead of in every entry. Returns (labels, header)."""
     parts = [curve_parts(c, param, fields, params) for c in curves]
-    common = {}
-    if common_on_top and len(curves) > 1:
-        for f in fields:
-            vals = {p.get(f) for p in parts}
-            if len(vals) == 1 and None not in vals:
-                common[f] = vals.pop()
-    labels = [", ".join(v for f, v in p.items() if f not in common) or c["res"].path.stem
-              for p, c in zip(parts, curves)]
-    return labels, ", ".join(common.values())
+    return legend_from_parts(parts, fields, common_on_top, [c["res"].path.stem for c in curves])
 
 
 def curve_parts(c: dict, param: str, fields, params: dict | None = None) -> dict:
@@ -178,9 +138,6 @@ RT_QUANT = {"R": "R [Ω]", "rho": "ρ [µΩ cm]"}
 QUANTITIES_RT = {"V": "Voltage [V]", "R": "Resistance [Ω] (V / I)", "rho": "Resistivity [µΩ cm]"}
 BRANCHES = ("both", "down", "up")
 
-# matplotlib is not thread-safe: background plotting and GUI drawing are serialised.
-MPL_LOCK = threading.Lock()
-
 _NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 
 
@@ -199,99 +156,19 @@ def short_name(col: str) -> str:
     return re.sub(r"\s*\[.*?\]", "", col).strip()
 
 
-def safe_name(s: str) -> str:
-    s = s.replace("µ", "u").replace("°", "deg").replace("ρ", "rho").replace("Δ", "d")
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", s).strip("_")
-
-
 def harmonic_of(col: str) -> int:
     return next((n for k, n in HARMONIC_ORDER.items() if k in col), 1)
-
-
-def now() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M")
-
-
-def stamp() -> str:
-    return datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
 # ============================================================
 # Output (Origin-friendly CSV files)
 # ============================================================
-MAX_PATH_LEN = 240      # Windows: 260 characters for the whole path (incl. drive and folders)
-
-
-def _shorten(name: str, limit: int, tail: int = 45) -> str:
-    """Shorten a file/folder name to ``limit`` characters: beginning + hash of the whole
-    name + end (the end carries e.g. the signal and the suffix; the hash keeps it unique)."""
-    if len(name) <= limit:
-        return name
-    h = hashlib.md5(name.encode("utf-8")).hexdigest()[:6]
-    tail = min(tail, max(limit // 2, 8))
-    return f"{name[:max(limit - tail - 8, 1)]}~{h}~{name[-tail:]}"
-
-
-def fit_path(path) -> Path:
-    """Path with a file name shortened so that the whole path stays below the Windows limit
-    (long measurement names + folders on a network drive otherwise fail with FileNotFoundError)."""
-    path = Path(path)
-    room = MAX_PATH_LEN - len(str(path.parent)) - 1
-    if len(path.name) <= room:
-        return path
-    return path.with_name(_shorten(path.name, max(room, 40)))
-
-
-def out_dir(path: Path) -> Path:
-    d = Path(path).parent / "output"
-    d.mkdir(exist_ok=True)
-    return d
-
-
-def img_dir(path: Path, name: str | None = None) -> Path:
-    d = Path(path).parent / "output" / "figures"
-    d = d / _shorten(name or Path(path).stem, max(MAX_PATH_LEN - len(str(d)) - 1 - 70, 30), 20)
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
-ORIGIN_NOTE = ("Column headers (Origin): row 1 = long name; row 2 = unit; row 3 = comment "
-               "(used as legend in Origin). Comma separated; decimal point.")
-
-
-def _clean(s) -> str:
-    return str(s).replace(",", ";").replace("\r", " ").replace("\n", " ")
-
-
-def split_unit(name: str):
-    """'ReZ 1st Harm [µOhm cm]_sym' -> ('ReZ 1st Harm sym', 'µOhm cm')"""
-    m = re.match(r"^(.*?)\s*\[(.*?)\](.*)$", str(name))
-    if not m:
-        return str(name).strip(), ""
-    return (m.group(1).strip() + " " + m.group(3).replace("_", " ").strip()).strip(), m.group(2).strip()
-
-
 def df_columns(df: pd.DataFrame, comment: str = "") -> list:
     cols = []
     for c in df.columns:
         n, u = split_unit(c)
         cols.append((n, u, comment if u and c != FIELD_COL else "", df[c].to_numpy()))
     return cols
-
-
-def write_origin(path: Path, meta: dict, columns: list):
-    """CSV with a metadata block (# key: value) and three header lines (long name,
-    unit, comment). ``columns``: list of (name, unit, comment, values); columns of
-    different length are padded with empty cells."""
-    lines = [f"# {_clean(k)}: {_clean(v)}" for k, v in meta.items() if v not in (None, "")]
-    lines.append(f"# {ORIGIN_NOTE}")
-    for row in range(3):
-        lines.append(",".join(_clean(c[row]) for c in columns))
-    data = pd.concat([pd.Series(np.asarray(c[3])) for c in columns], axis=1, ignore_index=True)
-    body = data.to_csv(header=False, index=False, na_rep="", float_format="%.10g")
-    text = "\n".join(lines) + "\n" + body.replace("\r\n", "\n")
-    with open(fit_path(path), "w", encoding="utf-8-sig", newline="") as f:
-        f.write(text.replace("\n", "\r\n"))
 
 
 def field_columns(B_oe: np.ndarray) -> list:
@@ -1220,79 +1097,28 @@ def plot_rt_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param:
     parameter, legend with common values on top, optional second signal on a right y-axis and
     the smoothed derivative dS/dT below. ``right``: dict curves, unit, ylabel."""
     st = {**DEFAULT_STYLE, **(style or {})}
-    cmap = get_cmap(st["cmap"], st["reverse"])
-    ls, lw = LINESTYLES.get(st["ls"], "-"), float(st["lw"])
-    fig.clear()
-    if title:
-        fig.suptitle(title, fontsize=11)
-    if show_der:
-        ax1, axd = fig.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [1.6, 1]})
-    else:
-        ax1, axd = fig.add_subplot(), None
     pname, punit = RT_PARAMS[param]
-    ps = np.array([c["p"] if c["p"] is not None else np.nan for c in curves], float)
-    use_cbar = np.isfinite(ps).sum() >= 2 and np.nanmax(ps) > np.nanmin(ps)
-    norm = Normalize(np.nanmin(ps), np.nanmax(ps)) if use_cbar else None
-
-    def color_of(k, n_all, cm=cmap):
-        if use_cbar and k < len(ps) and np.isfinite(ps[k]):
-            return cm(norm(ps[k]))
-        return cm(k / max(1, n_all - 1))
-
-    labels, common = legend_labels([{**c, "res": _RTLegend(c["res"])} for c in curves], param,
-                                   st["legend_fields"], st["legend_common"], params=RT_PARAMS)
-    head = "\n".join(t for t in (st["legend_note"], common) if t)     # legend title: note + common values
-    for k, c in enumerate(curves):
-        color = color_of(k, len(curves))
-        dy = k * offset
-        if show_raw or not show_der:
-            ax1.plot(c["T"], c["y"] + dy, ls if not show_der else ".", color=color,
-                     lw=lw, ms=1.5, alpha=1.0 if not show_der else 0.3,
-                     label=labels[k] if not show_der else None)
+    fields = st["legend_fields"]
+    plot = []
+    for c in curves:
+        d = {"p": c["p"], "name": c["res"].path.stem,
+             "parts": curve_parts({**c, "res": _RTLegend(c["res"])}, param, fields, RT_PARAMS)}
         if show_der:
-            ax1.plot(c["grid"], c["val"] + dy, ls, color=color, lw=lw, label=labels[k])
-            axd.plot(c["grid"], c["der"], ls, color=color, lw=lw)
-    ax1.set_ylabel(f"{ylabel} [{unit}]" + (f"  (+ offset {offset:g})" if offset else ""))
-    ax1.grid(True, alpha=0.3)
+            d.update(x=c["grid"], y=c["val"], der=(c["grid"], c["der"]))
+            if show_raw:
+                d["raw"] = (c["T"], c["y"])
+        else:
+            d.update(x=c["T"], y=c["y"])
+        plot.append(d)
+    rt = None
     if right and right.get("curves"):
-        axr = ax1.twinx()
-        rc = st["right_color"]
-        fixed = None if rc.startswith("map: ") else RIGHT_COLORS.get(rc)
-        cmap_r = get_cmap(rc[5:], st["right_reverse"]) if rc.startswith("map: ") else cmap
-        for k, c in enumerate(right["curves"]):
-            color = fixed if fixed is not None else color_of(k, len(right["curves"]), cmap_r)
-            axr.plot(c["T"], c["y"], ls, color=color, lw=0.6 * lw, alpha=0.55)
-        axr.set_ylabel(f"{right['ylabel']} [{right['unit']}]  (thin, right axis)")
-        if fixed is not None:
-            axr.yaxis.label.set_color(fixed)
-            axr.tick_params(axis="y", colors=fixed)
-    for T in marks or []:
-        for ax in (ax1, axd) if axd is not None else (ax1,):
-            ax.axvline(T, color="C3", ls="--", lw=0.8, alpha=0.5, zorder=0)
-    if axd is not None:
-        axd.set_ylabel(f"d/dT [{unit}/K]  (±{window:g} K)")
-        axd.set_xlabel("T [K]")
-        axd.grid(True, alpha=0.3)
-    else:
-        ax1.set_xlabel("T [K]")
-    if use_cbar:
-        sm = ScalarMappable(norm=norm, cmap=cmap)
-        sm.set_array([])
-        fig.colorbar(sm, ax=[ax1] + ([axd] if axd is not None else []),
-                     label=f"{pname} [{punit}]" if punit else pname, pad=0.01)
-    pos = LEGEND_POSITIONS.get(st["legend"], "best")
-    if pos is not None and (st["legend"] != "auto" or len(curves) <= 12):
-        kw = dict(loc="center left", bbox_to_anchor=(1.02, 0.5), borderaxespad=0) if pos == "outside" \
-            else dict(loc=pos)
-        leg = ax1.legend(fontsize=float(st["legend_size"]), ncol=1 if len(curves) <= 6 else 2,
-                         title=head or None, title_fontsize=float(st["legend_size"]), **kw)
-        if head:
-            leg.get_title().set_multialignment("left")
-    elif head:
-        ax1.text(0.02, 0.98, head, transform=ax1.transAxes, va="top", ha="left",
-                 fontsize=float(st["legend_size"]), bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.85))
+        rt = {"curves": [{"x": c["T"], "y": c["y"]} for c in right["curves"]],
+              "ylabel": f"{right['ylabel']} [{right['unit']}]"}
+    ps.plot_curves(fig, plot, "T [K]", f"{ylabel} [{unit}]", f"{pname} [{punit}]" if punit else pname,
+                   style=st, offset=offset, right=rt, title=title,
+                   deriv_label=f"d/dT [{unit}/K]  (±{window:g} K)" if show_der else None, marks=marks)
     if marks:
-        ax1.set_title("red dashed: temperatures of the loaded field sweeps", fontsize=9)
+        fig.axes[0].set_title("red dashed: temperatures of the loaded field sweeps", fontsize=9)
 
 
 class _RTLegend:
@@ -2135,16 +1961,12 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
         ax2 = None
     pname, punit = PARAMS[param]
 
-    ps = np.array([c["p"] if c["p"] is not None else np.nan for c in curves], float)
-    use_cbar = np.isfinite(ps).sum() >= 2 and np.nanmax(ps) > np.nanmin(ps)
-    norm = Normalize(np.nanmin(ps), np.nanmax(ps)) if use_cbar else None
+    norm, ps = param_norm([c["p"] for c in curves])
+    use_cbar = norm is not None
     labels, common = legend_labels(curves, param, st["legend_fields"], st["legend_common"])
-    head = "\n".join(t for t in (st["legend_note"], common) if t)     # legend title: note + common values
+    head = legend_head(st, common)     # legend title: note + common values
     for k, c in enumerate(curves):
-        if use_cbar and np.isfinite(ps[k]):
-            color = cmap(norm(ps[k]))
-        else:
-            color = cmap(k / max(1, len(curves) - 1))
+        color = color_for(k, len(curves), cmap, norm, ps)
         lab = labels[k]
         first = True
         for br, ls, lw in (("down", ls_dn, lw_dn), ("up", ls_up, lw_up)):
@@ -2161,39 +1983,16 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
     ax1.grid(True, alpha=0.3)
     if right and right.get("curves"):
         axr = ax1.twinx()
-        rc = st["right_color"]
-        fixed = None if rc.startswith("map: ") else RIGHT_COLORS.get(rc)
-        cmap_r = get_cmap(rc[5:], st["right_reverse"]) if rc.startswith("map: ") else cmap
-        for k, c in enumerate(right["curves"]):
-            if fixed is not None:
-                color = fixed
-            elif use_cbar and k < len(ps) and np.isfinite(ps[k]):
-                color = cmap_r(norm(ps[k]))
-            else:
-                color = cmap_r(k / max(1, len(right["curves"]) - 1))
+        cols, fixed = right_colors(st, len(right["curves"]), cmap, norm, ps)
+        for c, color in zip(right["curves"], cols):
             for br, ls, lw in (("down", ls_dn, lw_dn), ("up", ls_up, lw_up)):
                 if branches in ("both", br):
                     m = c[BRANCH] == br
                     axr.plot(c["B"][m] / OE_PER_T, c["y"][m], ls, color=color, lw=0.6 * lw, alpha=0.55)
-        axr.set_ylabel(f"{right['ylabel']} [{right['unit']}]  (thin, right axis)")
-        if fixed is not None:
-            axr.yaxis.label.set_color(fixed)
-            axr.tick_params(axis="y", colors=fixed)
+        style_right_axis(axr, f"{right['ylabel']} [{right['unit']}]", fixed)
     if use_cbar:
-        sm = ScalarMappable(norm=norm, cmap=cmap)
-        sm.set_array([])
-        fig.colorbar(sm, ax=ax1, label=f"{pname} [{punit}]" if punit else pname, pad=0.01)
-    pos = LEGEND_POSITIONS.get(st["legend"], "best")
-    if pos is not None and (st["legend"] != "auto" or len(curves) <= 12):
-        kw = dict(loc="center left", bbox_to_anchor=(1.02, 0.5), borderaxespad=0) if pos == "outside" \
-            else dict(loc=pos)
-        leg = ax1.legend(fontsize=float(st["legend_size"]), ncol=1 if len(curves) <= 6 else 2,
-                         title=head or None, title_fontsize=float(st["legend_size"]), **kw)
-        if head:
-            leg.get_title().set_multialignment("left")
-    elif head:     # legend off: note and common values stay as a text box
-        ax1.text(0.02, 0.98, head, transform=ax1.transAxes, va="top", ha="left",
-                 fontsize=float(st["legend_size"]), bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.85))
+        add_colorbar(fig, ax1, norm, cmap, f"{pname} [{punit}]" if punit else pname)
+    draw_legend(ax1, len(curves), st, head)     # legend off: note and common values as a text box
     if branches == "both" and not st["same_updown"]:
         names = {v: k for k, v in LINESTYLES.items()}
         ax1.set_title(f"{names.get(ls_dn, ls_dn)}: down,  {names.get(ls_up, ls_up)}: up", fontsize=9)
@@ -2258,14 +2057,6 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
     else:
         ax2.axis("off")
         ax2.text(0.5, 0.5, "no parameter values\nfor this plot", ha="center", va="center", color="0.55")
-
-
-def save_figure(path: Path, dpi: int, draw, *args, figsize=(8, 7), **kw):
-    fig = Figure(figsize=figsize, layout="constrained")
-    FigureCanvasAgg(fig)
-    with MPL_LOCK:
-        draw(fig, *args, **kw)
-        fig.savefig(fit_path(path), dpi=dpi, bbox_inches="tight")
 
 
 # ============================================================

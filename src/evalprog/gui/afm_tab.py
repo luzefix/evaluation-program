@@ -7,16 +7,18 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QPushButton, QSplitter, QTabWidget,
-                               QWidget)
+from PySide6.QtWidgets import QCheckBox, QPushButton, QSplitter, QTabWidget, QWidget
 
 from evalprog.core import afm
 
 from evalprog.db.store import Curve, Measurement, Result
 
+from evalprog.core.export import now, write_frame, write_origin
+
+from .common import ExportGroup, FileListGroup, LogPanel, analysis_layout, remember, run_async, tab_page
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
-                      open_files, save_file, scroll_panel, show_error, spin)
+                      open_files, scroll_panel, show_error, spin)
 
 CMAPS = ["afmhot", "viridis", "gray", "cividis", "inferno", "RdBu_r"]
 ROWS = ["none"] + list(afm.ROW_METHODS)
@@ -44,12 +46,20 @@ class AFMTab(QWidget):
     # --------------------------------------------------------------- layout
     def _build(self):
         panel, lay = scroll_panel()
-        self.btn_load = QPushButton("Load image …")
-        self.btn_load.clicked.connect(self.on_load)
+        self.log_box = LogPanel()
+        self.log = self.log_box.log
+        self.files_grp = FileListGroup(self.on_load, self.on_remove, self.on_clear, min_height=90,
+                                       hint="Bruker NanoScope .spm or ASCII matrix. The highlighted image is "
+                                            "shown and evaluated.")
+        self.list = self.files_grp.list
+        self.list.currentRowChanged.connect(self._on_current)
+        self.images: list = []         # loaded AFM files
         self.cb_channel = combo([])
         self.cb_channel.currentIndexChanged.connect(self.on_channel)
         self.lbl_file = info_label("")
-        lay.addWidget(group("File", [self.btn_load, ("Channel", self.cb_channel), self.lbl_file]))
+        self.files_grp.group.layout().addRow("Channel", self.cb_channel)
+        self.files_grp.group.layout().addRow(self.lbl_file)
+        lay.addWidget(self.files_grp.group)
 
         self.chk_scars = QCheckBox("Remove scars (streaks along fast axis)")
         self.chk_scars.setChecked(True)
@@ -74,7 +84,7 @@ class AFMTab(QWidget):
             w.valueChanged.connect(self.apply)
         for w in (self.cb_bg, self.cb_bow, self.cb_rows, self.cb_zero, self.cb_smooth):
             w.currentIndexChanged.connect(self.apply)
-        lay.addWidget(group("Corrections (applied in this order)", [
+        lay.addWidget(group("2  Corrections (applied in this order)", [
             self.chk_scars, ("Scar threshold / min. length", hbox(self.sp_scar, self.sp_scar_len)),
             ("Background", self.cb_bg), ("Terrace bow order", self.cb_bow),
             ("Line alignment", self.cb_rows),
@@ -95,9 +105,6 @@ class AFMTab(QWidget):
             w.valueChanged.connect(self.redraw)
         self.cb_cmap.currentIndexChanged.connect(self.redraw)
         self.chk_showmask.toggled.connect(self.redraw)
-        lay.addWidget(group("Display", [("Colour map", self.cb_cmap),
-                                        ("Contrast (percentiles)", hbox(self.sp_lo, self.sp_hi)),
-                                        self.chk_showmask]))
 
         self.cb_mouse = combo(["profile line", "region (rectangle)"])
         self.btn_clear_roi = QPushButton("Clear region")
@@ -119,7 +126,7 @@ class AFMTab(QWidget):
         self.chk_relevel.toggled.connect(self.analyse)
         for w in (self.sp_minstep, self.sp_edge):
             w.valueChanged.connect(self._width_changed)
-        lay.addWidget(group("Steps and terraces", [
+        lay.addWidget(group("3  Steps and terraces", [
             ("Mouse in image", hbox(self.cb_mouse, self.btn_clear_roi)),
             self.btn_auto,
             info_label("Profile line: drag across the steps (perpendicular). The profile is "
@@ -139,7 +146,7 @@ class AFMTab(QWidget):
         self.sp_win.setSpecialValueText("global median")
         self.btn_feat = QPushButton("Find pits / islands")
         self.btn_feat.clicked.connect(self.on_features)
-        lay.addWidget(group("Pits / islands (relative to local level)", [
+        lay.addWidget(group("4  Pits / islands (relative to local level)", [
             ("Type", self.cb_kind), ("Threshold", self.sp_thr), ("Min. size (px)", self.sp_minpx),
             ("Local reference window", self.sp_win), self.btn_feat]))
 
@@ -151,12 +158,12 @@ class AFMTab(QWidget):
         self.btn_save_prof.clicked.connect(self.on_save_profile)
         self.btn_save_fig = QPushButton("Save figures (.png)")
         self.btn_save_fig.clicked.connect(self.on_save_figs)
-        lay.addWidget(group("Export", [self.btn_save_z, self.btn_save_prof, self.btn_save_res,
-                                       self.btn_save_fig]))
-        self.db = SaveToDB("AFM", self.db_record, self)
+        self.export = ExportGroup(lambda: self._out_dir() if self.file is not None else None,
+                                  [self.btn_save_z, self.btn_save_prof, self.btn_save_res, self.btn_save_fig])
+        lay.addWidget(self.export.group)
+        self.db = SaveToDB("AFM", self.db_record, self, figure=self._current_figure)
         lay.addWidget(self.db.group)
-        self.lbl_log = info_label("")
-        lay.addWidget(self.lbl_log)
+        self.lbl_log = info_label("")      # corrections log (also in the log below)
 
         self.tabs = QTabWidget()
         self.plot = PlotWidget(figsize=(8, 9))
@@ -167,7 +174,8 @@ class AFMTab(QWidget):
         self.plot.canvas.mpl_connect("button_press_event", self._press)
         self.plot.canvas.mpl_connect("motion_notify_event", self._motion)
         self.plot.canvas.mpl_connect("button_release_event", self._release)
-        self.tabs.addTab(self.plot, "Image && profile")
+        self.tabs.addTab(tab_page([hbox("Colour map", self.cb_cmap, "Contrast (percentiles)", self.sp_lo,
+                                        self.sp_hi, self.chk_showmask)], self.plot), "Image && profile")
         self.plot_hist = PlotWidget()
         self.ax_hist = self.plot_hist.figure.add_subplot(111)
         self.tabs.addTab(self.plot_hist, "Histogram")
@@ -179,28 +187,71 @@ class AFMTab(QWidget):
                                        formats=[None, ".0f", ".0f", ".0f", ".1f", ".3f", ".0f"])
         self.tabs.addTab(self.feat_table, "Pits / islands")
 
-        right = QSplitter(Qt.Vertical)
-        right.addWidget(self.tabs)
+        top = QSplitter(Qt.Vertical)
+        top.addWidget(self.tabs)
         self.table = ResultsTable(["Quantity", "Value", "±", "Unit", "Note"])
-        right.addWidget(self.table)
-        right.setSizes([700, 220])
-        main = QHBoxLayout(self)
-        main.addWidget(panel)
-        main.addWidget(right, 1)
+        top.addWidget(self.table)
+        top.setSizes([700, 220])
+        analysis_layout(self, panel, top, self.log_box)
+        remember("afm", {"bg": self.cb_bg, "rows": self.cb_rows, "zero": self.cb_zero, "cmap": self.cb_cmap,
+                         "ref": self.sp_ref})
+
+    def _current_figure(self):
+        w = self.tabs.currentWidget()
+        plots = [w] if isinstance(w, PlotWidget) else w.findChildren(PlotWidget)
+        return plots[0].figure if plots else self.plot.figure
 
     # --------------------------------------------------------------- data
     def on_load(self):
-        paths = open_files(self, "Open AFM image",
-                           "AFM (*.spm *.0* *.txt *.asc *.dat);;All files (*)", key="afm_dir")
-        if paths:
-            self.load(paths[0])
+        paths = open_files(self, "Open AFM images",
+                           "AFM (*.spm *.0* *.txt *.asc *.dat);;All files (*)", multi=True, key="afm_dir")
+        for p in paths:
+            self.load(p)
 
     def load(self, path):
         try:
-            self.file = afm.load_afm(path)
+            f = afm.load_afm(path)
         except Exception as exc:
+            self.log(f"  ✗ {Path(path).name}: {exc}")
             show_error(self, "Load AFM image", exc)
             return
+        self.images.append(f)
+        self.files_grp.add_item(Path(path).name)
+        self.log(f"Loaded {Path(path).name}: {len(f.channels)} channel(s)")
+        n = len(self.images) - 1
+        if self.list.currentRow() == n:
+            self._on_current(n)
+        else:
+            self.list.setCurrentRow(n)
+
+    def on_remove(self, rows):
+        for r in rows:
+            if 0 <= r < len(self.images):
+                del self.images[r]
+                self.files_grp.take(r)
+        self._on_current(self.list.currentRow())
+
+    def on_clear(self):
+        self.images.clear()
+        self.files_grp.clear()
+        self._on_current(-1)
+
+    def _on_current(self, row):
+        if not (0 <= row < len(self.images)):
+            self.file = self.channel = self.result = self.features = None
+            self.profile = self.prof_steps = self.roi = None
+            self.cb_channel.blockSignals(True)
+            self.cb_channel.clear()
+            self.cb_channel.blockSignals(False)
+            self.lbl_file.setText("")
+            self.table.set_rows([])
+            for ax in (self.ax_img, self.ax_prof, self.ax_hist, self.ax_psd):
+                ax.clear()
+            for pw in (self.plot, self.plot_hist, self.plot_psd):
+                pw.draw()
+            return
+        self.file = self.images[row]
+        path = self.file.path
         self.cb_channel.blockSignals(True)
         self.cb_channel.clear()
         self.cb_channel.addItems([f"{i + 1}: {c.label} [{c.unit}]" for i, c in enumerate(self.file.channels)])
@@ -243,6 +294,7 @@ class AFMTab(QWidget):
             show_error(self, "AFM corrections", exc)
             return
         self.lbl_log.setText("\n".join(self.result.log))
+        self.log(f"Corrections {self.file.path.name} / {self.channel.label}: " + "; ".join(self.result.log))
         self.features = None
         if self.profile is not None:
             self._compute_profile(self.profile[2], self.profile[3])
@@ -345,17 +397,20 @@ class AFMTab(QWidget):
     def on_features(self):
         if self.result is None:
             return
-        try:
-            self.features = afm.find_features(self.result.z, self.channel.dx, self.channel.dy,
-                                              self.sp_thr.value(), self.cb_kind.currentText(),
-                                              min_pixels=self.sp_minpx.value(),
-                                              window_nm=self.sp_win.value())
-        except Exception as exc:
-            show_error(self, "Pits / islands", exc)
-            return
-        self.feat_table.set_rows([(r["#"], r["x_nm"], r["y_nm"], r["area_nm2"], r["d_eq_nm"],
-                                   r["extreme_nm"], r["volume_nm3"]) for r in self.features.table])
-        self.analyse()
+        z, dx, dy = self.result.z, self.channel.dx, self.channel.dy
+        args = (self.sp_thr.value(), self.cb_kind.currentText())
+        kw = {"min_pixels": self.sp_minpx.value(), "window_nm": self.sp_win.value()}
+
+        def find_features():                 # no widget access in the background thread
+            return afm.find_features(z, dx, dy, *args, **kw)
+
+        def done(feat):
+            self.features = feat
+            self.feat_table.set_rows([(r["#"], r["x_nm"], r["y_nm"], r["area_nm2"], r["d_eq_nm"],
+                                       r["extreme_nm"], r["volume_nm3"]) for r in feat.table])
+            self.analyse()
+
+        run_async(self, find_features, done, buttons=[self.btn_feat])
 
     # --------------------------------------------------------------- mouse: profile / region
     def _toolbar_idle(self):
@@ -548,28 +603,26 @@ class AFMTab(QWidget):
     def on_save_image(self):
         if self.result is None:
             return
-        p = save_file(self, "Save corrected image", self._out_dir() / f"{self._stem()}_corrected.txt",
-                      "Text (*.txt)")
-        if p:
-            afm.save_ascii_matrix(p, self.result.z, self.channel.width_nm, self.channel.height_nm,
-                                  self.channel.name, self.channel.unit)
-            self.db.attach(p, "corrected image")
+        p = self._out_dir() / f"{self._stem()}_corrected.txt"
+        afm.save_ascii_matrix(p, self.result.z, self.channel.width_nm, self.channel.height_nm,
+                              self.channel.name, self.channel.unit)
+        self.log(f"Corrected image saved: {p}")
+        self.db.attach(p, "corrected image")
 
     def on_save_profile(self):
         if self.profile is None:
             return
-        p = save_file(self, "Save profile", self._out_dir() / f"{self._stem()}_profile.csv", "CSV (*.csv)")
+        p = self._out_dir() / f"{self._stem()}_profile.csv"
         if p:
+            self.log(f"Profile saved: {p}")
             s, h, p0, p1 = self.profile
-            with open(p, "w", encoding="utf-8") as fh:
-                fh.write(f"# profile from ({p0[0]:.1f}, {p0[1]:.1f}) nm to ({p1[0]:.1f}, {p1[1]:.1f}) nm, "
-                         f"width {self.sp_width.value()} px\n")
-                if self.prof_steps is not None and len(self.prof_steps.heights):
-                    fh.write(f"Distance,Height,Staircase fit\nnm,{self.channel.unit},{self.channel.unit}\n")
-                    np.savetxt(fh, np.c_[s, h, self.prof_steps.model], delimiter=",", fmt="%.6g")
-                else:
-                    fh.write(f"Distance,Height\nnm,{self.channel.unit}\n")
-                    np.savetxt(fh, np.c_[s, h], delimiter=",", fmt="%.6g")
+            u = self.channel.unit
+            cols = [("Distance", "nm", "", s), ("Height", u, "", h)]
+            if self.prof_steps is not None and len(self.prof_steps.heights):
+                cols.append(("Staircase fit", u, "", self.prof_steps.model))
+            write_origin(p, {"Content": "AFM profile", "Evaluated": now(), "File": self.file.path.name,
+                             "Profile": f"({p0[0]:.1f}, {p0[1]:.1f}) -> ({p1[0]:.1f}, {p1[1]:.1f}) nm, "
+                                        f"width {self.sp_width.value()} px"}, cols)
             self.db.attach(p, "profile csv")
 
     def db_record(self) -> Measurement:
@@ -592,33 +645,34 @@ class AFMTab(QWidget):
     def on_save_results(self):
         if self.result is None:
             return
-        p = save_file(self, "Save results", self._out_dir() / f"{self._stem()}_results.csv", "CSV (*.csv)")
+        p = self._out_dir() / f"{self._stem()}_results.csv"
         if p:
+            self.log(f"Results saved: {p}")
             df = pd.DataFrame(self.results, columns=["Quantity", "Value", "Error", "Unit", "Note"])
-            c = self.corrections()
-            with open(p, "w", encoding="utf-8", newline="") as fh:
-                fh.write(f"# file: {self.file.path.name}, channel: {self.channel.label}\n")
-                fh.write(f"# corrections: {c}\n")
-                if self.roi is not None:
-                    fh.write("# histogram region (nm): x %.0f-%.0f, y %.0f-%.0f\n" % self.roi)
-                if self.profile is not None:
-                    p0, p1 = self.profile[2], self.profile[3]
-                    fh.write(f"# profile ({p0[0]:.0f}, {p0[1]:.0f}) -> ({p1[0]:.0f}, {p1[1]:.0f}) nm, "
-                             f"width {self.sp_width.value()} px\n")
-                df.to_csv(fh, index=False)
+            meta = {"Content": "AFM results", "Evaluated": now(), "File": self.file.path.name,
+                    "Channel": self.channel.label, "Corrections": str(self.corrections())}
+            if self.roi is not None:
+                meta["Histogram region (nm)"] = "x %.0f-%.0f, y %.0f-%.0f" % self.roi
+            if self.profile is not None:
+                p0, p1 = self.profile[2], self.profile[3]
+                meta["Profile"] = (f"({p0[0]:.0f}, {p0[1]:.0f}) -> ({p1[0]:.0f}, {p1[1]:.0f}) nm, "
+                                   f"width {self.sp_width.value()} px")
+            df["Value"] = pd.to_numeric(df["Value"], errors="coerce")
+            write_frame(p, meta, df)
             self.db.attach(p, "results csv")
             if self.features is not None and self.features.table:
                 fp = Path(p).with_name(Path(p).stem + f"_{self.features.kind}.csv")
-                pd.DataFrame(self.features.table).to_csv(fp, index=False)
+                write_frame(fp, {"Content": f"AFM {self.features.kind}", "Evaluated": now(),
+                                 "File": self.file.path.name}, pd.DataFrame(self.features.table))
                 self.db.attach(fp, f"{self.features.kind} csv")
 
     def on_save_figs(self):
         if self.result is None:
             return
-        p = save_file(self, "Save figures", self._out_dir() / f"{self._stem()}.png", "PNG (*.png)")
-        if p:
-            p = Path(p)
-            self.plot.figure.savefig(p, dpi=200)
-            self.plot_hist.figure.savefig(p.with_name(p.stem + "_histogram.png"), dpi=200)
-            self.plot_psd.figure.savefig(p.with_name(p.stem + "_psd.png"), dpi=200)
-            self.db.attach(p, "figure")
+        p = self._out_dir() / f"{self._stem()}.png"
+        dpi = self.export.dpi()
+        self.plot.figure.savefig(p, dpi=dpi)
+        self.plot_hist.figure.savefig(p.with_name(p.stem + "_histogram.png"), dpi=dpi)
+        self.plot_psd.figure.savefig(p.with_name(p.stem + "_psd.png"), dpi=dpi)
+        self.log(f"Figures saved: {p.name} (+ _histogram, _psd) in {p.parent}")
+        self.db.attach(p, "figure")

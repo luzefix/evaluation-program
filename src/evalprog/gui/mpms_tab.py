@@ -3,8 +3,8 @@
 Implemented: reading, automatic segmentation into M(T) / M(H) sweeps and branches
 (ZFC / FC, field up / down), unit conversion (emu, A·m², per volume, per mass, µB/f.u.),
 plotting, export, database / elabFTW / chair-drive archive (shared SaveToDB group).
-Prepared (controls disabled, see evalprog.core.mpms.analysis): background subtraction,
-coercive field / remanence, Curie–Weiss fit, T_C from M(T).
+Evaluation (evalprog.core.mpms.analysis): background subtraction (linear high-field slope or
+reference measurement), coercive field / remanence / saturation, Curie–Weiss fit, T_C / T_irr.
 """
 
 from __future__ import annotations
@@ -14,8 +14,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
-                               QPushButton, QSplitter, QWidget)
+from PySide6.QtWidgets import QCheckBox, QPushButton, QSplitter, QTabWidget, QWidget
 
 from evalprog.core.mpms import analysis as mpa
 from evalprog.core.mpms import units as mu
@@ -23,60 +22,42 @@ from evalprog.core.mpms.io import RawFileError, read_mpms_dat
 
 from evalprog.db.store import Curve, Measurement, Result
 
+from evalprog.core.export import now, write_frame
+
+from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair, remember, tab_page
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, open_files,
-                      save_file, scroll_panel, show_error, spin)
+                      scroll_panel, show_error, spin)
 
 AUTO = "auto"
 PLOT_TYPES = ["auto (from segment)", "M(T)", "M(H)", "M(t)", "custom columns"]
-TODO_TIP = "Prepared, not implemented yet (see evalprog/core/mpms/analysis.py)."
+NA_MU_B = 5585.0     # N_A * mu_B in emu/mol: chi_mol = NA_MU_B * M[muB/f.u.] / H
 
 
 class MPMSTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.datasets = []     # list of (MPMSData, [Segment])
+        self.results = []      # evaluation results for the database record
         self._build()
 
     def _build(self):
         panel, lay = scroll_panel()
-        self.btn_add = QPushButton("Add files …")
-        self.btn_add.clicked.connect(self.on_add)
-        self.btn_clear = QPushButton("Clear")
-        self.btn_clear.clicked.connect(self.on_clear)
-        lay.addWidget(hbox(self.btn_add, self.btn_clear))
+        self.log_box = LogPanel()
+        self.log = self.log_box.log
+        self.files = FileListGroup(self.on_add, self.on_remove, self.on_clear, checkable=True, min_height=160,
+                                   hint="Ticked curves are plotted in the Preview; the highlighted one is "
+                                        "exported and analysed. '?' = branch guessed from the measurement order.")
+        self.list = self.files.list
+        self.list.itemChanged.connect(lambda *_: self.redraw())
+        self.list.currentItemChanged.connect(lambda *_: self._on_current())
         self.chk_seg = QCheckBox("split into sweeps (M(T) / M(H), ZFC / FC, up / down)")
         self.chk_seg.setChecked(True)
         self.chk_seg.toggled.connect(self._rebuild_list)
-        lay.addWidget(self.chk_seg)
-        self.list = QListWidget()
-        self.list.setMinimumHeight(160)
-        self.list.itemChanged.connect(lambda *_: self.redraw())
-        self.list.currentItemChanged.connect(lambda *_: self._on_current())
-        lay.addWidget(info_label("Tick curves to plot; the selected (highlighted) one is exported "
-                                 "and analysed. '?' = branch guessed from the measurement order."))
-        lay.addWidget(self.list)
         self.lbl_head = info_label("")
-        lay.addWidget(self.lbl_head)
-
-        # ---- display
-        self.ed_name = QLineEdit()
-        self.ed_name.setPlaceholderText("sample name")
-        self.cb_type = combo(PLOT_TYPES)
-        self.cb_x = combo([AUTO])
-        self.cb_y = combo([AUTO])
-        self.cb_xunit = combo(list(mu.FIELD_UNITS), "H (Oe)")
-        self.cb_qty = combo(list(mu.MOMENT_QUANTITIES), "m (emu)")
-        self.chk_err = QCheckBox("error bars (M. Std. Err.)")
-        for w in (self.cb_type, self.cb_x, self.cb_y, self.cb_xunit, self.cb_qty):
-            w.currentIndexChanged.connect(self.redraw)
-        self.chk_err.toggled.connect(self.redraw)
-        self.cb_type.currentIndexChanged.connect(self._sync_column_enabled)
-        lay.addWidget(group("Display", [("Sample", self.ed_name), ("Plot", self.cb_type),
-                                        ("x column", self.cb_x), ("y column", self.cb_y),
-                                        ("Field unit", self.cb_xunit), ("Moment as", self.cb_qty),
-                                        self.chk_err]))
-        self._sync_column_enabled()
+        self.files.group.layout().addRow(self.chk_seg)
+        self.files.group.layout().addRow(self.lbl_head)
+        lay.addWidget(self.files.group)
 
         # ---- sample geometry
         self.sp_t = spin(0.0, 0, 1e7, 2, 1, " nm")
@@ -92,39 +73,50 @@ class MPMSTab(QWidget):
             w.valueChanged.connect(self.redraw)
         self.btn_hdr = QPushButton("Mass / volume from file header")
         self.btn_hdr.clicked.connect(self.on_from_header)
-        lay.addWidget(group("Sample geometry", [
+        lay.addWidget(group("2  Sample geometry", [
             ("Film thickness t", self.sp_t), ("Area", self.sp_area), ("Volume (bulk)", self.sp_vol),
             ("Mass", self.sp_mass), ("Molar mass (per f.u.)", self.sp_molar),
             ("Unit cell volume", self.sp_cell), ("f.u. per cell", self.sp_fu), self.btn_hdr,
             info_label("Per volume: t × area (film) or volume. Per mass: mass. "
                        "µB/f.u.: mass + molar mass, or volume + unit cell.")]))
 
-        # ---- background (prepared)
+        # ---- background
         self.cb_bg = combo(["none", "linear (high-field slope)", "reference measurement"])
         self.sp_bg_h = spin(10000.0, 0, 1e6, 0, 1000, " Oe")
         self.btn_bg_ref = QPushButton("Load reference …")
+        self.btn_bg_ref.clicked.connect(self.on_load_reference)
+        self.lbl_ref = info_label("")
         self.sp_bg_scale = spin(1.0, -1e3, 1e3, 4, 0.01)
-        g = group("Background (substrate / holder)", [
-            ("Method", self.cb_bg), ("|H| ≥", self.sp_bg_h), self.btn_bg_ref, ("Scale", self.sp_bg_scale),
-            info_label("<i>Not implemented yet.</i>")])
-        _disable(g)
-        lay.addWidget(g)
+        self.ref = None          # (x, m_emu, kind, name)
+        self.cb_bg.currentIndexChanged.connect(self.redraw)
+        self.sp_bg_h.valueChanged.connect(self.redraw)
+        self.sp_bg_scale.valueChanged.connect(self.redraw)
+        lay.addWidget(group("3  Background (substrate / holder)", [
+            ("Method", self.cb_bg), ("|H| ≥ (linear)", self.sp_bg_h), self.btn_bg_ref, self.lbl_ref,
+            ("Scale of reference", self.sp_bg_scale),
+            info_label("Linear: fit of slope and offsets on |H| ≥ limit, per M(H) loop (all sweeps of the "
+                       "file at the same temperature). Reference: same protocol (x axis), interpolated.")]))
 
-        # ---- analysis (prepared)
+        # ---- analysis
         self.btn_loop = QPushButton("Coercive field / remanence (M(H))")
+        self.btn_loop.clicked.connect(self.on_loop)
         self.sp_cw_tmin = spin(100.0, 0, 1000, 1, 5, " K")
         self.sp_cw_tmax = spin(300.0, 0, 1000, 1, 5, " K")
         self.chk_cw_chi0 = QCheckBox("with χ0")
+        self.chk_cw_chi0.setChecked(True)
         self.btn_cw = QPushButton("Curie–Weiss fit (M(T))")
+        self.btn_cw.clicked.connect(self.on_cw)
         self.sp_tc_win = spin(2.0, 0.01, 100, 2, 0.5, " K")
         self.btn_tc = QPushButton("T_C / T_irr from M(T)")
-        g = group("Analysis", [self.btn_loop,
-                               ("Curie–Weiss T range", hbox(self.sp_cw_tmin, self.sp_cw_tmax)),
-                               self.chk_cw_chi0, self.btn_cw,
-                               ("Derivative window", self.sp_tc_win), self.btn_tc,
-                               info_label("<i>Not implemented yet.</i>")])
-        _disable(g)
-        lay.addWidget(g)
+        self.btn_tc.clicked.connect(self.on_tc)
+        lay.addWidget(group("4  Evaluation", [self.btn_loop,
+                                              ("Curie–Weiss T range", hbox(self.sp_cw_tmin, self.sp_cw_tmax)),
+                                              self.chk_cw_chi0, self.btn_cw,
+                                              ("Derivative window", self.sp_tc_win), self.btn_tc,
+                                              info_label("Loop: highlighted M(H) curve (background as chosen). "
+                                                         "Curie–Weiss: χ = M/H of the highlighted M(T) curve; "
+                                                         "µ_eff only for M in µB/f.u. T_irr: ZFC + FC of the "
+                                                         "same file and field are found automatically.")]))
 
         # ---- export
         self.btn_save_data = QPushButton("Save processed curve (.csv)")
@@ -133,23 +125,104 @@ class MPMSTab(QWidget):
         self.btn_save_all.clicked.connect(lambda: self.on_save_data(all_checked=True))
         self.btn_save_fig = QPushButton("Save figure (.png)")
         self.btn_save_fig.clicked.connect(self.on_save_fig)
-        lay.addWidget(group("Export", [self.btn_save_data, self.btn_save_all, self.btn_save_fig]))
-        self.db = SaveToDB("MPMS", self.db_record, self, name_edit=self.ed_name,
-                           title=self._elab_title)
-        self.db.group.setTitle("Database (sample name: see Display)")
+        self.export = ExportGroup(self._out_folder, [self.btn_save_data, self.btn_save_all, self.btn_save_fig])
+        lay.addWidget(self.export.group)
+        self.db = SaveToDB("MPMS", self.db_record, self, title=self._elab_title, figure=self._current_figure)
+        self.ed_name = self.db.ed_sample          # sample name (file names, CSV header)
         lay.addWidget(self.db.group)
 
-        right = QSplitter(Qt.Vertical)
+        # ---- right: Preview | Comparison, log below
+        self.cb_type = combo(PLOT_TYPES)
+        self.cb_x = combo([AUTO])
+        self.cb_y = combo([AUTO])
+        self.cb_xunit = combo(list(mu.FIELD_UNITS), "H (Oe)")
+        self.cb_qty = combo(list(mu.MOMENT_QUANTITIES), "m (emu)")
+        self.chk_err = QCheckBox("error bars (M. Std. Err.)")
+        for w in (self.cb_type, self.cb_x, self.cb_y, self.cb_xunit, self.cb_qty):
+            w.currentIndexChanged.connect(self.redraw)
+        self.chk_err.toggled.connect(self.redraw)
+        self.cb_type.currentIndexChanged.connect(self._sync_column_enabled)
+        self._sync_column_enabled()
         self.plot = PlotWidget(figsize=(9, 7))
         self.ax = self.plot.figure.add_subplot(111)
-        right.addWidget(self.plot)
         self.table = ResultsTable(["File", "Segment", "Kind", "Branch", "Fixed", "Points", "x range",
                                    "Comment"])
-        right.addWidget(self.table)
-        right.setSizes([650, 200])
-        main = QHBoxLayout(self)
-        main.addWidget(panel)
-        main.addWidget(right, 1)
+        prev = QSplitter(Qt.Vertical)
+        prev.addWidget(tab_page([hbox("Plot", self.cb_type, "x", self.cb_x, "y", self.cb_y),
+                                 hbox("Field unit", self.cb_xunit, "Moment as", self.cb_qty, self.chk_err)],
+                                self.plot))
+        prev.addWidget(self.table)
+        prev.setSizes([650, 200])
+        self.chk_cmp_err = QCheckBox("error bars")
+        self.cmp = ComparisonPanel(self._cmp_curves, self.log, self.export.dpi,
+                                   params={"H": "field (of M(T))", "T": "temperature (of M(H))"},
+                                   legend_fields={"file": "file name", "segment": "segment", "branch": "branch",
+                                                  "fixed": "fixed T / H"},
+                                   default_param="idx", name="MPMS_comparison",
+                                   legend_checked=("segment",),
+                                   data_page=pair([("", info_label("Plot type, units and moment as in the "
+                                                                   "Preview; only curves of the same kind "
+                                                                   "as the first marked one."))],
+                                                  [("", self.chk_cmp_err)]))
+        self.chk_cmp_err.toggled.connect(self.cmp.replot)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(prev, "Preview")
+        self.tabs.addTab(self.cmp, "Comparison")
+        analysis_layout(self, panel, self.tabs, self.log_box)
+        remember("mpms", {"t": self.sp_t, "area": self.sp_area, "vol": self.sp_vol, "mass": self.sp_mass,
+                          "molar": self.sp_molar, "cell": self.sp_cell, "fu": self.sp_fu,
+                          "xunit": self.cb_xunit, "qty": self.cb_qty})
+
+    def _current_figure(self):
+        return self.cmp.figure if self.tabs.currentWidget() is self.cmp else self.plot.figure
+
+    def _out_folder(self):
+        it = self.list.currentItem()
+        return output_dir(self._item(it)[0].path) if it is not None else None
+
+    def _cmp_curves(self, keys, param, right_sig):
+        curves, skipped, first, kind_ref = [], [], None, None
+        for key in keys:
+            d, s = self._item_key(key)
+            label = f"{d.path.name} | {s.label if s is not None else 'whole file'}"
+            try:
+                c = self.curve(None, key=key, label=label)
+            except ValueError as exc:
+                raise ValueError(str(exc)) from exc
+            if c is None or c["x"].size == 0:
+                skipped.append(f"{label}: no data")
+                continue
+            axes = (c["x_label"], c["y_label"])
+            if kind_ref is None:
+                kind_ref = axes
+            elif axes != kind_ref:
+                skipped.append(f"{label}: other plot type ({axes[0]})")
+                continue
+            parts = {"file": d.path.stem}
+            fixed_T = fixed_H = None
+            if s is not None:
+                parts["segment"] = s.label
+                if s.branch:
+                    parts["branch"] = s.branch
+                if np.isfinite(s.fixed):
+                    unit = "Oe" if s.kind == "M(T)" else "K"
+                    parts["fixed"] = f"{s.fixed:g} {unit}"
+                    if s.kind == "M(T)":
+                        fixed_H = float(s.fixed)
+                    else:
+                        fixed_T = float(s.fixed)
+            p = {"H": fixed_H, "T": fixed_T}.get(param)
+            if p is not None:
+                parts["param"] = parts.get("fixed", f"{p:g}")
+            curves.append({"x": c["x"], "y": c["y"], "err": c["err"], "p": p, "parts": parts, "name": label})
+            first = first or d.path
+        if not curves:
+            raise ValueError("None of the marked curves can be shown (see log).")
+        xl, yl = kind_ref
+        return {"curves": curves, "xlabel": xl, "ylabel": yl, "skipped": skipped, "path": first,
+                "param_units": {"H": "Oe", "T": "K"}, "columns": (xl, "", yl, ""),
+                "errorbars": self.chk_cmp_err.isChecked(), "zero_lines": xl.startswith(("H", "µ0H")),
+                "title": self.ed_name.text().strip()}
 
     # --------------------------------------------------------------- data
     def on_add(self):
@@ -178,6 +251,9 @@ class MPMSTab(QWidget):
         except Exception:
             segs = []
         self.datasets.append((d, segs))
+        self.log(f"Loaded {Path(path).name}: {d.option or 'QD'}, {len(d.table)} rows, "
+                 f"{len(segs)} sweep(s): " + ", ".join(s.label for s in segs[:12])
+                 + (" …" if len(segs) > 12 else ""))
         self._rebuild_list()
         if not self.ed_name.text():
             self.db.set_source(path)
@@ -186,28 +262,33 @@ class MPMSTab(QWidget):
         if self.sp_mass.value() == 0 and d.sample.mass_mg:
             self.sp_mass.setValue(d.sample.mass_mg)
 
+    def on_remove(self, rows):
+        """Remove the files of the marked curves."""
+        drop = {self.list.item(r).data(Qt.UserRole)[0] for r in rows if self.list.item(r) is not None}
+        for i in sorted(drop, reverse=True):
+            self.log(f"Removed {self.datasets[i][0].path.name}")
+            del self.datasets[i]
+        if drop:
+            self._rebuild_list()
+
     def on_clear(self):
-        self.list.clear()
+        self.files.clear()
         self.datasets.clear()
         self.table.set_rows([])
         self.lbl_head.setText("")
+        self.cmp.set_items([])
         self.redraw()
 
     def _rebuild_list(self):
         cur = self.list.currentRow()
-        self.list.blockSignals(True)
-        self.list.clear()
-        rows = []
+        self.files.clear()
+        rows, items = [], []
         for di, (d, segs) in enumerate(self.datasets):
             if self.chk_seg.isChecked() and segs:
                 for si, s in enumerate(segs):
-                    it = QListWidgetItem(f"{d.path.name} | {s.label}")
-                    it.setData(Qt.UserRole, (di, si))
-                    it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-                    it.setCheckState(Qt.Checked if s.kind != "M(t)" else Qt.Unchecked)
-                    if s.comment:
-                        it.setToolTip(s.comment)
-                    self.list.addItem(it)
+                    text = f"{d.path.name} | {s.label}"
+                    self.files.add_item(text, (di, si), checked=s.kind != "M(t)", tip=s.comment)
+                    items.append(((di, si), text))
                     x = self._x_of_kind(d, s.kind)
                     xr = x[s.slice] if x is not None else np.array([])
                     xr = xr[np.isfinite(xr)]
@@ -215,15 +296,13 @@ class MPMSTab(QWidget):
                                  f"{s.fixed:g} {'Oe' if s.kind == 'M(T)' else 'K'}", s.n,
                                  f"{xr.min():.4g} … {xr.max():.4g}" if xr.size else "–", s.comment])
             else:
-                it = QListWidgetItem(f"{d.path.name} | whole file")
-                it.setData(Qt.UserRole, (di, -1))
-                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-                it.setCheckState(Qt.Checked)
-                self.list.addItem(it)
+                text = f"{d.path.name} | whole file"
+                self.files.add_item(text, (di, -1))
+                items.append(((di, -1), text))
                 rows.append([d.path.name, "–", mpa.classify(_nz(d.temperature, d), _nz(d.field_oe, d)),
                              "", "", len(d.table), "", ""])
-        self.list.blockSignals(False)
         self.table.set_rows(rows)
+        self.cmp.set_items(items)
         if self.list.count():
             self.list.setCurrentRow(min(max(cur, 0), self.list.count() - 1))
         self._on_current()
@@ -261,7 +340,10 @@ class MPMSTab(QWidget):
         self.redraw()
 
     def _item(self, it):
-        di, si = it.data(Qt.UserRole)
+        return self._item_key(it.data(Qt.UserRole))
+
+    def _item_key(self, key):
+        di, si = key
         d, segs = self.datasets[di]
         return d, (segs[si] if si >= 0 else None)
 
@@ -309,10 +391,10 @@ class MPMSTab(QWidget):
                 y = self.cb_y.currentText()
         return x, y
 
-    def curve(self, it):
-        """Processed data of a list item: dict with x, y, err, x_label, y_label, label, ...
-        Raises ValueError if a conversion needs missing sample data."""
-        d, s = self._item(it)
+    def curve(self, it, key=None, label=None):
+        """Processed data of a list item (or of ``key`` = (file, segment)): dict with x, y, err,
+        x_label, y_label, label, ... Raises ValueError if a conversion needs missing sample data."""
+        d, s = self._item(it) if key is None else self._item_key(key)
         xc, yc = self.columns_for(d, s)
         if xc is None or yc is None or xc not in d.table or yc not in d.table:
             return None
@@ -322,6 +404,8 @@ class MPMSTab(QWidget):
         ec = d.error_column_for(yc)
         err = d.table[ec].to_numpy(float)[sl] if ec else None
         x_label, y_label = xc, yc
+        if "emu" in yc.lower() and "moment" in yc.lower():
+            y = self._background(d, s, xc, x, y)
         if xc == d.columns.get("field"):
             x = mu.field_convert(x, self.cb_xunit.currentText())
             x_label = self.cb_xunit.currentText()
@@ -335,9 +419,161 @@ class MPMSTab(QWidget):
         ok = np.isfinite(x) & np.isfinite(y)
         return {"x": x[ok], "y": y[ok], "err": err[ok] if err is not None else None,
                 "x_label": x_label, "y_label": y_label, "x_col": xc, "y_col": yc,
-                "label": it.text(), "segment": s, "data": d,
+                "label": label or it.text(), "segment": s, "data": d,
                 "T": _sel(d.temperature, sl, ok), "H": _sel(d.field_oe, sl, ok),
                 "t": _sel(d.time, sl, ok), "m_emu": _sel(d.moment_emu, sl, ok)}
+
+    # --------------------------------------------------------------- background
+    def _segs_of(self, d):
+        return next((ss for dd, ss in self.datasets if dd is d), [])
+
+    def _loop_data(self, d, s):
+        """H (Oe), m (emu), branch labels of all M(H) sweeps of the file at the temperature of
+        segment ``s`` (whole M(H) data if the file is not segmented)."""
+        segs = self._segs_of(d)
+        H, m = d.field_oe, d.moment_emu
+        if H is None or m is None:
+            raise ValueError("The file has no field / moment column.")
+        if s is None or not segs:
+            return np.asarray(H, float), np.asarray(m, float), None
+        sel = [q for q in segs if q.kind == "M(H)" and (not np.isfinite(s.fixed) or not np.isfinite(q.fixed)
+                                                       or abs(q.fixed - s.fixed) < 0.5)]
+        h = np.concatenate([np.asarray(H, float)[q.slice] for q in sel])
+        mm = np.concatenate([np.asarray(m, float)[q.slice] for q in sel])
+        br = np.concatenate([np.full(q.n, q.branch) for q in sel])
+        return h, mm, br
+
+    def _background(self, d, s, xc, x, y):
+        """Raw moment y (emu) of a curve after the background chosen in group 3."""
+        method = self.cb_bg.currentIndex()
+        if method == 0:
+            return y
+        if method == 1:
+            if xc != d.columns.get("field"):
+                return y                       # linear field background only for M(H)
+            h, m, _ = self._loop_data(d, s)
+            bg = mpa.linear_background(h, m, self.sp_bg_h.value())
+            return mpa.subtract_background(x, y, bg)
+        if self.ref is None:
+            raise ValueError("Load a reference measurement first (group 3).")
+        rx, rm, kind, _ = self.ref
+        want = "M(H)" if xc == d.columns.get("field") else "M(T)" if xc == d.columns.get("temperature") else None
+        if want != kind:
+            return y
+        return mpa.subtract_reference(x, y, rx, rm, self.sp_bg_scale.value())
+
+    def on_load_reference(self):
+        paths = open_files(self, "Reference measurement (substrate / holder)",
+                           "MPMS data (*.dat);;All files (*)", key="mpms_dir")
+        if not paths:
+            return
+        try:
+            d = read_mpms_dat(paths[0])
+            kind = mpa.classify(_nz(d.temperature, d), _nz(d.field_oe, d))
+            x = d.field_oe if kind == "M(H)" else d.temperature
+            if kind not in ("M(H)", "M(T)") or x is None or d.moment_emu is None:
+                raise ValueError("The reference must be an M(H) or M(T) measurement.")
+        except Exception as exc:
+            show_error(self, "Reference", exc)
+            return
+        self.ref = (np.asarray(x, float), np.asarray(d.moment_emu, float), kind, Path(paths[0]).name)
+        self.lbl_ref.setText(f"{self.ref[3]} ({kind}, {len(x)} points)")
+        self.log(f"Reference: {self.ref[3]} as {kind}")
+        self.cb_bg.setCurrentIndex(2)
+        self.redraw()
+
+    # --------------------------------------------------------------- evaluation
+    def _add_results(self, name, rows):
+        """Log ``rows`` = [(key, value, unit)] and keep them for the database record."""
+        self.results = [r for r in self.results if r.label != name]
+        for k, v, u in rows:
+            if v is not None and np.isfinite(v):
+                self.results.append(Result(k, float(v), None, u, name))
+                self.log(f"  {name}: {k} = {v:.5g} {u}")
+
+    def on_loop(self):
+        it = self.list.currentItem()
+        if it is None:
+            return
+        d, sg = self._item(it)
+        try:
+            if sg is not None and sg.kind != "M(H)":
+                raise ValueError("Select an M(H) curve.")
+            h, m, br = self._loop_data(d, sg)
+            ok = np.isfinite(h) & np.isfinite(m)
+            h, m = h[ok], m[ok]
+            br = br[ok] if br is not None else None
+            if br is not None:
+                br = np.where(np.isin(br, ["down", "descending"]), "down", np.where(br == "up", "up", ""))
+                if not set(br) >= {"down", "up"}:
+                    br = None                       # branches unknown: from the sign of dH
+            if self.cb_bg.currentIndex():
+                m = self._background(d, sg, d.columns.get("field"), h, m)
+            r = mpa.loop_parameters(h, m, br)
+        except ValueError as exc:
+            show_error(self, "Loop parameters", exc)
+            return
+        name = sg.label if sg is not None else "M(H)"
+        self.log(f"Loop {d.path.name} | {name} (m in emu, H in Oe):")
+        self._add_results(name, [("Hc", r.hc, "Oe"), ("Hc+", r.hc_plus, "Oe"), ("Hc-", r.hc_minus, "Oe"),
+                                 ("H_EB", r.h_exchange_bias, "Oe"), ("Mr+", r.mr_plus, "emu"),
+                                 ("Mr-", r.mr_minus, "emu"), ("Ms", r.ms, "emu"),
+                                 ("Mr/Ms", r.squareness, "")])
+
+    def on_cw(self):
+        it = self.list.currentItem()
+        if it is None:
+            return
+        try:
+            c = self.curve(it)
+            d, sg = self._item(it)
+            if c is None or sg is None or sg.kind != "M(T)" or not np.isfinite(sg.fixed) or sg.fixed == 0:
+                raise ValueError("Select an M(T) curve measured in a constant field.")
+            chi = c["y"] / sg.fixed
+            r = mpa.curie_weiss_fit(c["x"], chi, (self.sp_cw_tmin.value(), self.sp_cw_tmax.value()),
+                                    self.chk_cw_chi0.isChecked())
+        except (ValueError, RuntimeError) as exc:
+            show_error(self, "Curie–Weiss", exc)
+            return
+        name = sg.label
+        self.log(f"Curie-Weiss {d.path.name} | {name}: χ = {c['y_label']}/Oe, T {r.t_range[0]:.1f}…{r.t_range[1]:.1f} K, "
+                 f"R² = {r.r2:.4f}")
+        rows = [("C", r.C, ""), ("theta_CW", r.theta, "K"), ("chi0", r.chi0, "")]
+        if c["y_label"] == "M (µB/f.u.)" and r.C > 0:
+            rows.append(("mu_eff", float(np.sqrt(8 * r.C * NA_MU_B)), "muB/f.u."))
+        self._add_results("CW " + name, rows)
+
+    def on_tc(self):
+        it = self.list.currentItem()
+        if it is None:
+            return
+        try:
+            c = self.curve(it)
+            d, sg = self._item(it)
+            if c is None or sg is None or sg.kind != "M(T)":
+                raise ValueError("Select an M(T) curve.")
+            zfc = fc = None
+            di = it.data(Qt.UserRole)[0]
+            segs = self._segs_of(d)
+            for qi, q in enumerate(segs):
+                if q.kind == "M(T)" and abs(q.fixed - sg.fixed) < 1e-6:
+                    key = (di, qi)
+                    cc = self.curve(it, key=key)
+                    if cc is None:
+                        continue
+                    if q.branch == "ZFC":
+                        zfc = (cc["x"], cc["y"])
+                    elif q.branch in ("FC", "FCC", "FCW"):
+                        fc = (cc["x"], cc["y"])
+            r = mpa.transition_temperature(c["x"], c["y"], self.sp_tc_win.value(),
+                                           zfc if (zfc and fc) else None, fc if (zfc and fc) else None)
+        except ValueError as exc:
+            show_error(self, "T_C", exc)
+            return
+        self.log(f"Ordering temperature {d.path.name} | {sg.label} ({c['y_label']}):")
+        self._add_results("Tc " + sg.label, [("Tc (inflection)", r.tc_inflection, "K"),
+                                             ("Tc (tangent)", r.tc_extrapolated, "K"),
+                                             ("T_irr", r.t_irr, "K"), ("T_ZFC max", r.t_peak_zfc, "K")])
 
     # --------------------------------------------------------------- plot
     def redraw(self):
@@ -394,7 +630,7 @@ class MPMSTab(QWidget):
             return Path.home() / "mpms"
         d, _ = self._item(it)
         name = self.ed_name.text().strip() or d.path.stem
-        return d.path.parent / f"MPMS_{name}"
+        return output_dir(d.path) / f"MPMS_{name}"
 
     def _elab_title(self):
         it = self.list.currentItem()
@@ -417,9 +653,7 @@ class MPMSTab(QWidget):
         if not curves:
             return
         suffix = "_all" if all_checked else ""
-        p = save_file(self, "Save processed data", f"{self._base()}{suffix}.csv", "CSV (*.csv)")
-        if not p:
-            return
+        p = f"{self._base()}{suffix}.csv"
         g = self.geometry()
         frames = []
         for c in curves:
@@ -430,22 +664,24 @@ class MPMSTab(QWidget):
             frames.append(df)
         out = pd.concat(frames, ignore_index=True)
         c0 = curves[0]
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(f"# sample: {self.ed_name.text()}\n")
-            f.write(f"# source: {', '.join(dict.fromkeys(str(c['data'].path) for c in curves))}\n")
-            f.write(f"# x: {c0['x_label']} (column {c0['x_col']})\n# y: {c0['y_label']} (column {c0['y_col']})\n")
-            f.write(f"# geometry: thickness {g.thickness_nm} nm, area {g.area_mm2} mm2, "
-                    f"volume {g.volume_cm3_eff():.6g} cm3, mass {g.mass_mg} mg, f.u. {g.formula_units:.6g}\n")
-            f.write("# background: none (not implemented yet)\n")
-            out.to_csv(f, index=False)
+        meta = {"Content": "MPMS processed curves", "Evaluated": now(), "Sample": self.ed_name.text(),
+                "Source": ", ".join(dict.fromkeys(str(c["data"].path) for c in curves)),
+                "x": f"{c0['x_label']} (column {c0['x_col']})", "y": f"{c0['y_label']} (column {c0['y_col']})",
+                "Geometry": f"thickness {g.thickness_nm} nm, area {g.area_mm2} mm2, volume "
+                            f"{g.volume_cm3_eff():.6g} cm3, mass {g.mass_mg} mg, f.u. {g.formula_units:.6g}",
+                "Background": self.cb_bg.currentText()}
+        write_frame(p, meta, out.rename(columns={"x": c0["x_label"], "y": c0["y_label"], "y_err": "y error"}))
+        self.log(f"Saved: {p}")
         self.db.attach(p, "curve csv")
 
     def on_save_fig(self):
-        p = save_file(self, "Save figure", f"{self._base()}.png", "PNG (*.png);;PDF (*.pdf)")
-        if p:
-            self.plot.figure.savefig(p, dpi=300)
-            if self.list.currentItem() is not None:
-                self.db.attach(p, "figure")
+        if self.list.currentItem() is None:
+            return
+        fig = self._current_figure()
+        p = f"{self._base()}{'_comparison' if fig is not self.plot.figure else ''}.png"
+        fig.savefig(p, dpi=self.export.dpi())
+        self.log(f"Figure saved: {p}")
+        self.db.attach(p, "figure")
 
     # --------------------------------------------------------------- database
     def db_record(self) -> Measurement:
@@ -474,25 +710,19 @@ class MPMSTab(QWidget):
                 except ValueError:
                     pass
         kinds = sorted({s.kind for s in segs if s.kind != "M(t)"}) or ["MPMS"]
-        res = [Result("measurement", " + ".join(kinds)),
+        res = [Result("measurement", " + ".join(kinds)), *self.results,
                Result("segments", "; ".join(s.label for s in segs) if segs else "whole file")]
         si = d.sample
         settings = {"option": d.option, "app": d.app, "moment column": d.columns.get("moment"),
                     "thickness_nm": g.thickness_nm, "area_mm2": g.area_mm2,
                     "volume_cm3": g.volume_cm3_eff(), "mass_mg": g.mass_mg,
                     "formula_units": g.formula_units, "quantity": self.cb_qty.currentText(),
-                    "field unit": self.cb_xunit.currentText(), "background": "none",
+                    "field unit": self.cb_xunit.currentText(), "background": self.cb_bg.currentText(),
                     "header": {"material": si.material, "mass_mg": si.mass_mg, "volume": si.volume_cm3,
                                "holder": si.holder, "holder_detail": si.holder_detail,
                                "comment": si.comment}}
         return Measurement(sample="", technique="MPMS", raw_path=str(d.path), label=d.option,
                            measured_at=file_date(d.path), settings=settings, results=res, curves=curves)
-
-
-def _disable(g):
-    """Grey out a group of prepared-but-unimplemented controls."""
-    g.setEnabled(False)
-    g.setToolTip(TODO_TIP)
 
 
 def _nz(v, d):

@@ -1,0 +1,632 @@
+"""Building blocks shared by all analysis tabs (scheme of the R(H) / Harmonics tab).
+
+Layout of a tab::
+
+    left  (scroll panel)                     right
+    1  Measurement files  (FileListGroup)    sub-tabs: Preview | ... | Comparison
+    2  Sample ...                            ------------------------------------
+    3  Evaluation ...                        log (LogPanel)
+    Export  (output folder, DPI)
+    Database (SaveToDB)
+
+The Comparison sub-tab (ComparisonPanel) works like the R(H) comparison: list of curves,
+settings tabs (Data | Lines & colours | Legend | Right y-axis), Plot / Save; saving writes
+the curves as Origin CSV to <data folder>/output and the figure to
+output/figures/comparison (like R(H)).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
+                               QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
+                               QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTabWidget, QToolButton,
+                               QVBoxLayout, QWidget)
+
+from evalprog.core import plotstyle as ps
+
+from .widgets import PlotWidget, combo, group, hbox, info_label, ispin, settings, show_error, spin
+
+
+# ------------------------------------------------------------------ small layout helpers
+def form(*rows):
+    """Page of a settings tab: rows of (label, widget, widget, ...)."""
+    w = QWidget()
+    f = QFormLayout(w)
+    f.setContentsMargins(6, 4, 6, 4)
+    f.setVerticalSpacing(3)
+    for label, *ws in rows:
+        f.addRow(label, ws[0] if len(ws) == 1 else hbox(*ws))
+    return w
+
+
+def pair(*cols):
+    """Form columns side by side (keeps the settings tabs low)."""
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    for r in cols:
+        h.addWidget(form(*r))
+    h.addStretch(1)
+    return w
+
+
+def legend_menu(button, on_change, fields: dict, checked=("param",)):
+    """Checkable menu 'Legend text' on a QToolButton. Returns (actions per field, action 'common')."""
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QMenu
+    button.setText("Legend text")
+    button.setPopupMode(QToolButton.InstantPopup)
+    button.setToolTip("What the legend entries contain")
+    menu = QMenu(button)
+    acts = {}
+    for k, name in fields.items():
+        a = QAction(name, menu)
+        a.setCheckable(True)
+        a.setChecked(k in checked)
+        a.toggled.connect(on_change)
+        menu.addAction(a)
+        acts[k] = a
+    menu.addSeparator()
+    common = QAction("values common to all curves once at the top", menu)
+    common.setCheckable(True)
+    common.setChecked(True)
+    common.toggled.connect(on_change)
+    menu.addAction(common)
+    button.setMenu(menu)
+    return acts, common
+
+
+def tab_page(controls, plot):
+    """Sub-tab: rows of controls above a plot."""
+    w = QWidget()
+    v = QVBoxLayout(w)
+    for c in controls:
+        v.addWidget(c)
+    v.addWidget(plot, 1)
+    return w
+
+
+def analysis_layout(owner: QWidget, panel, tabs: QTabWidget, log: "LogPanel", sizes=(720, 160)):
+    """Left panel | (sub-tabs over the log) – the frame of every analysis tab."""
+    right = QSplitter(Qt.Vertical)
+    right.addWidget(tabs)
+    right.addWidget(log)
+    right.setSizes(list(sizes))
+    main = QHBoxLayout(owner)
+    main.addWidget(panel)
+    main.addWidget(right, 1)
+    return right
+
+
+def open_folder(folder):
+    folder = Path(folder)
+    if not folder.exists():
+        raise ValueError("There is no output folder yet.")
+    if sys.platform.startswith("win"):
+        os.startfile(folder)  # noqa
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(folder)])
+    else:
+        subprocess.Popen(["xdg-open", str(folder)])
+
+
+def output_dir(data_path) -> Path:
+    """<data folder>/output (created) – where every tab writes its results, as R(H) does."""
+    from evalprog.core.export import out_dir
+    return out_dir(Path(data_path))
+
+
+# ------------------------------------------------------------------ log
+class LogPanel(QPlainTextEdit):
+    """Read-only log below the plots (messages, warnings, results, saved files)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+
+    def log(self, text: str):
+        self.appendPlainText(str(text))
+        QApplication.processEvents()
+
+
+# ------------------------------------------------------------------ files
+class FileListGroup:
+    """Group '1  Measurement files': list with Add / Remove / Clear.
+
+    ``checkable``: items get a tick box (ticked = plotted together, highlighted = analysed).
+    The tab keeps its own data; ``on_remove`` gets the selected rows (descending)."""
+
+    def __init__(self, on_add: Callable, on_remove: Callable, on_clear: Callable, hint: str = "",
+                 title: str = "1  Measurement files", checkable: bool = False, min_height: int = 130):
+        self.checkable = checkable
+        self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list.setMinimumHeight(min_height)
+        self.b_add, self.b_rem, self.b_clr = QPushButton("Add …"), QPushButton("Remove"), QPushButton("Clear")
+        self.b_add.clicked.connect(lambda: on_add())
+        self.b_rem.clicked.connect(lambda: on_remove(self.selected_rows()))
+        self.b_clr.clicked.connect(lambda: on_clear())
+        rows = [self.list, hbox(self.b_add, self.b_rem, self.b_clr)]
+        if hint:
+            rows.append(info_label(hint))
+        self.group = group(title, rows)
+
+    def selected_rows(self) -> list:
+        rows = {self.list.row(it) for it in self.list.selectedItems()}
+        if not rows and self.list.currentRow() >= 0:
+            rows = {self.list.currentRow()}
+        return sorted(rows, reverse=True)
+
+    def add_item(self, text: str, data=None, checked: bool = True, tip: str = "") -> QListWidgetItem:
+        it = QListWidgetItem(text)
+        if data is not None:
+            it.setData(Qt.UserRole, data)
+        if self.checkable:
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        if tip:
+            it.setToolTip(tip)
+        self.list.blockSignals(True)
+        self.list.addItem(it)
+        self.list.blockSignals(False)
+        return it
+
+    def take(self, row: int):
+        self.list.blockSignals(True)
+        self.list.takeItem(row)
+        self.list.blockSignals(False)
+
+    def clear(self):
+        self.list.blockSignals(True)
+        self.list.clear()
+        self.list.blockSignals(False)
+
+
+# ------------------------------------------------------------------ export group
+class ExportGroup:
+    """Group 'Export': output folder <data>/output, DPI of saved figures, extra buttons."""
+
+    def __init__(self, folder: Callable[[], Path | None], buttons=(), title: str = "Export"):
+        self.folder = folder
+        self.sp_dpi = ispin(200, 50, 1200)
+        self.cb_preset = combo(list(ps.PRESETS), str(settings().value("plot_preset", "screen")))
+        self.cb_preset.setToolTip("Font and line sizes of all plots (screen / paper / talk); "
+                                  "applies to the next plot you draw")
+        self.cb_preset.currentIndexChanged.connect(self._on_preset)
+        ps.apply_preset(self.cb_preset.currentText())
+        self.btn_open = QPushButton("Open output folder")
+        self.btn_open.clicked.connect(self.on_open)
+        self.group = group(title, list(buttons) + [("Figure DPI", self.sp_dpi), ("Plot style", self.cb_preset),
+                                                   self.btn_open])
+
+    def _on_preset(self, *_):
+        name = self.cb_preset.currentText()
+        settings().setValue("plot_preset", name)
+        ps.apply_preset(name)
+
+    def dpi(self) -> int:
+        return self.sp_dpi.value()
+
+    def on_open(self):
+        try:
+            f = self.folder()
+            if f is None:
+                raise ValueError("Load a measurement first.")
+            open_folder(f)
+        except Exception as exc:
+            show_error(None, "Output folder", exc)
+
+
+# ------------------------------------------------------------------ style controls
+class StyleControls:
+    """Controls of the plot style as in the R(H) comparison: colour by a parameter, colour map,
+    line, markers, legend (position, size, entries, note), offset and a right y-axis signal.
+    ``params``: key -> label for 'Colour by' ('idx' = curve index is always added)."""
+
+    def __init__(self, on_change: Callable, params: dict | None = None, legend_fields: dict | None = None,
+                 right_signals: list | None = None, offset: bool = True, markers: bool = True,
+                 default_param: str | None = None, legend_checked=("param",)):
+        self.on_change = on_change
+        self.params = {**(params or {}), "idx": "curve index"}
+        self.cb_param = combo(self.params.values(), self.params.get(default_param or next(iter(self.params))))
+        self.cb_cmap = combo(ps.COLORMAPS, "viridis")
+        self.chk_rev = QCheckBox("reversed")
+        self.cb_ls = combo(ps.LINESTYLES, "solid")
+        self.sp_lw = spin(1.3, 0.2, 10, 1, 0.1)
+        self.cb_marker = combo(ps.MARKERS, "none") if markers else None
+        self.sp_ms = spin(3.0, 0.5, 20, 1, 0.5) if markers else None
+        self.sp_off = spin(0, -1e12, 1e12, 6, 0) if offset else None
+        if self.sp_off is not None:
+            self.sp_off.setToolTip("Shift per curve (log y axis: decades per curve)")
+        self.cb_legend = combo(ps.LEGEND_POSITIONS, "auto")
+        self.sp_leg = spin(7, 3, 30, 1, 1)
+        self.ed_note = QLineEdit()
+        self.ed_note.setPlaceholderText("note, shown as title of the legend")
+        self.ed_note.setToolTip("Free text for the legend (e.g. sample). Use \\n for a line break.")
+        self.btn_legtxt = QToolButton()
+        fields = {"param": "colour parameter", **(legend_fields or {"file": "file name"})}
+        self.act_leg, self.act_common = legend_menu(self.btn_legtxt, self._changed, fields, legend_checked)
+        self.right_signals = right_signals
+        if right_signals is not None:
+            self.cb_sig2 = combo(["off"] + list(right_signals))
+            self.cb_col2 = combo(ps.RIGHT_COLORS, "as left")
+            self.chk_col2_rev = QCheckBox("reversed")
+        for w in self._widgets():
+            if isinstance(w, QComboBox):
+                w.currentIndexChanged.connect(self._changed)
+            elif isinstance(w, QCheckBox):
+                w.toggled.connect(self._changed)
+            elif isinstance(w, (QDoubleSpinBox, QSpinBox, QLineEdit)):
+                w.editingFinished.connect(self._changed)
+
+    def _widgets(self):
+        ws = [self.cb_param, self.cb_cmap, self.chk_rev, self.cb_ls, self.sp_lw, self.cb_marker, self.sp_ms,
+              self.sp_off, self.cb_legend, self.sp_leg, self.ed_note]
+        if self.right_signals is not None:
+            ws += [self.cb_sig2, self.cb_col2, self.chk_col2_rev]
+        return [w for w in ws if w is not None]
+
+    def _changed(self, *_):
+        self.on_change()
+
+    def set_right_signals(self, signals: list):
+        cur = self.cb_sig2.currentText()
+        self.cb_sig2.blockSignals(True)
+        self.cb_sig2.clear()
+        self.cb_sig2.addItems(["off"] + list(signals))
+        self.cb_sig2.setCurrentText(cur if cur in signals else "off")
+        self.cb_sig2.blockSignals(False)
+
+    def pages(self) -> list:
+        """(widget, title) for the settings tab widget."""
+        line = [("Line", self.cb_ls, "width", self.sp_lw)]
+        if self.cb_marker is not None:
+            line.append(("Markers", self.cb_marker, "size", self.sp_ms))
+        if self.sp_off is not None:
+            line.append(("Offset per curve", self.sp_off))
+        out = [(pair([("Colour by", self.cb_param), ("Colour map", self.cb_cmap, self.chk_rev)], line),
+                "Lines && colours"),
+               (pair([("Position", self.cb_legend, "size", self.sp_leg), ("Entries", self.btn_legtxt)],
+                     [("Note", self.ed_note)]), "Legend")]
+        if self.right_signals is not None:
+            out.append((pair([("Signal", self.cb_sig2)], [("Colour", self.cb_col2, self.chk_col2_rev)]),
+                        "Right y-axis"))
+        return out
+
+    def param(self) -> str:
+        return next((k for k, v in self.params.items() if v == self.cb_param.currentText()), "idx")
+
+    def param_label(self, units: dict | None = None) -> str:
+        k = self.param()
+        u = (units or {}).get(k, "")
+        return f"{self.params[k]} [{u}]" if u else self.params[k]
+
+    def offset(self) -> float:
+        return self.sp_off.value() if self.sp_off is not None else 0.0
+
+    def right_signal(self) -> str | None:
+        if self.right_signals is None or self.cb_sig2.currentText() == "off":
+            return None
+        return self.cb_sig2.currentText()
+
+    def style(self) -> dict:
+        return {"cmap": self.cb_cmap.currentText(), "reverse": self.chk_rev.isChecked(),
+                "lw": self.sp_lw.value(), "ls": self.cb_ls.currentText(),
+                "marker": self.cb_marker.currentText() if self.cb_marker is not None else "none",
+                "ms": self.sp_ms.value() if self.sp_ms is not None else 3.0,
+                "legend": self.cb_legend.currentText(), "legend_size": self.sp_leg.value(),
+                "legend_fields": [k for k, a in self.act_leg.items() if a.isChecked()],
+                "legend_note": self.ed_note.text().replace("\\n", "\n").strip(),
+                "legend_common": self.act_common.isChecked(),
+                "right_color": self.cb_col2.currentText() if self.right_signals is not None else "as left",
+                "right_reverse": self.chk_col2_rev.isChecked() if self.right_signals is not None else False}
+
+
+# ------------------------------------------------------------------ comparison sub-tab
+class ComparisonPanel(QWidget):
+    """'Comparison' sub-tab in the layout of the R(H) comparison.
+
+    ``build(keys, param, right_signal)`` returns a dict with
+    curves (see core.plotstyle), xlabel, ylabel, and optionally right (curves, ylabel),
+    title, xlog, ylog, deriv_label, marks, errorbars, zero_lines, param_units (key -> unit),
+    columns (xname, xunit, yname, yunit) and path (a data file: output goes next to it)
+    or raises ValueError. ``data_page``: optional first settings page ('Data')."""
+
+    def __init__(self, build: Callable, log: Callable = print, dpi: Callable[[], int] = lambda: 200,
+                 params: dict | None = None, legend_fields: dict | None = None, right_signals: list | None = None,
+                 data_page: QWidget | None = None, default_param: str | None = None, name: str = "comparison",
+                 offset: bool = True, legend_checked=("param",), extra_buttons=()):
+        super().__init__()
+        self.build = build
+        self.log = log
+        self.dpi = dpi
+        self.name = name
+        self.last = None
+        self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list.setMinimumHeight(140)
+        self.list.itemSelectionChanged.connect(self.replot)
+        b_all, b_none = QPushButton("All"), QPushButton("None")
+        b_all.clicked.connect(self.list.selectAll)
+        b_none.clicked.connect(self.list.clearSelection)
+        self.controls = StyleControls(self.replot, params, legend_fields, right_signals, offset=offset,
+                                   default_param=default_param, legend_checked=legend_checked)
+        self.tabs = QTabWidget()
+        if data_page is not None:
+            self.tabs.addTab(data_page, "Data")
+        for w, title in self.controls.pages():
+            self.tabs.addTab(w, title)
+        self.chk_dep = QCheckBox("Show values vs. parameter (right plot)")
+        self.cb_dep_mode = combo(ps.DEP_MODES)
+        self.sp_dep_x0 = spin(0.0, -1e12, 1e12, 4, 1)
+        self.sp_dep_x0.setToolTip("x position for 'value at x0' (units of the x axis of the left plot)")
+        self.cb_dep_fit = combo(["none", "linear", "quadratic", "cubic", "power law (log-log)"])
+        self.chk_dep_log = QCheckBox("log-log")
+        self.dep_page = pair([("", self.chk_dep), ("Value", self.cb_dep_mode, "x0 =", self.sp_dep_x0)],
+                             [("Fit", self.cb_dep_fit), ("", self.chk_dep_log)])
+        self.tabs.addTab(self.dep_page, "Values vs. parameter")
+        for w in (self.chk_dep, self.chk_dep_log):
+            w.toggled.connect(self.replot)
+        self.cb_dep_mode.currentIndexChanged.connect(self.replot)
+        self.cb_dep_fit.currentIndexChanged.connect(self.replot)
+        self.sp_dep_x0.editingFinished.connect(self.replot)
+        self.tabs.setMaximumHeight(150)
+        b_plot, b_save = QPushButton("Plot"), QPushButton("Save")
+        b_plot.clicked.connect(self.plot)
+        b_save.clicked.connect(self.save)
+        self.plotw = PlotWidget()
+
+        top = QWidget()
+        h = QHBoxLayout(top)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(self.list, 3)
+        v = QVBoxLayout()
+        for b in (b_all, b_none, *extra_buttons):
+            v.addWidget(b)
+        v.addStretch(1)
+        h.addLayout(v)
+        h.addWidget(self.tabs, 2, Qt.AlignTop)
+        bv = QVBoxLayout()
+        for b in (b_plot, b_save):
+            b.setMinimumHeight(32)
+            bv.addWidget(b)
+        bv.addStretch(1)
+        h.addLayout(bv)
+        split = QSplitter(Qt.Vertical)     # drag the handle to make the list larger
+        split.addWidget(top)
+        split.addWidget(self.plotw)
+        split.setChildrenCollapsible(False)
+        split.setStretchFactor(1, 1)
+        split.setSizes([260, 600])
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(split)
+
+    @property
+    def figure(self):
+        return self.plotw.figure
+
+    def set_items(self, items):
+        """items: (key, text); keeps the selection; new items are selected."""
+        old = {self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())}
+        keep = {it.data(Qt.UserRole) for it in self.list.selectedItems()}
+        self.list.blockSignals(True)
+        self.list.clear()
+        for key, text in items:
+            it = QListWidgetItem(text)
+            it.setData(Qt.UserRole, key)
+            self.list.addItem(it)
+            it.setSelected(key in keep or key not in old)
+        self.list.blockSignals(False)
+
+    def selected(self) -> list:
+        return [it.data(Qt.UserRole) for it in self.list.selectedItems()]
+
+    def replot(self, *_):
+        if self.last is not None and self.selected():
+            self.plot(quiet=True)
+
+    def plot(self, quiet=False):
+        keys = self.selected()
+        if not keys:
+            if not quiet:
+                show_error(self, "Comparison", ValueError("Mark curves in the list."))
+            return
+        try:
+            spec = self.build(keys, self.controls.param(), self.controls.right_signal())
+        except ValueError as exc:
+            if not quiet:
+                show_error(self, "Comparison", exc)
+            else:
+                self.log(f"  Comparison: {exc}")
+            return
+        for sk in spec.get("skipped", []):
+            self.log(f"  WARNING: skipped – {sk}")
+        dep = self._dep(spec)
+        kw = dict(dep=dep, param_label=self.controls.param_label(spec.get("param_units")), style=self.controls.style(),
+                  offset=self.controls.offset(), right=spec.get("right"), title=spec.get("title", ""),
+                  xlog=spec.get("xlog", False), ylog=spec.get("ylog", False),
+                  deriv_label=spec.get("deriv_label"), marks=spec.get("marks"),
+                  errorbars=spec.get("errorbars", False), zero_lines=spec.get("zero_lines", False))
+        from evalprog.core.export import MPL_LOCK
+        with MPL_LOCK:
+            ps.plot_curves(self.figure, spec["curves"], spec["xlabel"], spec["ylabel"], **kw)
+        self.plotw.draw()
+        self.last = {"spec": spec, "kw": kw}
+        if not quiet:
+            self.log(f"Comparison: {len(spec['curves'])} curve(s), {spec['ylabel']}, "
+                     f"colour = {self.controls.param_label(spec.get('param_units'))}")
+
+    def _dep(self, spec) -> dict | None:
+        """Right plot: value of every curve (at x0 / max / min) against its colour parameter."""
+        if not self.chk_dep.isChecked() or self.controls.param() == "idx":
+            return None
+        mode = ps.DEP_MODES[self.cb_dep_mode.currentText()]
+        x, y = ps.dep_values(spec["curves"], mode, self.sp_dep_x0.value())
+        if x.size == 0:
+            self.log("  Values vs. parameter: no curve has a parameter value / covers x0.")
+            return None
+        pl = self.controls.param_label(spec.get("param_units"))
+        what = {"at": f"value at x0 = {self.sp_dep_x0.value():g}", "max": "maximum", "min": "minimum",
+                "xmax": "x of maximum", "xmin": "x of minimum"}[mode]
+        dep = {"x": x, "y": y, "xlabel": pl, "ylabel": spec["ylabel"] if mode in ("at", "max", "min")
+               else spec["xlabel"], "title": what, "xlog": self.chk_dep_log.isChecked(),
+               "ylog": self.chk_dep_log.isChecked() and bool((y > 0).all())}
+        kind = self.cb_dep_fit.currentText()
+        if kind != "none" and x.size >= 2:
+            try:
+                if kind.startswith("power"):
+                    ok = (x > 0) & (y > 0)
+                    n, ln_a = np.polyfit(np.log(x[ok]), np.log(y[ok]), 1)
+                    xx = np.geomspace(x[ok].min(), x[ok].max(), 100)
+                    dep["fit"] = {"x": xx, "y": np.exp(ln_a) * xx ** n, "label": f"y ∝ x^{n:.3g}"}
+                    self.log(f"  power law: exponent {n:.4g}")
+                else:
+                    deg = {"linear": 1, "quadratic": 2, "cubic": 3}[kind]
+                    if x.size > deg:
+                        co = np.polyfit(x, y, deg)
+                        xx = np.linspace(x.min(), x.max(), 200)
+                        dep["fit"] = {"x": xx, "y": np.polyval(co, xx), "label": f"{kind}: " + ", ".join(
+                            f"{c:.4g}" for c in co)}
+                        self.log(f"  {kind} fit (highest power first): " + ", ".join(f"{c:.5g}" for c in co))
+            except (ValueError, np.linalg.LinAlgError) as exc:
+                self.log(f"  fit failed: {exc}")
+        return dep
+
+    def save(self):
+        """Curves as Origin CSV to <data>/output, figure to output/figures/comparison (as R(H))."""
+        if self.last is None:
+            show_error(self, "Comparison", ValueError("Plot first."))
+            return
+        from evalprog.core import harmonics as hh
+        spec, kw = self.last["spec"], self.last["kw"]
+        path = spec.get("path")
+        if path is None:
+            show_error(self, "Comparison", ValueError("No data file known for the output folder."))
+            return
+        xname, xunit, yname, yunit = spec.get("columns", (spec["xlabel"], "", spec["ylabel"], ""))
+        base = f"{hh.safe_name(self.name)}_{hh.stamp()}"
+        meta = {"Content": f"{self.name}: {spec['ylabel']}", "Evaluated": hh.now(),
+                "Colour by": self.controls.param_label(spec.get("param_units")),
+                "Curves": "; ".join(c.get("name", "") for c in spec["curves"])}
+        try:
+            csv = hh.out_dir(Path(path)) / f"{base}_curves.csv"
+            hh.write_origin(csv, meta, ps.curves_table(spec["curves"], xname, xunit, yname, yunit))
+            png = hh.img_dir(Path(path), "comparison") / f"{base}.png"
+            hh.save_figure(png, self.dpi(), ps.plot_curves, spec["curves"], spec["xlabel"], spec["ylabel"],
+                           figsize=(10, 7), **kw)
+        except Exception as exc:
+            show_error(self, "Comparison", exc)
+            return
+        self.log(f"Comparison saved: output/{csv.name}, figure output/figures/comparison/{png.name}")
+
+
+# ------------------------------------------------------------------ settings memory
+def remember(name: str, widgets: dict):
+    """Restore the values of ``widgets`` (key -> widget) from the settings group ``name`` and
+    store them again whenever one changes (as R(H) remembers L, w, t, ...)."""
+    s = settings()
+    s.beginGroup(name)
+    try:
+        for k, w in widgets.items():
+            v = s.value(k)
+            if v is None:
+                continue
+            if isinstance(w, QCheckBox):
+                w.setChecked(str(v).lower() == "true")
+            elif isinstance(w, QDoubleSpinBox):
+                w.setValue(float(v))
+            elif isinstance(w, QSpinBox):
+                w.setValue(int(float(v)))
+            elif isinstance(w, QComboBox):
+                i = w.findText(str(v))
+                if i >= 0:
+                    w.setCurrentIndex(i)
+            elif isinstance(w, QLineEdit):
+                w.setText(str(v))
+    except (TypeError, ValueError):
+        pass
+    s.endGroup()
+
+    def store(*_, k=None, w=None):
+        st = settings()
+        st.beginGroup(name)
+        if isinstance(w, QCheckBox):
+            st.setValue(k, "true" if w.isChecked() else "false")
+        elif isinstance(w, (QDoubleSpinBox, QSpinBox)):
+            st.setValue(k, w.value())
+        elif isinstance(w, QComboBox):
+            st.setValue(k, w.currentText())
+        elif isinstance(w, QLineEdit):
+            st.setValue(k, w.text())
+        st.endGroup()
+
+    for k, w in widgets.items():
+        cb = (lambda *_a, k=k, w=w: store(k=k, w=w))
+        if isinstance(w, QCheckBox):
+            w.toggled.connect(cb)
+        elif isinstance(w, (QDoubleSpinBox, QSpinBox)):
+            w.valueChanged.connect(cb)
+        elif isinstance(w, QComboBox):
+            w.currentIndexChanged.connect(cb)
+        elif isinstance(w, QLineEdit):
+            w.editingFinished.connect(cb)
+
+
+# ------------------------------------------------------------------ background jobs
+class _Job(QObject):
+    done = Signal(object, object)           # result, exception
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def run(self):
+        try:
+            self.done.emit(self.fn(), None)
+        except Exception as exc:            # reported in the GUI thread
+            self.done.emit(None, exc)
+
+
+def run_async(owner, fn, on_done, buttons=()):
+    """Run ``fn()`` in a background thread so that the window stays responsive.
+
+    ``fn`` must only touch plain data (read all widgets *before* the call); ``on_done(result)``
+    runs in the GUI thread; errors are shown with show_error.
+    ``buttons`` are disabled while the job runs, a second job of the same ``fn.__name__`` is refused."""
+    from .widgets import show_error
+    jobs = owner.__dict__.setdefault("_async_jobs", {})
+    key = getattr(fn, "__name__", "job")
+    if key in jobs:
+        return False
+    thread, job = QThread(owner), _Job(fn)
+    job.moveToThread(thread)
+    for b in buttons:
+        b.setEnabled(False)
+
+    def finish(result, exc):
+        thread.quit()
+        thread.wait()
+        jobs.pop(key, None)
+        for b in buttons:
+            b.setEnabled(True)
+        QApplication.restoreOverrideCursor()
+        if exc is not None:
+            show_error(owner, "Calculation", exc)
+        else:
+            on_done(result)
+
+    jobs[key] = (thread, job)
+    job.done.connect(finish, Qt.QueuedConnection)
+    thread.started.connect(job.run)
+    QApplication.setOverrideCursor(Qt.BusyCursor)
+    thread.start()
+    return True

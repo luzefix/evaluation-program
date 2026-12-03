@@ -23,6 +23,7 @@ from .noise_tab import NoiseTab
 from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
+from . import session
 from .widgets import settings
 from .xrd_tab import XRDTab
 
@@ -58,6 +59,7 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(PlaceholderTab(title, text), title)
         self.setCentralWidget(self.tabs)
         self._menus()
+        session.install(self)
         s = settings()
         geo = s.value("geometry")
         if geo is not None:
@@ -84,21 +86,28 @@ class MainWindow(QMainWindow):
             paths = list(dict.fromkeys(r["raw_path"] for r in rs))
             sample = rs[-1]["sample"]
             if tech == "XRD":
-                self.xrd.load(paths[-1])
+                for p in paths:
+                    self.xrd.load(p)
                 tab = self.xrd
             elif tech == "XRC":
                 self.rocking.add_files(paths)
                 tab = self.rocking
             elif tech == "RSM":
-                self.rsm.load(paths[-1])
+                for p in paths:
+                    self.rsm.load(p)
                 tab = self.rsm
             elif tech == "AFM":
-                self.afm.load(paths[-1])
+                for p in paths:
+                    self.afm.load(p)
                 tab = self.afm
             elif tech == "MPMS":
                 for p in paths:
                     self.mpms.load(p)
                 tab = self.mpms
+            elif tech == "Noise":
+                for p in paths:
+                    self.noise.add_file(p)
+                tab = self.noise
             elif tech == "R(H)":
                 self.harmonics.add_files(paths)
                 tab = self.harmonics

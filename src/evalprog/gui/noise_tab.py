@@ -6,11 +6,14 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QThread, Signal
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QListWidget, QListWidgetItem, QProgressBar,
-                               QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QCheckBox, QProgressBar, QPushButton, QSplitter, QTabWidget, QWidget
 
 from evalprog.core import noise as nz
 
+from evalprog.db.store import Curve, Measurement, Result
+
+from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, pair, remember, tab_page
+from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin, open_files,
                       scroll_panel, show_error, spin)
 
@@ -59,17 +62,17 @@ class NoiseTab(QWidget):
     # ------------------------------------------------------------ layout
     def _build(self):
         panel, lay = scroll_panel()
-        self.btn_add = QPushButton("Add noise files … (max. 3)")
-        self.btn_add.clicked.connect(self.on_add)
-        self.btn_clear = QPushButton("Remove all")
-        self.btn_clear.clicked.connect(self.clear)
-        self.list = QListWidget()
-        self.list.setMaximumHeight(90)
+        self.log_box = LogPanel()
+        self.log = self.log_box.log
+        self.filegrp = FileListGroup(self.on_add, self.on_remove, self.clear, min_height=90,
+                                     title="1  Measurement files (first = measurement)",
+                                     hint=f"HDF5 files of the lock-in program (kind noise_spectrum) or CSV time "
+                                          f"series, at most {MAX_FILES}. Files are read in blocks – any size works.")
+        self.list = self.filegrp.list
+        self.btn_add, self.btn_clear = self.filegrp.b_add, self.filegrp.b_clr
         self.cb_ref = combo([])
-        lay.addWidget(group("Files (first = measurement)", [
-            hbox(self.btn_add, self.btn_clear), self.list, ("Reference for ratio / test", self.cb_ref),
-            info_label("HDF5 files of the lock-in program (kind noise_spectrum) or CSV time series. "
-                       "Files are read in blocks – any size works.")]))
+        self.filegrp.group.layout().addRow("Reference for ratio / test", self.cb_ref)
+        lay.addWidget(self.filegrp.group)
 
         self.cb_channel = combo([])
         self.cb_signal = combo(list(nz.SIGNALS.values()))
@@ -78,20 +81,18 @@ class NoiseTab(QWidget):
         self.sp_max = spin(0.0, 0, 1e5, 1, 1, " M samples")
         self.sp_max.setSpecialValueText("all")
         self.sp_start = spin(0.0, 0, 1e7, 1, 10, " s")
-        lay.addWidget(group("Analysis", [
-            ("Channel (demodulator)", self.cb_channel), ("Signal", self.cb_signal),
-            ("Segment length", self.sp_seg), ("Detrend per segment", self.cb_detrend),
-            ("Start at", self.sp_start), ("Use only first", self.sp_max)]))
-        self.btn_run = QPushButton("Compute spectra")
+        self.btn_run = QPushButton("▶  Compute spectra")
         self.btn_run.clicked.connect(self.on_run)
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self.on_cancel)
         self.bar = QProgressBar()
         self.lbl_prog = info_label("")
-        lay.addWidget(hbox(self.btn_run, self.btn_cancel))
-        lay.addWidget(self.bar)
-        lay.addWidget(self.lbl_prog)
+        lay.addWidget(group("2  Analysis (PSD)", [
+            ("Channel (demodulator)", self.cb_channel), ("Signal", self.cb_signal),
+            ("Segment length", self.sp_seg), ("Detrend per segment", self.cb_detrend),
+            ("Start at", self.sp_start), ("Use only first", self.sp_max),
+            hbox(self.btn_run, self.btn_cancel), self.bar, self.lbl_prog]))
 
         self.chk_norm = QCheckBox("Normalise S / ⟨signal⟩² (relative noise, = S_R/R²)")
         self.chk_filter = QCheckBox("Correct lock-in filter (up to 20 dB attenuation)")
@@ -106,38 +107,77 @@ class NoiseTab(QWidget):
         for w in (self.sp_bins, self.sp_f1, self.sp_f2, self.sp_line):
             w.valueChanged.connect(self.update_results)
         self.cb_ref.currentIndexChanged.connect(self.update_results)
-        lay.addWidget(group("Evaluation", [
+        lay.addWidget(group("3  Evaluation", [
             self.chk_norm, self.chk_filter, ("Log bins", self.sp_bins),
             ("Band f₁ … f₂", hbox(self.sp_f1, self.sp_f2)), self.chk_white,
             ("Line detection: above median ×", self.sp_line),
             info_label("Band: used for the 1/f^α fit, the integrated noise and the comparison "
                        "(χ² test of the difference). Keep f₂ below the lock-in bandwidth (dotted line) "
                        "unless the filter is corrected.")]))
-        self.btn_save = QPushButton("Save results (CSV + PNG) to <folder>/output")
+        self.btn_save = QPushButton("Save results (CSV + PNG)")
         self.btn_save.clicked.connect(self.on_save)
-        lay.addWidget(self.btn_save)
+        self.export = ExportGroup(lambda: Path(self.files[0].path).parent / "output" if self.files else None,
+                                  [self.btn_save])
+        lay.addWidget(self.export.group)
+        self.db = SaveToDB("Noise", self.db_record, self, figure=lambda: self.plot.figure,
+                           title=lambda: f"Noise: {Path(self.spectra[0].path).name}" if self.spectra else "Noise")
+        lay.addWidget(self.db.group)
         self.lbl_info = info_label("")
         lay.addWidget(self.lbl_info)
 
         self.tabs = QTabWidget()
         self.plot = PlotWidget(figsize=(8, 9))
-        self.tabs.addTab(self.plot, "Spectra")
+        self.table = ResultsTable(["File", "Quantity", "Value", "±", "Unit", "Note"])
+        spec = QSplitter(Qt.Vertical)
+        spec.addWidget(self.plot)
+        spec.addWidget(self.table)
+        spec.setSizes([700, 260])
+        self.tabs.addTab(spec, "Spectra")
         self.plot_sg = PlotWidget()
         self.cb_sg = combo([])
         self.cb_sg.currentIndexChanged.connect(self.draw_spectrogram)
-        w = QWidget()
-        v = QVBoxLayout(w)
-        v.addWidget(self.cb_sg)
-        v.addWidget(self.plot_sg)
-        self.tabs.addTab(w, "Spectrogram")
-        self.table = ResultsTable(["File", "Quantity", "Value", "±", "Unit", "Note"])
-        right = QSplitter(Qt.Vertical)
-        right.addWidget(self.tabs)
-        right.addWidget(self.table)
-        right.setSizes([700, 260])
-        main = QHBoxLayout(self)
-        main.addWidget(panel)
-        main.addWidget(right, 1)
+        self.tabs.addTab(tab_page([hbox("Spectrum", self.cb_sg)], self.plot_sg), "Spectrogram")
+        self.chk_c_err = QCheckBox("error bars (±1σ)")
+        self.chk_c_err.setChecked(True)
+        self.chk_c_fit = QCheckBox("1/f^α fit as dashed line")
+        self.cmp = ComparisonPanel(self._cmp_curves, self.log, self.export.dpi, params={},
+                                   legend_fields={"file": "file / label", "channel": "channel", "signal": "signal"},
+                                   default_param="idx", name="noise_comparison", legend_checked=("file",),
+                                   data_page=pair([("", info_label("Log-binned PSD; normalisation, filter "
+                                                                   "correction and bins as in 3 Evaluation."))],
+                                                  [("", self.chk_c_err), ("", self.chk_c_fit)]))
+        self.cmp.controls.cb_marker.setCurrentText("circles")
+        for w in (self.chk_c_err, self.chk_c_fit):
+            w.toggled.connect(self.cmp.replot)
+        self.tabs.addTab(self.cmp, "Comparison")
+        analysis_layout(self, panel, self.tabs, self.log_box)
+        remember("noise", {"seg": self.sp_seg, "detrend": self.cb_detrend, "bins": self.sp_bins,
+                           "white": self.chk_white, "line": self.sp_line})
+
+    def _cmp_curves(self, keys, param, right_sig):
+        if not self.spectra:
+            raise ValueError("Compute the spectra first.")
+        norm, filt, nb = self.chk_norm.isChecked(), self.chk_filter.isChecked(), self.sp_bins.value()
+        curves, marks = [], []
+        for i in keys:
+            if not (0 <= i < len(self.spectra)):
+                continue
+            sp = self.spectra[i]
+            f, S, e = nz.view(sp, norm, filt)
+            fb, Sb, eb, _ = nz.log_bin(f, S, e, nb)
+            parts = {"file": sp.label, "channel": str(sp.channel), "signal": str(sp.signal)}
+            ft = self.fits.get(i, {}) if self.chk_c_fit.isChecked() else {}
+            curves.append({"x": fb, "y": Sb, "err": eb if self.chk_c_err.isChecked() else None, "p": None,
+                           "parts": parts, "name": f"{sp.label} [{sp.channel} {sp.signal}]",
+                           "fit": (ft["f_fit"], ft["S_fit"]) if ft.get("ok") else None})
+            if np.isfinite(sp.bandwidth):
+                marks.append(sp.bandwidth)
+        if not curves:
+            raise ValueError("No spectra marked.")
+        spec = {"curves": curves, "xlabel": "f (Hz)", "ylabel": f"S ({'1/Hz' if norm else 'V²/Hz'})",
+                "xlog": True, "ylog": True, "errorbars": self.chk_c_err.isChecked(), "marks": marks,
+                "path": self.spectra[0].path, "columns": ("f", "Hz", "S", "1/Hz" if norm else "V^2/Hz")}
+        return spec
 
     # ------------------------------------------------------------ files
     def on_add(self):
@@ -145,6 +185,8 @@ class NoiseTab(QWidget):
                            multi=True, key="noise_dir")
         for p in paths:
             self.add_file(p)
+        if self.files and not self.db.sample():
+            self.db.set_source(self.files[0].path)
 
     def add_file(self, path):
         if len(self.files) >= MAX_FILES:
@@ -159,7 +201,19 @@ class NoiseTab(QWidget):
             show_error(self, "Open noise file", ValueError("No time-series channels found."))
             return
         self.files.append(nf)
+        ch = next(iter(nf.channels.values()))
+        self.log(f"Loaded {nf.describe()} ({nf.size_bytes / 1e6:.0f} MB, {ch.duration:.0f} s, "
+                 f"channels {', '.join(nf.channels)})")
         self._refresh_files()
+
+    def on_remove(self, rows):
+        for r in rows:
+            if 0 <= r < len(self.files):
+                self.log(f"Removed {self.files[r].path.name}")
+                del self.files[r]
+        self.spectra.clear()          # spectra belong to the old file list
+        self._refresh_files()
+        self.update_results()
 
     def clear(self):
         self.files.clear()
@@ -168,13 +222,12 @@ class NoiseTab(QWidget):
         self.update_results()
 
     def _refresh_files(self):
-        self.list.clear()
+        self.filegrp.clear()
         for nf in self.files:
             ch = next(iter(nf.channels.values()))
             est = "≈" if nf.n_estimated else ""
-            it = QListWidgetItem(f"{nf.describe()}  [{nf.size_bytes / 1e6:.0f} MB, {est}{ch.duration:.0f} s]")
-            it.setToolTip(str(nf.path))
-            self.list.addItem(it)
+            self.filegrp.add_item(f"{nf.describe()}  [{nf.size_bytes / 1e6:.0f} MB, {est}{ch.duration:.0f} s]",
+                                  tip=str(nf.path))
         cur = self.cb_channel.currentText()
         names = list(dict.fromkeys(c for nf in self.files for c in nf.channels))
         self.cb_channel.blockSignals(True)
@@ -238,6 +291,7 @@ class NoiseTab(QWidget):
         self.btn_cancel.setEnabled(False)
         if err:
             self.lbl_prog.setText(err)
+            self.log(f"  ✗ noise analysis: {err}")
             if err != "cancelled":
                 show_error(self, "Noise analysis", RuntimeError(err))
             return
@@ -252,6 +306,9 @@ class NoiseTab(QWidget):
                        f"({sp.mb_read / max(sp.seconds, 1e-9):.0f} MB/s), {sp.n_seg} segments, "
                        f"{sp.gaps} gaps" + (", jitter %.1e" % sp.jitter if sp.jitter > 1e-6 else ""))
         self.lbl_prog.setText("\n".join(txt))
+        for t in txt:
+            self.log(t)
+        self.cmp.set_items([(i, f"{sp.label} [{sp.channel} {sp.signal}]") for i, sp in enumerate(self.spectra)])
         self.cb_sg.blockSignals(True)
         self.cb_sg.clear()
         self.cb_sg.addItems([sp.label for sp in self.spectra])
@@ -352,9 +409,49 @@ class NoiseTab(QWidget):
             show_error(self, "Save noise results", exc)
             return
         self.lbl_info.setText("Saved:\n" + "\n".join(p.name for p in paths))
+        for q in paths:
+            if q.suffix == ".png" and "spectrogram" not in q.name:
+                self.db.attach(str(q), "figure")
+            elif q.name.endswith("_results.csv"):
+                self.db.attach(str(q), "results csv")
+        self.db.auto()
+        self.log("Saved to output/: " + ", ".join(p.name for p in paths))
+
+    # ------------------------------------------------------------ database
+    _KEYS = (("α", "alpha"), ("A (", "A_1Hz"), ("White floor", "W"), ("∫S df", "P_band"),
+             ("Mean of signal", "mean"))
+
+    def db_record(self) -> Measurement:
+        if not self.spectra:
+            raise ValueError("Compute the spectra first.")
+        norm, filt = self.chk_norm.isChecked(), self.chk_filter.isChecked()
+        f1, f2 = sorted((self.sp_f1.value(), self.sp_f2.value()))
+        multi = len(self.spectra) > 1
+        res, names = [], {sp.label: sp for sp in self.spectra}
+        for row in self.rows:
+            name, quantity, value, err, unit, _note = row
+            key = next((k for pre, k in self._KEYS if quantity.startswith(pre)), None)
+            if key is None or name not in names or not isinstance(value, (int, float)) or not np.isfinite(value):
+                continue
+            e = float(err) if isinstance(err, (int, float)) and np.isfinite(err) else None
+            res.append(Result(key, float(value), e, unit, name if multi else ""))
+            if key == "P_band":
+                res.append(Result("rms", float(np.sqrt(value)) if value > 0 else float("nan"), None,
+                                  "" if norm else "V", name if multi else ""))
+        curves = []
+        for sp in self.spectra:
+            fb, Sb, _eb, _ = nz.log_bin(*nz.view(sp, norm, filt), self.sp_bins.value())
+            curves.append(Curve(f"PSD {sp.label}", fb, Sb, "f (Hz)", "S (1/Hz)" if norm else "S (V²/Hz)"))
+        sp0 = self.spectra[0]
+        settings = {"channel": sp0.channel, "signal": sp0.signal, "segment_s": self.sp_seg.value(),
+                    "detrend": self.cb_detrend.currentText(), "band_Hz": [f1, f2], "normalised": norm,
+                    "filter_corrected": filt, "bins": self.sp_bins.value(), "white_floor": self.chk_white.isChecked(),
+                    "files": [str(sp.path) for sp in self.spectra]}
+        return Measurement(sample="", technique="Noise", raw_path=str(sp0.path), label=str(sp0.channel),
+                           measured_at=file_date(sp0.path), settings=settings, results=res, curves=curves)
 
     def save(self) -> list:
-        from evalprog.core.harmonics import write_origin
+        from evalprog.core.export import write_origin
         norm, filt = self.chk_norm.isChecked(), self.chk_filter.isChecked()
         out = Path(self.spectra[0].path).parent / "output"
         out.mkdir(exist_ok=True)
@@ -381,7 +478,7 @@ class NoiseTab(QWidget):
                          [("f", "Hz", "", cr["f"]), ("ratio", "", lab, cr["ratio"]), ("dratio", "", "", cr["ratio_err"]),
                           ("diff", "1/Hz" if norm else "V^2/Hz", "", cr["diff"]), ("ddiff", "", "", cr["diff_err"])])
             saved.append(out / f"{base}_ratio_{safe}.csv")
-        self.plot.figure.savefig(out / f"{base}.png", dpi=150)
+        self.plot.figure.savefig(out / f"{base}.png", dpi=self.export.dpi())
         saved.append(out / f"{base}.png")
         for sp in self.spectra:
             from matplotlib.figure import Figure

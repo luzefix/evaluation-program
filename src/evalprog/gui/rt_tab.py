@@ -7,18 +7,20 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
-                               QPushButton, QSplitter, QWidget)
+from PySide6.QtWidgets import QCheckBox, QPushButton, QSplitter, QTabWidget, QWidget
 
 from evalprog.core.rt import analysis as rta
 from evalprog.core.rt.io import load_rt
 
 from evalprog.db.store import Curve, Measurement, Result
 
+from evalprog.core.export import now, safe_name, write_frame, write_origin
+
+from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair, remember, tab_page
 from .db_widgets import SaveToDB, file_date
 from .rt_fit_panel import RTFitPanel
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, open_files,
-                      save_file, scroll_panel, show_error, spin)
+                      scroll_panel, show_error, spin)
 
 RESULT_NAMES = {0: ["Tc_onset", "Tc_mid", "Tc_zero", "Tc_onset_tangent", "dTc"],
                 1: ["T_feature1", "T_feature2", "T_feature3", "T_feature4", None]}
@@ -37,28 +39,15 @@ class RTTab(QWidget):
 
     def _build(self):
         panel, lay = scroll_panel()
-        self.btn_add = QPushButton("Add files …")
-        self.btn_add.clicked.connect(self.on_add)
-        self.btn_clear = QPushButton("Clear")
-        self.btn_clear.clicked.connect(self.on_clear)
-        lay.addWidget(hbox(self.btn_add, self.btn_clear))
-        self.list = QListWidget()
-        self.list.setMinimumHeight(140)
+        self.log_box = LogPanel()
+        self.log = self.log_box.log
+        self.files = FileListGroup(self.on_add, self.on_remove, self.on_clear, checkable=True,
+                                   hint="Ticked curves are plotted in the Preview; the highlighted one is "
+                                        "analysed and saved.")
+        self.list = self.files.list
         self.list.itemChanged.connect(lambda *_: self.redraw())
         self.list.currentItemChanged.connect(lambda *_: self.redraw())
-        lay.addWidget(info_label("Tick curves to plot; the selected (highlighted) one is analysed."))
-        lay.addWidget(self.list)
-
-        self.ed_name = QLineEdit()
-        self.ed_name.setPlaceholderText("sample name")
-        self.cb_branch = combo(["all", "cooling", "warming"])
-        self.cb_qty = combo(QUANTITIES)
-        self.chk_d2 = QCheckBox("show d²/dT² instead of d/dT")
-        for w in (self.cb_branch, self.cb_qty):
-            w.currentIndexChanged.connect(self.redraw)
-        self.chk_d2.toggled.connect(self.redraw)
-        lay.addWidget(group("Display", [("Sample", self.ed_name), ("Branch", self.cb_branch),
-                                        ("Quantity", self.cb_qty), self.chk_d2]))
+        lay.addWidget(self.files.group)
 
         self.cb_geom = combo(["bar (L, w)", "van der Pauw", "none"])
         self.sp_t = spin(20.0, 0, 1e6, 2, 1, " nm")
@@ -70,9 +59,10 @@ class RTTab(QWidget):
             w.valueChanged.connect(self.redraw)
         self.cb_geom.currentIndexChanged.connect(self.redraw)
         self.cb_unit.currentIndexChanged.connect(self.redraw)
-        lay.addWidget(group("Geometry", [("Type", self.cb_geom), ("Thickness t", self.sp_t),
-                                         ("Length L (V contacts)", self.sp_L), ("Width w", self.sp_w),
-                                         ("vdP factor f", self.sp_f), ("ρ unit", self.cb_unit)]))
+        lay.addWidget(group("2  Sample && geometry", [
+            ("Type", self.cb_geom), ("Thickness t", self.sp_t), ("Length L (V contacts)", self.sp_L),
+            ("Width w", self.sp_w), ("vdP factor f", self.sp_f), ("ρ unit", self.cb_unit),
+            info_label("optional – for ρ and R_sheet")]))
 
         self.cb_mode = combo(MODES)
         self.sp_win = spin(1.0, 0.01, 100, 2, 0.1, " K")
@@ -83,15 +73,15 @@ class RTTab(QWidget):
         self.sp_low = spin(10, 0.1, 99, 1, 1, " %")
         self.sp_zero = spin(1, 0.001, 50, 3, 0.5, " %")
         self.sp_rrr_hi = spin(300, 1, 1000, 1, 1, " K")
-        self.btn_run = QPushButton("Analyse selected curve")
+        self.btn_run = QPushButton("▶  Analyse highlighted curve")
         self.btn_run.clicked.connect(self.on_analyse)
         self.lbl_res = info_label("")
-        lay.addWidget(group("Analysis", [
+        lay.addWidget(group("3  Evaluation", [
             ("Type", self.cb_mode), ("Derivative window", self.sp_win),
             ("T range", hbox(self.sp_tmin, self.sp_tmax)),
             ("SC: onset / low / zero", hbox(self.sp_on, self.sp_low, self.sp_zero)),
-            ("RRR: T_high", self.sp_rrr_hi), self.btn_run, self.lbl_res]))
-        lay.addWidget(info_label("Click in the plot to set a manual marker temperature."))
+            ("RRR: T_high", self.sp_rrr_hi), self.btn_run, self.lbl_res,
+            info_label("Click in the Preview plot to set a manual marker temperature.")]))
 
         self.btn_save_data = QPushButton("Save curve (.csv)")
         self.btn_save_data.clicked.connect(self.on_save_data)
@@ -99,32 +89,136 @@ class RTTab(QWidget):
         self.btn_save_res.clicked.connect(self.on_save_results)
         self.btn_save_fig = QPushButton("Save figure (.png)")
         self.btn_save_fig.clicked.connect(self.on_save_fig)
-        self.grp_export = group("Export", [self.btn_save_data, self.btn_save_res, self.btn_save_fig])
+        self.export = ExportGroup(self._out_folder, [self.btn_save_data, self.btn_save_res, self.btn_save_fig])
+        self.grp_export = self.export.group
         lay.addWidget(self.grp_export)
-        self.db = SaveToDB("R(T)", self.db_record, self, name_edit=self.ed_name)
-        self.db.group.setTitle("Database (sample name: see Display)")
+        self.db = SaveToDB("R(T)", self.db_record, self, figure=self._current_figure)
+        self.ed_name = self.db.ed_sample          # sample name (used for file names and the table)
         lay.addWidget(self.db.group)
         self.analysed = {}     # (dataset, channel) -> {"values": {...}, "mode": str, "branch": str}
 
-        right = QSplitter(Qt.Vertical)
+        # ---- right: Preview (plot, results, fits) | Comparison, log below
+        self.cb_branch = combo(["all", "cooling", "warming"])
+        self.cb_qty = combo(QUANTITIES)
+        self.chk_d2 = QCheckBox("show d²/dT² instead of d/dT")
+        for w in (self.cb_branch, self.cb_qty):
+            w.currentIndexChanged.connect(self.redraw)
+        self.chk_d2.toggled.connect(self.redraw)
         self.plot = PlotWidget(figsize=(9, 7))
         self.ax1 = self.plot.figure.add_subplot(211)
         self.ax2 = self.plot.figure.add_subplot(212, sharex=self.ax1)
         self.plot.canvas.mpl_connect("button_press_event", self._on_click)
-        right.addWidget(self.plot)
         self.table = ResultsTable(["Sample", "Curve", "Branch", "Type", "T1 (K)", "T2 (K)", "T3 (K)",
                                    "T4 (K)", "ΔT (K)", "RRR", "ρ(300 K)", "Details"])
-        right.addWidget(self.table)
+        prev = QSplitter(Qt.Vertical)
+        prev.addWidget(tab_page([hbox("Branch", self.cb_branch, "Quantity", self.cb_qty, self.chk_d2)], self.plot))
+        prev.addWidget(self.table)
         # model fits over selectable T ranges (own module; results go into db_record)
         self.fit_panel = RTFitPanel(self)
         lay.insertWidget(lay.indexOf(self.grp_export), self.fit_panel.group)
-        right.addWidget(self.fit_panel.table)
+        prev.addWidget(self.fit_panel.table)
         self.db.elab_rows = self.fit_panel.wrap_elab_rows(self.db.elab_rows)
-        right.setSizes([600, 150, 150])
-        main = QHBoxLayout(self)
-        main.addWidget(panel)
-        main.addWidget(right, 1)
+        prev.setSizes([600, 150, 150])
+
+        self.cb_cmp_branch = combo(["all", "cooling", "warming"])
+        self.cb_cmp_qty = combo(QUANTITIES)
+        self.chk_cmp_der = QCheckBox("derivative d/dT below")
+        self.chk_cmp_der.setChecked(True)
+        self.cmp = ComparisonPanel(self._cmp_curves, self.log, self.export.dpi,
+                                   params={"B": "field", "I": "current"},
+                                   legend_fields={"file": "file name", "channel": "signal (channel)",
+                                                  "B": "field", "I": "current"},
+                                   right_signals=[], default_param="idx", name="RT_comparison",
+                                   legend_checked=("file", "channel"),
+                                   data_page=pair([("Quantity", self.cb_cmp_qty), ("Branch", self.cb_cmp_branch)],
+                                                  [("", self.chk_cmp_der)]))
+        for w in (self.cb_cmp_branch, self.cb_cmp_qty):
+            w.currentIndexChanged.connect(self.cmp.replot)
+        self.chk_cmp_der.toggled.connect(self.cmp.replot)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(prev, "Preview")
+        self.tabs.addTab(self.cmp, "Comparison")
+        analysis_layout(self, panel, self.tabs, self.log_box)
         self.last = None
+        remember("rt", {"geom": self.cb_geom, "t": self.sp_t, "L": self.sp_L, "w": self.sp_w, "f": self.sp_f,
+                        "unit": self.cb_unit, "win": self.sp_win, "rrr": self.sp_rrr_hi})
+
+    def _current_figure(self):
+        return self.cmp.figure if self.tabs.currentWidget() is self.cmp else self.plot.figure
+
+    def _out_folder(self):
+        it = self.list.currentItem()
+        if it is None:
+            return None
+        return output_dir(self.datasets[it.data(Qt.UserRole)[0]].path)
+
+    def _refresh_cmp(self):
+        items, names = [], []
+        for di, d in enumerate(self.datasets):
+            if d is None:
+                continue
+            for ci, ch in enumerate(d.channels):
+                items.append(((di, ci), f"{Path(d.path).name} | {ch.name}"))
+                names.append(ch.name)
+        self.cmp.set_items(items)
+        self.cmp.controls.set_right_signals(list(dict.fromkeys(names)))
+
+    @staticmethod
+    def _field_T(d):
+        if d.field_oe is None:
+            return None
+        v = np.asarray(d.field_oe, float)
+        return float(np.nanmean(v)) / 1e4 if np.isfinite(v).any() else None
+
+    def _cmp_curves(self, keys, param, right_sig):
+        """Comparison: all marked channels, colour by field / current / index."""
+        q, br = self.cb_cmp_qty.currentIndex(), self.cb_cmp_branch.currentText()
+        win = self.sp_win.value()
+        curves, right, skipped, unit, first = [], [], [], "", None
+        for di, ci in keys:
+            d = self.datasets[di]
+            c = self._curve(di, ci, br, q)
+            if c is None or c[0].size < 6:
+                skipped.append(f"{Path(d.path).name} | {d.channels[ci].name}: no data in branch '{br}'")
+                continue
+            T, y, label, unit = c
+            o = np.argsort(T)
+            B = self._field_T(d)
+            I = d.current_A * 1e6 if getattr(d, "current_A", None) else None
+            parts = {"file": Path(d.path).stem, "channel": d.channels[ci].name}
+            if B is not None:
+                parts["B"] = f"{B:.3g} T"
+            if I is not None:
+                parts["I"] = f"{I:.3g} µA"
+            p = {"B": B, "I": I}.get(param)
+            if param != "idx" and p is not None:
+                parts["param"] = parts.get(param, f"{p:g}")
+            der = None
+            if self.chk_cmp_der.isChecked():
+                try:
+                    g, _ys, d1, _d2 = rta.derivatives(T, y, win)
+                    der = (g, d1)
+                except ValueError:
+                    pass
+            curves.append({"x": T[o], "y": y[o], "p": p, "parts": parts, "name": label, "der": der})
+            first = first or d.path
+            if right_sig:
+                cj = next((j for j, ch in enumerate(d.channels) if ch.name == right_sig), None)
+                rc = self._curve(di, cj, br, q) if cj is not None else None
+                if rc is not None:
+                    o2 = np.argsort(rc[0])
+                    right.append({"x": rc[0][o2], "y": rc[1][o2], "unit": rc[3]})
+        if not curves:
+            raise ValueError("None of the marked curves has data (see log).")
+        qname = QUANTITIES[q].split(" (")[0]
+        spec = {"curves": curves, "xlabel": "T (K)", "ylabel": f"{qname} ({unit})", "skipped": skipped,
+                "param_units": {"B": "T", "I": "µA"}, "path": first,
+                "columns": ("Temperature", "K", qname, unit),
+                "deriv_label": f"d/dT ({unit}/K, ±{win:g} K)" if self.chk_cmp_der.isChecked() else None,
+                "title": self.ed_name.text().strip()}
+        if right:
+            spec["right"] = {"curves": right, "ylabel": f"{right_sig} ({right[0]['unit']})"}
+        return spec
 
     # --------------------------------------------------------------- data
     def on_add(self):
@@ -134,6 +228,9 @@ class RTTab(QWidget):
             self.add_file(p)
 
     def add_file(self, path):
+        if any(str(d.path) == str(path) for d in self.datasets):
+            self.log(f"Already loaded: {Path(path).name}")
+            return
         try:
             d = load_rt(path)
         except Exception as exc:
@@ -141,29 +238,57 @@ class RTTab(QWidget):
             return
         self.datasets.append(d)
         di = len(self.datasets) - 1
-        self.list.blockSignals(True)
         for ci, ch in enumerate(d.channels):
-            it = QListWidgetItem(f"{Path(path).name} | {ch.name}")
-            it.setData(Qt.UserRole, (di, ci))
-            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-            it.setCheckState(Qt.Checked if ci == 0 else Qt.Unchecked)
-            self.list.addItem(it)
-        self.list.blockSignals(False)
+            self.files.add_item(f"{Path(path).name} | {ch.name}", (di, ci), checked=ci == 0)
         if self.list.currentRow() < 0:
             self.list.setCurrentRow(0)
         if not self.ed_name.text():
             self.db.set_source(path)
         if not self.ed_name.text():
             self.ed_name.setText(Path(path).stem)
+        self.log(f"Loaded {Path(path).name}: {d.source}, {len(d.channels)} channel(s), "
+                 f"{np.nanmin(d.temperature):.2f}…{np.nanmax(d.temperature):.2f} K, {len(d.temperature)} points")
+        self._refresh_cmp()
+        self.redraw()
+
+    def on_remove(self, rows):
+        """Remove the files of the marked curves (all their channels)."""
+        drop = {self.list.item(r).data(Qt.UserRole)[0] for r in rows if self.list.item(r) is not None}
+        if not drop:
+            return
+        keep = [i for i in range(len(self.datasets)) if i not in drop]
+        remap = {old: new for new, old in enumerate(keep)}
+        checked = {self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())
+                   if self.list.item(i).checkState() == Qt.Checked}
+        for i in sorted(drop):
+            self.log(f"Removed {Path(self.datasets[i].path).name}")
+        self.datasets = [self.datasets[i] for i in keep]
+        self.analysed = {(remap[di], ci): v for (di, ci), v in self.analysed.items() if di in remap}
+        fp = self.fit_panel
+        idx = [i for i, k in enumerate(fp.keys) if k[0] in remap]
+        fp.fits[:], fp.colors[:] = [fp.fits[i] for i in idx], [fp.colors[i] for i in idx]
+        fp.keys[:] = [(remap[fp.keys[i][0]], fp.keys[i][1]) for i in idx]
+        fp._refresh()
+        self.files.clear()
+        for di, d in enumerate(self.datasets):
+            old = keep[di]
+            for ci, ch in enumerate(d.channels):
+                self.files.add_item(f"{Path(d.path).name} | {ch.name}", (di, ci), checked=(old, ci) in checked)
+        if self.list.count():
+            self.list.setCurrentRow(0)
+        self.last = None
+        self._refresh_cmp()
         self.redraw()
 
     def on_clear(self):
-        self.list.clear()          # first: clearing emits signals that still read the datasets
+        self.files.clear()         # first: clearing emits signals that still read the datasets
         self.datasets.clear()
+        self.analysed.clear()
         self.last = None
         if getattr(self, "fit_panel", None) is not None:
             self.fit_panel.clear()
         self.marker = None
+        self._refresh_cmp()
         self.redraw()
 
     def geometry(self):
@@ -171,9 +296,9 @@ class RTTab(QWidget):
         return rta.Geometry(kind=kind, thickness_nm=self.sp_t.value(), length_um=self.sp_L.value(),
                             width_um=self.sp_w.value(), vdp_f=self.sp_f.value())
 
-    def convert(self, ch, T, y):
+    def convert(self, ch, T, y, q=None):
         """Apply the selected quantity (R, rho, R_sheet, normalised). Returns (y, unit)."""
-        q = self.cb_qty.currentIndex()
+        q = self.cb_qty.currentIndex() if q is None else q
         unit = ch.unit
         if ch.kind == "R" and ch.unit == "Ohm":
             g = self.geometry()
@@ -193,11 +318,13 @@ class RTTab(QWidget):
     def curve(self, item, branch=None):
         """(T, y, label, unit) for a list item, branch- and quantity-converted."""
         di, ci = item.data(Qt.UserRole)
+        return self._curve(di, ci, branch or self.cb_branch.currentText(), None, item.text())
+
+    def _curve(self, di, ci, b, q=None, label=None):
         d = self.datasets[di]
         ch = d.channels[ci]
         T = d.temperature
-        y, unit = self.convert(ch, T, ch.values)
-        b = branch or self.cb_branch.currentText()
+        y, unit = self.convert(ch, T, ch.values, q)
         if b != "all":
             br = rta.split_branches(T, y, d.time)
             if b not in br:
@@ -206,7 +333,7 @@ class RTTab(QWidget):
         else:
             ok = np.isfinite(T) & np.isfinite(y)
             T, y = T[ok], y[ok]
-        return T, y, item.text(), unit
+        return T, y, label or f"{Path(d.path).name} | {ch.name}", unit
 
     # --------------------------------------------------------------- plot
     def redraw(self):
@@ -369,6 +496,8 @@ class RTTab(QWidget):
         self.analysed[(di, ci)] = {"values": vals, "mode": MODES[mode], "branch": self.cb_branch.currentText(),
                                    "rho_unit": self.cb_unit.currentText()}
         self.lbl_res.setText(txt)
+        self.log(f"Analysis {label} ({MODES[mode]}, {self.cb_branch.currentText()}): "
+                 + txt.replace("<br>", "; "))
         self.results.append(row)
         self.table.set_rows(self.results)
         self.redraw()
@@ -376,13 +505,14 @@ class RTTab(QWidget):
 
     # --------------------------------------------------------------- export
     def _base(self):
+        """<data folder>/output/RT_<sample> – all exports go to the output folder (as R(H))."""
         it = self.list.currentItem()
         if it is None:
             return Path.home() / "rt"
         di, _ = it.data(Qt.UserRole)
         p = self.datasets[di].path
         name = self.ed_name.text().strip() or p.stem
-        return p.parent / f"RT_{name}"
+        return output_dir(p) / f"RT_{name}"
 
     def on_save_data(self):
         it = self.list.currentItem()
@@ -392,23 +522,17 @@ class RTTab(QWidget):
         if c is None:
             return
         T, y, label, unit = c
-        p = save_file(self, "Save curve", f"{self._base()}.csv", "CSV (*.csv)")
-        if not p:
-            return
+        p = f"{self._base()}_{safe_name(label.split(' | ')[-1])}.csv"
         g, ys, d1, d2 = rta.derivatives(T, y, self.sp_win.value())
         o = np.argsort(T)
-        df = pd.DataFrame({"T": T[o], "y": y[o]})
-        dd = pd.DataFrame({"T_grid": g, "y_smooth": ys, "dy_dT": d1, "d2y_dT2": d2})
-        out = pd.concat([df, dd], axis=1)
-        geom = self.geometry()
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(f"# sample: {self.ed_name.text()}\n# curve: {label}\n# quantity: {self.cb_qty.currentText()} [{unit}]\n")
-            f.write(f"# geometry: {geom}\n# branch: {self.cb_branch.currentText()}\n")
-            f.write(f"# derivative window: {self.sp_win.value()} K\n")
-            # Origin: long name, unit row
-            f.write(",".join(["Temperature", self.cb_qty.currentText(), "Temperature", "smoothed", "d/dT", "d2/dT2"]) + "\n")
-            f.write(",".join(["K", unit, "K", unit, f"{unit}/K", f"{unit}/K^2"]) + "\n")
-            out.to_csv(f, index=False, header=False)
+        qn = self.cb_qty.currentText().split(" (")[0]
+        meta = {"Content": "R(T) curve", "Evaluated": now(), "Sample": self.ed_name.text(), "Curve": label,
+                "Geometry": str(self.geometry()), "Branch": self.cb_branch.currentText(),
+                "Derivative window": f"{self.sp_win.value()} K"}
+        write_origin(p, meta, [("Temperature", "K", label, T[o]), (qn, unit, label, y[o]),
+                               ("Temperature (grid)", "K", "", g), (f"{qn} smoothed", unit, label, ys),
+                               (f"d{qn}/dT", f"{unit}/K", label, d1), (f"d2{qn}/dT2", f"{unit}/K2", label, d2)])
+        self.log(f"Curve saved: {p}")
         self.db.attach(p, "curve csv")
 
     def db_record(self) -> Measurement:
@@ -446,14 +570,17 @@ class RTTab(QWidget):
     def on_save_results(self):
         if not self.results:
             return
-        p = save_file(self, "Save results", f"{self._base()}_results.csv", "CSV (*.csv)")
-        if p:
-            pd.DataFrame(self.results, columns=self.table.columns).to_csv(p, index=False)
-            self.db.attach(p, "results csv")
+        p = f"{self._base()}_results.csv"
+        write_frame(p, {"Content": "R(T) analysis results", "Evaluated": now()},
+                    pd.DataFrame(self.results, columns=self.table.columns))
+        self.log(f"Results saved: {p}")
+        self.db.attach(p, "results csv")
 
     def on_save_fig(self):
-        p = save_file(self, "Save figure", f"{self._base()}.png", "PNG (*.png);;PDF (*.pdf)")
-        if p:
-            self.plot.figure.savefig(p, dpi=300)
-            if self.list.currentItem() is not None:
-                self.db.attach(p, "figure")
+        if self.list.currentItem() is None:
+            return
+        fig = self._current_figure()
+        p = f"{self._base()}{'_comparison' if fig is not self.plot.figure else ''}.png"
+        fig.savefig(p, dpi=self.export.dpi())
+        self.log(f"Figure saved: {p}")
+        self.db.attach(p, "figure")

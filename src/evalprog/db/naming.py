@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 # tokens that look like sample names but are measurement types / instruments
-STOPWORDS = {"XRD", "XRC", "RSM", "AFM", "RT", "RH", "MPMS", "PPMS", "ETO", "VSM", "TEM", "SEM", "EDX", "FIB",
+STOPWORDS = {"XRD", "XRC", "RSM", "AFM", "RT", "RH", "MPMS", "NOISE", "PPMS", "ETO", "VSM", "TEM", "SEM", "EDX", "FIB",
              "XRR", "HR", "OMEGA", "PHI", "SCAN", "MAP", "SPM", "LVM", "RUN", "T", "H", "K"}
 
 PATTERN = re.compile(r"(?<![A-Za-z0-9])([A-Z]{2,10})(\d{1,4})([a-z]?)(?![0-9A-Za-z])")

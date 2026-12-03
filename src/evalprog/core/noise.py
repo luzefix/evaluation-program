@@ -647,7 +647,7 @@ def compare(a: tuple, b: tuple, f1, f2, nbins=40) -> dict:
 
 
 def _origin(path, meta, columns):
-    from .harmonics import write_origin
+    from .export import write_origin
     write_origin(path, meta, columns)
 
 

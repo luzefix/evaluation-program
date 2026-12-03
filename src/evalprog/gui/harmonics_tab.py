@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QHBoxLayout,
                                QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar,
                                QLineEdit, QPushButton, QRadioButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
@@ -20,6 +20,7 @@ from evalprog.core import harmonics as hh
 
 from evalprog.db.store import Curve, Measurement, Result
 
+from .common import form, legend_menu, pair
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, combo, group, hbox, info_label, ispin, open_files, scroll_panel,
                       settings, show_error, spin)
@@ -29,52 +30,13 @@ def _pick(mapping: dict, label: str, default: str) -> str:
     return next((k for k, v in mapping.items() if v == label), default)
 
 
-def _form(*rows):
-    """Page of a settings tab: rows of (label, widget, widget, ...)."""
-    w = QWidget()
-    f = QFormLayout(w)
-    f.setContentsMargins(6, 4, 6, 4)
-    f.setVerticalSpacing(3)
-    for label, *ws in rows:
-        f.addRow(label, ws[0] if len(ws) == 1 else hbox(*ws))
-    return w
-
-
-def _pair(*cols):
-    """Form columns side by side (keeps the settings tabs low)."""
-    w = QWidget()
-    h = QHBoxLayout(w)
-    h.setContentsMargins(0, 0, 0, 0)
-    for r in cols:
-        h.addWidget(_form(*r))
-    h.addStretch(1)
-    return w
+# layout helpers shared with the other tabs (gui/common.py)
+_form, _pair = form, pair
 
 
 def _legend_menu(button, on_change, fields=None):
     """Checkable menu 'Legend text' on a QToolButton. Returns (actions per field, action 'common')."""
-    from PySide6.QtGui import QAction
-    from PySide6.QtWidgets import QMenu, QToolButton
-    button.setText("Legend text")
-    button.setPopupMode(QToolButton.InstantPopup)
-    button.setToolTip("What the legend entries contain")
-    menu = QMenu(button)
-    acts = {}
-    for k, name in (fields or hh.LEGEND_FIELDS).items():
-        a = QAction(name, menu)
-        a.setCheckable(True)
-        a.setChecked(k == "param")
-        a.toggled.connect(on_change)
-        menu.addAction(a)
-        acts[k] = a
-    menu.addSeparator()
-    common = QAction("values common to all curves once at the top", menu)
-    common.setCheckable(True)
-    common.setChecked(True)
-    common.toggled.connect(on_change)
-    menu.addAction(common)
-    button.setMenu(menu)
-    return acts, common
+    return legend_menu(button, on_change, fields or hh.LEGEND_FIELDS)
 
 
 class HarmonicsTab(QWidget):

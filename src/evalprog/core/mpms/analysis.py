@@ -1,5 +1,5 @@
-"""MPMS analysis: sweep segmentation (implemented) and evaluation routines
-(prepared: signatures + TODO, raise ``NotImplementedError``).
+"""MPMS analysis: sweep segmentation, background subtraction, loop parameters,
+Curie-Weiss fit and ordering temperature.
 
 Segmentation
 ------------
@@ -268,81 +268,189 @@ def classify(T, H) -> str:
     return "mixed" if kinds else "M(t)"
 
 
-# ------------------------------------------------------------------ prepared (not implemented)
+# ------------------------------------------------------------------ background
 @dataclass
 class BackgroundResult:
     slope: float = float("nan")          # chi_bg in (y unit)/(x unit), e.g. emu/Oe
     offset: float = float("nan")
     h_range: tuple = (float("nan"), float("nan"))
     method: str = ""
+    ms: float = float("nan")             # half the offset between the positive and negative high-field part
+    slope_pos: float = float("nan")      # slopes of the two high-field parts alone (saturation check)
+    slope_neg: float = float("nan")
 
 
 def linear_background(H, m, h_min_abs: float, branches=None) -> BackgroundResult:
     """Diamagnetic / paramagnetic background of substrate and holder from the high-field
-    part of an M(H) loop: linear fit of m(H) for |H| >= ``h_min_abs`` (both polarities,
-    common slope, separate offsets per branch to keep the loop centred).
-
-    TODO: implement (np.polyfit on |H| >= h_min_abs, check saturation by comparing the
-    slopes of positive and negative high-field parts, return slope and residual)."""
-    raise NotImplementedError("Linear high-field background subtraction is not implemented yet.")
+    part of an M(H) loop: linear fit of m(H) for |H| >= ``h_min_abs`` with a common slope and
+    separate offsets for the positive and the negative field part (a saturated ferromagnet
+    gives +Ms / -Ms there). The slopes of both parts alone are returned to check saturation."""
+    H, m = np.asarray(H, float), np.asarray(m, float)
+    ok = np.isfinite(H) & np.isfinite(m)
+    pos, neg = ok & (H >= h_min_abs), ok & (H <= -h_min_abs)
+    if pos.sum() < 3 or neg.sum() < 3:
+        raise ValueError(f"Need at least 3 points with H >= +{h_min_abs:g} and H <= -{h_min_abs:g} "
+                         "(lower the minimum field or measure to higher field).")
+    sel = pos | neg
+    A = np.column_stack([H[sel], pos[sel].astype(float), neg[sel].astype(float)])
+    (a, b_pos, b_neg), *_ = np.linalg.lstsq(A, m[sel], rcond=None)
+    res = BackgroundResult(slope=float(a), offset=float((b_pos + b_neg) / 2), method="linear high-field",
+                           h_range=(float(h_min_abs), float(np.max(np.abs(H[sel])))), ms=float((b_pos - b_neg) / 2))
+    res.slope_pos = float(np.polyfit(H[pos], m[pos], 1)[0])
+    res.slope_neg = float(np.polyfit(H[neg], m[neg], 1)[0])
+    return res
 
 
 def subtract_background(H, m, bg: BackgroundResult):
-    """m - slope · H (- offset). TODO: implement together with :func:`linear_background`."""
-    raise NotImplementedError("Background subtraction is not implemented yet.")
+    """m - slope * H - offset (the offset only centres the loop vertically)."""
+    return np.asarray(m, float) - bg.slope * np.asarray(H, float) - (bg.offset if np.isfinite(bg.offset) else 0.0)
 
 
 def subtract_reference(x, m, x_ref, m_ref, scale: float = 1.0, mode: str = "interp"):
     """Subtract a reference measurement (bare substrate / empty holder) measured with the same
-    protocol: interpolate m_ref(x_ref) onto x and subtract ``scale`` × it (scale e.g. the ratio
-    of substrate masses or areas).
+    protocol: interpolate m_ref(x_ref) onto x and subtract ``scale`` x it (scale e.g. the ratio
+    of substrate masses or areas). Refuses if the x ranges do not overlap."""
+    x, m = np.asarray(x, float), np.asarray(m, float)
+    x_ref, m_ref = np.asarray(x_ref, float), np.asarray(m_ref, float)
+    ok = np.isfinite(x_ref) & np.isfinite(m_ref)
+    x_ref, m_ref = x_ref[ok], m_ref[ok]
+    if x_ref.size < 2:
+        raise ValueError("The reference has fewer than two valid points.")
+    o = np.argsort(x_ref)
+    x_ref, m_ref = x_ref[o], m_ref[o]
+    inside = (x >= x_ref[0]) & (x <= x_ref[-1])
+    if inside.mean() < 0.5:
+        raise ValueError(f"The reference covers {x_ref[0]:.4g} … {x_ref[-1]:.4g}, the data "
+                         f"{np.nanmin(x):.4g} … {np.nanmax(x):.4g}: no overlap.")
+    if mode == "nearest":
+        i = np.clip(np.searchsorted(x_ref, x), 0, x_ref.size - 1)
+        ref = m_ref[i]
+    else:
+        ref = np.interp(x, x_ref, m_ref)
+    return np.where(inside, m - scale * ref, np.nan)
 
-    TODO: implement (np.interp per branch, refuse if x ranges do not overlap)."""
-    raise NotImplementedError("Reference-measurement subtraction is not implemented yet.")
 
-
+# ------------------------------------------------------------------ loops
 @dataclass
 class LoopResult:
-    hc_plus: float = float("nan")        # coercive field of the descending / ascending branch
-    hc_minus: float = float("nan")
+    hc_plus: float = float("nan")        # zero crossing of the ascending branch (H > 0)
+    hc_minus: float = float("nan")       # zero crossing of the descending branch (H < 0)
     hc: float = float("nan")             # (hc_plus - hc_minus) / 2
     h_exchange_bias: float = float("nan")  # (hc_plus + hc_minus) / 2
-    mr_plus: float = float("nan")        # remanence (m at H = 0) of the down / up branch
-    mr_minus: float = float("nan")
+    mr_plus: float = float("nan")        # remanence (m at H = 0) of the descending branch
+    mr_minus: float = float("nan")       # ... of the ascending branch
     ms: float = float("nan")             # saturation from the high-field part
     squareness: float = float("nan")     # Mr / Ms
 
 
+def _crossings(x, y, level=0.0):
+    """x positions where y crosses ``level`` (linear interpolation between neighbours)."""
+    d = y - level
+    idx = np.where(d[:-1] * d[1:] < 0)[0]
+    return x[idx] - d[idx] * (x[idx + 1] - x[idx]) / (d[idx + 1] - d[idx])
+
+
 def loop_parameters(H, m, branches=None, n_interp: int = 3) -> LoopResult:
     """Coercive field, exchange bias, remanence, saturation and squareness of an M(H) loop
-    (after background subtraction).
+    (after background subtraction). ``branches``: per point 'down' / 'up' (else from the sign
+    of dH). Zero crossings by linear interpolation; m at H = 0 the same way; Ms from the
+    mean of |m| over the highest 10 % of |H|."""
+    H, m = np.asarray(H, float), np.asarray(m, float)
+    ok = np.isfinite(H) & np.isfinite(m)
+    H, m = H[ok], m[ok]
+    if H.size < 10:
+        raise ValueError("Too few points for a loop.")
+    if branches is None:
+        dH = np.gradient(H)
+        br = np.where(dH < 0, "down", "up")
+    else:
+        br = np.asarray(branches)[ok]
+    r = LoopResult()
+    for name in ("down", "up"):
+        sel = br == name
+        if sel.sum() < 4:
+            continue
+        h, y = H[sel], m[sel]
+        o = np.argsort(h)
+        h, y = h[o], y[o]
+        cross = _crossings(h, y)
+        # coercive field of this branch: the crossing closest to H = 0
+        hc = float(cross[np.argmin(np.abs(cross))]) if cross.size else float("nan")
+        mr = float(np.interp(0.0, h, y)) if h[0] <= 0 <= h[-1] else float("nan")
+        if name == "up":
+            r.hc_plus, r.mr_minus = hc, mr
+        else:
+            r.hc_minus, r.mr_plus = hc, mr
+    top = np.abs(H) >= 0.9 * np.max(np.abs(H))
+    r.ms = float(np.mean(np.abs(m[top])))
+    if np.isfinite(r.hc_plus) and np.isfinite(r.hc_minus):
+        r.hc = (r.hc_plus - r.hc_minus) / 2
+        r.h_exchange_bias = (r.hc_plus + r.hc_minus) / 2
+    if np.isfinite(r.mr_plus) and np.isfinite(r.mr_minus) and r.ms > 0:
+        r.squareness = ((r.mr_plus - r.mr_minus) / 2) / r.ms
+    return r
 
-    TODO: implement: per branch (down/up) find the zero crossing of m(H) by local linear
-    interpolation over ``n_interp`` points on each side -> Hc±; m at H = 0 -> Mr±;
-    Ms from the mean of the high-field plateau."""
-    raise NotImplementedError("Coercive field / remanence extraction is not implemented yet.")
 
-
+# ------------------------------------------------------------------ Curie-Weiss
 @dataclass
 class CurieWeissResult:
-    C: float = float("nan")              # Curie constant (emu K / (Oe ...)) in the units of chi
+    C: float = float("nan")              # Curie constant in the units of chi * K
     theta: float = float("nan")          # Weiss temperature (K)
     chi0: float = float("nan")           # temperature-independent part
     mu_eff: float = float("nan")         # effective moment (µB per formula unit) if n_fu given
     t_range: tuple = (float("nan"), float("nan"))
     r2: float = float("nan")
+    C_err: float = float("nan")
+    theta_err: float = float("nan")
+    chi0_err: float = float("nan")
 
 
 def curie_weiss_fit(T, chi, t_range, with_chi0: bool = True, n_fu_per_mol: float | None = None
                     ) -> CurieWeissResult:
     """Fit chi(T) = C / (T - theta) + chi0 in ``t_range`` (paramagnetic region).
     chi = M / H (molar or volume susceptibility, the caller chooses the normalisation).
-    mu_eff = sqrt(8 C) µB for C in emu K / (mol Oe).
+    mu_eff = sqrt(8 C) µB for C in emu K / (mol Oe); with ``n_fu_per_mol`` (f.u. per mole of
+    the normalisation unit) C is divided by it first."""
+    from scipy.optimize import curve_fit
+    T, chi = np.asarray(T, float), np.asarray(chi, float)
+    lo, hi = sorted(t_range)
+    sel = np.isfinite(T) & np.isfinite(chi) & (T >= lo) & (T <= hi)
+    if sel.sum() < 6:
+        raise ValueError(f"Only {int(sel.sum())} points in {lo:g} … {hi:g} K (need at least 6).")
+    t, y = T[sel], chi[sel]
+    # start values: straight line through 1/chi vs. T
+    slope, icpt = np.polyfit(t, 1.0 / y, 1)
+    C0 = 1.0 / slope if slope else 1.0
+    th0 = -icpt * C0
+    if with_chi0:
+        def f(T_, C, th, c0):
+            return C / (T_ - th) + c0
+        p0 = [C0, th0, 0.0]
+    else:
+        def f(T_, C, th):
+            return C / (T_ - th)
+        p0 = [C0, th0]
+    w = 1.0 / np.maximum(np.abs(y), 1e-30)           # relative weights
+    popt, pcov = curve_fit(f, t, y, p0=p0, sigma=1.0 / w, absolute_sigma=False, maxfev=20000)
+    err = np.sqrt(np.diag(pcov)) if np.all(np.isfinite(pcov)) else np.full(len(popt), np.nan)
+    fit = f(t, *popt)
+    ss_res, ss_tot = float(np.sum((y - fit) ** 2)), float(np.sum((y - y.mean()) ** 2))
+    C = float(popt[0])
+    r = CurieWeissResult(C=C, theta=float(popt[1]), chi0=float(popt[2]) if with_chi0 else 0.0,
+                         t_range=(float(t.min()), float(t.max())), r2=1 - ss_res / ss_tot if ss_tot else float("nan"),
+                         C_err=float(err[0]), theta_err=float(err[1]),
+                         chi0_err=float(err[2]) if with_chi0 else 0.0)
+    Cf = C / n_fu_per_mol if n_fu_per_mol else C
+    r.mu_eff = float(np.sqrt(8 * Cf)) if Cf > 0 else float("nan")
+    return r
 
-    TODO: implement (linear fit of 1/(chi - chi0) vs T as start, then scipy curve_fit)."""
-    raise NotImplementedError("Curie-Weiss fit is not implemented yet.")
+
+def curie_weiss_curve(r: CurieWeissResult, T):
+    T = np.asarray(T, float)
+    return r.C / (T - r.theta) + r.chi0
 
 
+# ------------------------------------------------------------------ ordering temperature
 @dataclass
 class TcResult:
     tc_inflection: float = float("nan")  # minimum of dM/dT
@@ -352,10 +460,31 @@ class TcResult:
 
 
 def transition_temperature(T, m, window_K: float = 2.0, zfc=None, fc=None) -> TcResult:
-    """Ordering temperature from M(T): inflection point (min dM/dT on a smoothed grid),
-    tangent extrapolation, and – if ZFC and FC branches are given as (T, m) tuples – the
-    irreversibility temperature (where |FC - ZFC| exceeds a threshold) and the ZFC peak.
-
-    TODO: implement; reuse evalprog.core.rt.analysis.derivatives for the smoothed
-    derivative (same windowed approach as the R(T) tab)."""
-    raise NotImplementedError("T_C determination from M(T) is not implemented yet.")
+    """Ordering temperature from M(T): inflection point (steepest slope of the smoothed curve),
+    tangent extrapolation to M = 0, and - if ZFC and FC are given as (T, m) tuples - the
+    irreversibility temperature (highest T where |FC - ZFC| exceeds 1 % of max |FC|) and the
+    ZFC maximum."""
+    from evalprog.core.rt.analysis import derivatives
+    r = TcResult()
+    T, m = np.asarray(T, float), np.asarray(m, float)
+    ok = np.isfinite(T) & np.isfinite(m)
+    if ok.sum() >= 8:
+        g, ys, d1, _d2 = derivatives(T[ok], m[ok], window_K)
+        i = int(np.argmax(np.abs(d1)))
+        r.tc_inflection = float(g[i])
+        if d1[i] != 0:
+            r.tc_extrapolated = float(g[i] - ys[i] / d1[i])
+    if zfc is not None and len(zfc[0]) >= 8:
+        tz, mz = np.asarray(zfc[0], float), np.asarray(zfc[1], float)
+        g, ys, _d1, _d2 = derivatives(tz[np.isfinite(tz) & np.isfinite(mz)], mz[np.isfinite(tz) & np.isfinite(mz)], window_K)
+        r.t_peak_zfc = float(g[int(np.argmax(ys))])
+        if fc is not None and len(fc[0]) >= 4:
+            tf, mf = np.asarray(fc[0], float), np.asarray(fc[1], float)
+            o = np.argsort(tf)
+            mf_on = np.interp(g, tf[o], mf[o], left=np.nan, right=np.nan)
+            diff = np.abs(mf_on - ys)
+            thr = 0.01 * np.nanmax(np.abs(mf_on))
+            above = np.where(np.isfinite(diff) & (diff > thr))[0]
+            if above.size:
+                r.t_irr = float(g[above.max()])
+    return r
