@@ -1554,14 +1554,20 @@ DEP_FITS = {"none": None, "linear: a + b·x": (0, 1), "proportional: b·x": (1,)
 _COEF = {0: "a", 1: "b", 2: "c", 3: "d"}
 
 
-def dep_fit(x: np.ndarray, y: np.ndarray, kind: str):
-    """Least-squares fit y = sum c_k x^k over the powers of DEP_FITS[kind].
+def dep_fit(x: np.ndarray, y: np.ndarray, kind: str, xlim: tuple | None = None):
+    """Least-squares fit y = sum c_k x^k over the powers of DEP_FITS[kind]; ``xlim`` = (lo, hi):
+    only the points with lo <= x <= hi are fitted (None for no limit on that side).
     Returns dict kind, powers, coef, err (1 sigma, NaN without enough points), r2, text; None if impossible."""
     powers = DEP_FITS.get(kind)
     if not powers:
         return None
     x, y = np.asarray(x, float), np.asarray(y, float)
     ok = np.isfinite(x) & np.isfinite(y)
+    lo, hi = xlim or (None, None)
+    if lo is not None:
+        ok &= x >= lo
+    if hi is not None:
+        ok &= x <= hi
     x, y = x[ok], y[ok]
     if len(x) < len(powers) or np.unique(x).size < len(powers):
         return None
@@ -1581,7 +1587,8 @@ def dep_fit(x: np.ndarray, y: np.ndarray, kind: str):
     parts = [f"{_COEF[k]} = {c:.4g}" + ("" if np.isnan(e) else f" ± {e:.2g}")
              for k, c, e in zip(powers, coef, err)]
     return {"kind": kind, "powers": list(powers), "coef": [float(c) for c in coef],
-            "err": [float(e) for e in err], "r2": r2, "text": ", ".join(parts)}
+            "err": [float(e) for e in err], "r2": r2, "text": ", ".join(parts),
+            "range": (float(x.min()), float(x.max())), "n_points": int(len(x)), "xlim": (lo, hi)}
 
 
 def dep_fit_eval(fit: dict, x: np.ndarray) -> np.ndarray:
@@ -1653,6 +1660,9 @@ def export_comparison(lc: dict, dpi: int = 200) -> str:
         if pf:
             dmeta[f"Fit {pf['kind']}"] = pf["text"] + (
                 "" if np.isnan(pf["r2"]) else f"; R² = {pf['r2']:.5f}")
+            if pf.get("xlim") and any(v is not None for v in pf["xlim"]):
+                dmeta["Fit range"] = (f"{pf['n_points']} points, {pname} = {pf['range'][0]:g} … "
+                                      f"{pf['range'][1]:g} {punit}").strip()
         write_origin(out_dir(first) / f"{base}_values.csv", dmeta,
                      [(pname, punit, "", dep["x"].to_numpy()), (ylabel, unit_o, where, dep["y"].to_numpy()),
                       ("B", "T", "", dep["B [Oe]"].to_numpy() / OE_PER_T), ("File", "", "", dep["File"].to_numpy())])
@@ -1996,7 +2006,8 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
             ax2.xaxis.set_major_formatter(ScalarFormatter())
             ax2.xaxis.set_minor_formatter(ScalarFormatter())
             if dep_fit_res:
-                xx = np.geomspace(x[ok].min(), x[ok].max(), 200) if ok.any() else np.array([])
+                a, b = dep_fit_res["range"]
+                xx = np.geomspace(a, b, 200) if a > 0 else np.array([])
                 yy = np.abs(dep_fit_eval(dep_fit_res, xx))     # |S| on log axes
                 ax2.loglog(xx[yy > 0], yy[yy > 0], "--", color="C2", label=dep_fit_res["kind"].split(":")[0])
             ax2.set_ylabel(f"|S| [{unit}]")
@@ -2005,10 +2016,16 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
             order = np.argsort(x)
             ax2.plot(x[order], y[order], "o" if dep_fit_res else "o-", color="C0", lw=1.2)
             if dep_fit_res:
-                xx = np.linspace(x.min(), x.max(), 200)
+                a, b = dep_fit_res["range"]
+                xx = np.linspace(x.min(), x.max(), 300)
+                inside = (xx >= a) & (xx <= b)
                 r2 = "" if np.isnan(dep_fit_res["r2"]) else f", R² = {dep_fit_res['r2']:.4f}"
-                ax2.plot(xx, dep_fit_eval(dep_fit_res, xx), "-", color="C3", lw=1.2,
+                ax2.plot(xx[inside], dep_fit_eval(dep_fit_res, xx[inside]), "-", color="C3", lw=1.2,
                          label=f"{dep_fit_res['kind']}{r2}" + chr(10) + dep_fit_res["text"])
+                if not inside.all():     # fit range only part of the data: extension dotted, range shaded
+                    yy = dep_fit_eval(dep_fit_res, xx)
+                    ax2.plot(np.where(inside, np.nan, xx), np.where(inside, np.nan, yy), ":", color="C3", lw=1.0)
+                    ax2.axvspan(a, b, color="C3", alpha=0.07, lw=0)
                 ax2.legend(fontsize=7)
             ax2.axhline(0, color="0.7", lw=0.8, zorder=0)
             ax2.set_ylabel(f"S [{unit}]")

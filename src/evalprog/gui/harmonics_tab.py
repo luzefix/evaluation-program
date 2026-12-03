@@ -254,6 +254,14 @@ class HarmonicsTab(QWidget):
         self.cb_dep_fit = combo(hh.DEP_FITS, "none")
         self.cb_dep_fit.setToolTip("Fit of the values vs. parameter in the right plot (result in the log)")
         self.cb_dep_fit.currentIndexChanged.connect(self._replot_compare)
+        self.chk_fit_lim = QCheckBox("only")
+        self.chk_fit_lim.setToolTip("Fit only the values with from <= parameter <= to "
+                                    "(units of the colour/x parameter, e.g. K or µA)")
+        self.sp_fit_lo = spin(0, -1e9, 1e9, 4, 1)
+        self.sp_fit_hi = spin(300, -1e9, 1e9, 4, 1)
+        self.chk_fit_lim.toggled.connect(self._replot_compare)
+        for w in (self.sp_fit_lo, self.sp_fit_hi):
+            w.editingFinished.connect(self._replot_compare)
         self.chk_right_plot = QCheckBox("Show right plot (values vs. parameter)")
         self.chk_right_plot.setChecked(True)
         self.chk_right_plot.setToolTip("Values vs. parameter (right plot); off: the left plot uses the whole width")
@@ -364,7 +372,9 @@ class HarmonicsTab(QWidget):
                                   [("Note", self.ed_legnote)]),
                              "Legend")
         self.tabs_cmp.addTab(pair([("", self.chk_right_plot), ("Value", self.rb_b0, self.sp_cmp_b0), ("", self.rb_max)],
-                                  [("Fit", self.cb_dep_fit), ("", self.chk_loglog)]),
+                                  [("Fit", self.cb_dep_fit),
+                                   ("Fit range", self.chk_fit_lim, "from", self.sp_fit_lo, "to", self.sp_fit_hi),
+                                   ("", self.chk_loglog)]),
                              "Values vs. parameter")
         self.tabs_cmp.setMaximumHeight(150)
         bv = QVBoxLayout()
@@ -1047,12 +1057,14 @@ class HarmonicsTab(QWidget):
         args = (curves, unit, ylabel, param, offset, self.cb_cmp_branch.currentText(), dep, fit, loglog, b0)
         kw = {"show_right": self.chk_right_plot.isChecked(), "style": self._cmp_style(),
               "title": hh.series_title([c["res"] for c in curves])}
+        xlim = (self.sp_fit_lo.value(), self.sp_fit_hi.value()) if self.chk_fit_lim.isChecked() else None
         pfit = hh.dep_fit(dep["x"].to_numpy(float), dep["y"].to_numpy(float),
-                          self.cb_dep_fit.currentText()) if len(dep) else None
+                          self.cb_dep_fit.currentText(), xlim) if len(dep) else None
         if pfit:
             kw["dep_fit_res"] = pfit
         elif self.cb_dep_fit.currentText() != "none":
-            self.log("  WARNING: fit not possible (too few values vs. parameter)")
+            self.log("  WARNING: fit not possible (too few values vs. parameter"
+                     + (" in the fit range)" if xlim else ")"))
         col2 = self.cb_cmp_sig2.currentText()
         comp2 = _pick(hh.COMPONENTS, self.cb_cmp_comp2.currentText(), comp)
         if col2 != "off" and (col2 != col or comp2 != comp):
@@ -1078,7 +1090,8 @@ class HarmonicsTab(QWidget):
             self.log(f"  power law |S| ∝ {pname}^n:  n = {fit['n']:.3f}{err}")
         if pfit:
             r2 = "" if np.isnan(pfit["r2"]) else f",  R² = {pfit['r2']:.5f}"
-            self.log(f"  fit {pfit['kind']} (x = {pname} [{punit}], S in {unit}):  {pfit['text']}{r2}")
+            rng = f", {pfit['n_points']} points {pfit['range'][0]:g}…{pfit['range'][1]:g} {punit}" if xlim else ""
+            self.log(f"  fit {pfit['kind']} (x = {pname} [{punit}], S in {unit}{rng}):  {pfit['text']}{r2}")
         Ts = [r.T_K for r in sel if r.T_K is not None]
         if param != "T" and Ts and max(Ts) - min(Ts) > 1.0:
             self.log(f"  Note: temperatures differ by {max(Ts) - min(Ts):.2f} K.")
