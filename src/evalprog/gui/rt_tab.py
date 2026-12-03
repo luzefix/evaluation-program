@@ -16,6 +16,7 @@ from evalprog.core.rt.io import load_rt
 from evalprog.db.store import Curve, Measurement, Result
 
 from .db_widgets import SaveToDB, file_date
+from .rt_fit_panel import RTFitPanel
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, open_files,
                       save_file, scroll_panel, show_error, spin)
 
@@ -98,7 +99,8 @@ class RTTab(QWidget):
         self.btn_save_res.clicked.connect(self.on_save_results)
         self.btn_save_fig = QPushButton("Save figure (.png)")
         self.btn_save_fig.clicked.connect(self.on_save_fig)
-        lay.addWidget(group("Export", [self.btn_save_data, self.btn_save_res, self.btn_save_fig]))
+        self.grp_export = group("Export", [self.btn_save_data, self.btn_save_res, self.btn_save_fig])
+        lay.addWidget(self.grp_export)
         self.db = SaveToDB("R(T)", self.db_record, self, name_edit=self.ed_name)
         self.db.group.setTitle("Database (sample name: see Display)")
         lay.addWidget(self.db.group)
@@ -113,7 +115,12 @@ class RTTab(QWidget):
         self.table = ResultsTable(["Sample", "Curve", "Branch", "Type", "T1 (K)", "T2 (K)", "T3 (K)",
                                    "T4 (K)", "ΔT (K)", "RRR", "ρ(300 K)", "Details"])
         right.addWidget(self.table)
-        right.setSizes([650, 200])
+        # model fits over selectable T ranges (own module; results go into db_record)
+        self.fit_panel = RTFitPanel(self)
+        lay.insertWidget(lay.indexOf(self.grp_export), self.fit_panel.group)
+        right.addWidget(self.fit_panel.table)
+        self.db.elab_rows = self.fit_panel.wrap_elab_rows(self.db.elab_rows)
+        right.setSizes([600, 150, 150])
         main = QHBoxLayout(self)
         main.addWidget(panel)
         main.addWidget(right, 1)
@@ -154,6 +161,8 @@ class RTTab(QWidget):
         self.list.clear()          # first: clearing emits signals that still read the datasets
         self.datasets.clear()
         self.last = None
+        if getattr(self, "fit_panel", None) is not None:
+            self.fit_panel.clear()
         self.marker = None
         self.redraw()
 
@@ -225,6 +234,8 @@ class RTTab(QWidget):
         self.ax2.set_xlabel("T (K)")
         for ax in (self.ax1, self.ax2):
             ax.grid(alpha=0.25)
+        if getattr(self, "fit_panel", None) is not None:
+            self.fit_panel.draw(self.ax1, self.ax2)
         self._draw_markers()
         self.plot.draw()
 
@@ -244,6 +255,8 @@ class RTTab(QWidget):
             self.ax1.legend(fontsize=7, loc="best")
 
     def _on_click(self, ev):
+        if self.fit_panel.picking():
+            return
         if ev.inaxes in (self.ax1, self.ax2) and ev.xdata is not None and \
                 self.plot.toolbar.mode == "":
             self.marker = float(ev.xdata)
@@ -412,10 +425,12 @@ class RTTab(QWidget):
                 unit = a["rho_unit"] if k.startswith("rho") else ("" if k.startswith("RRR") else "K")
                 res.append(Result(k, v, None, unit))
             res.append(Result("analysis", a["mode"]))
+        res += self.fit_panel.db_results((di, ci))
         g = self.geometry()
         settings = {"geometry": str(g), "thickness_nm": self.sp_t.value(), "channel": ch.name,
                     "source": d.source, "branch": a["branch"] if a else None,
-                    "derivative_window_K": self.sp_win.value()}
+                    "derivative_window_K": self.sp_win.value(),
+                    "fits": self.fit_panel.settings((di, ci)) or None}
         curves = [Curve(f"{ch.kind} ({ch.unit})", d.temperature, ch.values, "T (K)", f"{ch.kind} ({ch.unit})")]
         if ch.kind == "R" and ch.unit == "Ohm" and g.kind != "none":
             try:
@@ -424,6 +439,7 @@ class RTTab(QWidget):
                                     f"ρ ({self.cb_unit.currentText()})"))
             except ValueError:
                 pass
+        curves += self.fit_panel.db_curves((di, ci))
         return Measurement(sample="", technique="R(T)", raw_path=str(d.path), label=ch.name,
                            measured_at=file_date(d.path), settings=settings, results=res, curves=curves)
 
