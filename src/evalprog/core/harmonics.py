@@ -95,11 +95,11 @@ def curve_label(c: dict, param: str, fields) -> str:
     return ", ".join(curve_parts(c, param, fields).values()) or c["res"].path.stem
 
 
-def legend_labels(curves: list, param: str, fields, common_on_top: bool = True):
+def legend_labels(curves: list, param: str, fields, common_on_top: bool = True, params: dict | None = None):
     """Legend entries of all curves and the header line. With ``common_on_top`` a field that
     has the same value for every curve (e.g. one orientation) is shown once in the header
     instead of in every entry. Returns (labels, header)."""
-    parts = [curve_parts(c, param, fields) for c in curves]
+    parts = [curve_parts(c, param, fields, params) for c in curves]
     common = {}
     if common_on_top and len(curves) > 1:
         for f in fields:
@@ -111,13 +111,13 @@ def legend_labels(curves: list, param: str, fields, common_on_top: bool = True):
     return labels, ", ".join(common.values())
 
 
-def curve_parts(c: dict, param: str, fields) -> dict:
+def curve_parts(c: dict, param: str, fields, params: dict | None = None) -> dict:
     """Texts of the chosen legend fields of one curve: field -> text (missing values left out)."""
     res = c["res"]
     parts = {}
     for f in fields:
         if f == "param" and c.get("p") is not None and param != "idx":
-            name, unit = PARAMS[param]
+            name, unit = (params or PARAMS)[param]
             parts[f] = f"{c['p']:g} {unit}".strip()
         elif f == "orientation":
             o = getattr(res, "orientation", None)
@@ -175,6 +175,7 @@ PARAM_LABELS = {k: v[0] for k, v in PARAMS.items()}
 SERIES_LABELS = {k: v for k, v in PARAM_LABELS.items() if k != "idx"}
 HALL_MODELS = {"sat": "R₀·B + A·sgn(B)", "lin": "R₀·B only"}
 RT_QUANT = {"R": "R [Ω]", "rho": "ρ [µΩ cm]"}
+QUANTITIES_RT = {"V": "Voltage [V]", "R": "Resistance [Ω] (V / I)", "rho": "Resistivity [µΩ cm]"}
 BRANCHES = ("both", "down", "up")
 
 # matplotlib is not thread-safe: background plotting and GUI drawing are serialised.
@@ -696,6 +697,8 @@ class RTCurve:
     f_Hz: float | None = None
     table: bool = False
     meta: dict = field(default_factory=dict)
+    signals: dict = field(default_factory=dict)   # harmonic voltages [V] (column -> array, same order as T)
+    orientation: "Orientation | None" = None
 
     @property
     def key(self) -> str:
@@ -1107,7 +1110,7 @@ def symmetrize_steps(down: pd.DataFrame, up: pd.DataFrame, cols: list) -> pd.Dat
 # ============================================================
 # R(T) curves
 # ============================================================
-def make_rt(path, T, R, source, **kw) -> RTCurve:
+def make_rt(path, T, R, source, signals: dict | None = None, **kw) -> RTCurve:
     T = np.asarray(T, float)
     R = np.asarray(R, float)
     ok = np.isfinite(T) & np.isfinite(R)
@@ -1116,7 +1119,219 @@ def make_rt(path, T, R, source, **kw) -> RTCurve:
     T, R = T[order], R[order]
     if len(T) < 5 or np.ptp(T) <= 0:
         raise ValueError("Too few valid points in the R(T) curve.")
-    return RTCurve(path=Path(path), T=T, R=R, source=source, **kw)
+    sig = {c: np.asarray(v, float)[ok][order] for c, v in (signals or {}).items()}
+    return RTCurve(path=Path(path), T=T, R=R, source=source, signals=sig, **kw)
+
+
+# ---------------------------------------------------------------- R(T) comparison (all harmonics)
+RT_PARAMS = {"B": ("Field", "T"), "I": ("Current", "µA"), "f": ("Frequency", "Hz"),
+             "angle": ("Angle", "°"), "idx": ("Order", "")}
+RT_PARAM_LABELS = {k: v[0] for k, v in RT_PARAMS.items()}
+RT_NORMS = {"none": "none", "In": "÷ Iⁿ", "ref": "÷ S(T_ref)", "dref": "(S − S(T_ref))/S(T_ref) in %"}
+
+
+def rt_param_value(rt: RTCurve, key: str):
+    if key == "B":
+        return (rt.B_oe or 0.0) / OE_PER_T
+    if key == "I":
+        return rt.current_A * 1e6 if rt.current_A else None
+    if key == "f":
+        return rt.f_Hz
+    if key == "angle":
+        return rt.angle
+    return None
+
+
+def rt_signal(rt: RTCurve, col: str, quantity: str):
+    """Signal ``col`` (a harmonic voltage column) of an R(T) curve as V, R = V/I or rho.
+    Imported tables only have R (= 1st harmonic). Returns (y, unit)."""
+    I = rt.current_A
+    if col in rt.signals:
+        v = rt.signals[col]
+        if quantity == "V":
+            return v, "V"
+        if not I:
+            raise ValueError("no current known")
+        R = v / I
+    elif col == RE1:
+        if quantity == "V":
+            if not I:
+                raise ValueError("no current known – only R available")
+            return rt.R * I, "V"
+        R = rt.R
+    else:
+        raise ValueError("signal not present (imported table: only the 1st harmonic)")
+    if quantity == "R":
+        return R, "Ω"
+    if not rt.rho_factor:
+        raise ValueError("no sample dimensions – rho cannot be calculated")
+    return R * rt.rho_factor * RHO_OHM_M_TO_UOHM_CM, "µΩ cm"
+
+
+def rt_norm(T, y, unit, norm: str, n: float, I, T_ref: float):
+    if norm == "none":
+        return y, unit
+    if norm == "In":
+        if not I:
+            raise ValueError("no current known")
+        return y / I ** n, f"{unit}/A^{n:g}"
+    if T_ref < T.min() or T_ref > T.max():
+        raise ValueError(f"T_ref = {T_ref:g} K outside the curve ({T.min():.1f} … {T.max():.1f} K)")
+    y0 = float(np.interp(T_ref, T, y))
+    if not np.isfinite(y0) or y0 == 0:
+        raise ValueError("S(T_ref) is 0 – cannot normalise")
+    if norm == "ref":
+        return y / y0, "rel."
+    return 100.0 * (y - y0) / y0, "%"
+
+
+def build_rt_comparison(rts: list, col: str, quantity: str, norm: str, n: float, T_ref: float,
+                        param: str, window: float, deriv: bool = True):
+    """Curves for the R(T) comparison: dicts res (the RTCurve), T, y, p and, with ``deriv``,
+    the smoothed curve grid/val/der (local polynomial ±window)."""
+    curves, skipped, units = [], [], []
+    for k, rt in enumerate(rts):
+        try:
+            y, unit = rt_signal(rt, col, quantity)
+            y, unit = rt_norm(rt.T, y, unit, norm, n, rt.current_A, T_ref)
+        except ValueError as e:
+            skipped.append(f"{rt.label}: {e}")
+            continue
+        c = {"res": rt, "T": rt.T, "y": np.asarray(y, float),
+             "p": k + 1 if param == "idx" else rt_param_value(rt, param)}
+        if deriv:
+            c["grid"], c["val"], c["der"] = smooth_derivative(rt.T, c["y"], window)
+        curves.append(c)
+        units.append(unit)
+    return curves, " / ".join(dict.fromkeys(units)), skipped
+
+
+def rt_ylabel(col: str, quantity: str, norm: str) -> str:
+    q = {"V": "", "R": "R ", "rho": "ρ "}.get(quantity, "")
+    lab = f"{q}{short_name(col)}".strip()
+    return {"ref": f"{lab} / {lab}(T_ref)", "dref": f"Δ{lab}/{lab}(T_ref)"}.get(norm, lab)
+
+
+def plot_rt_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: str,
+                       style: dict | None = None, show_der: bool = True, show_raw: bool = True,
+                       offset: float = 0.0, right: dict | None = None, marks: list | None = None,
+                       title: str = "", window: float = 0.5):
+    """R(T) of several curves (any harmonic) in the style of the R(H) comparison: colour by a
+    parameter, legend with common values on top, optional second signal on a right y-axis and
+    the smoothed derivative dS/dT below. ``right``: dict curves, unit, ylabel."""
+    st = {**DEFAULT_STYLE, **(style or {})}
+    cmap = get_cmap(st["cmap"], st["reverse"])
+    ls, lw = LINESTYLES.get(st["ls"], "-"), float(st["lw"])
+    fig.clear()
+    if title:
+        fig.suptitle(title, fontsize=11)
+    if show_der:
+        ax1, axd = fig.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [1.6, 1]})
+    else:
+        ax1, axd = fig.add_subplot(), None
+    pname, punit = RT_PARAMS[param]
+    ps = np.array([c["p"] if c["p"] is not None else np.nan for c in curves], float)
+    use_cbar = np.isfinite(ps).sum() >= 2 and np.nanmax(ps) > np.nanmin(ps)
+    norm = Normalize(np.nanmin(ps), np.nanmax(ps)) if use_cbar else None
+
+    def color_of(k, n_all, cm=cmap):
+        if use_cbar and k < len(ps) and np.isfinite(ps[k]):
+            return cm(norm(ps[k]))
+        return cm(k / max(1, n_all - 1))
+
+    labels, common = legend_labels([{**c, "res": _RTLegend(c["res"])} for c in curves], param,
+                                   st["legend_fields"], st["legend_common"], params=RT_PARAMS)
+    head = "\n".join(t for t in (st["legend_note"], common) if t)     # legend title: note + common values
+    for k, c in enumerate(curves):
+        color = color_of(k, len(curves))
+        dy = k * offset
+        if show_raw or not show_der:
+            ax1.plot(c["T"], c["y"] + dy, ls if not show_der else ".", color=color,
+                     lw=lw, ms=1.5, alpha=1.0 if not show_der else 0.3,
+                     label=labels[k] if not show_der else None)
+        if show_der:
+            ax1.plot(c["grid"], c["val"] + dy, ls, color=color, lw=lw, label=labels[k])
+            axd.plot(c["grid"], c["der"], ls, color=color, lw=lw)
+    ax1.set_ylabel(f"{ylabel} [{unit}]" + (f"  (+ offset {offset:g})" if offset else ""))
+    ax1.grid(True, alpha=0.3)
+    if right and right.get("curves"):
+        axr = ax1.twinx()
+        rc = st["right_color"]
+        fixed = None if rc.startswith("map: ") else RIGHT_COLORS.get(rc)
+        cmap_r = get_cmap(rc[5:], st["right_reverse"]) if rc.startswith("map: ") else cmap
+        for k, c in enumerate(right["curves"]):
+            color = fixed if fixed is not None else color_of(k, len(right["curves"]), cmap_r)
+            axr.plot(c["T"], c["y"], ls, color=color, lw=0.6 * lw, alpha=0.55)
+        axr.set_ylabel(f"{right['ylabel']} [{right['unit']}]  (thin, right axis)")
+        if fixed is not None:
+            axr.yaxis.label.set_color(fixed)
+            axr.tick_params(axis="y", colors=fixed)
+    for T in marks or []:
+        for ax in (ax1, axd) if axd is not None else (ax1,):
+            ax.axvline(T, color="C3", ls="--", lw=0.8, alpha=0.5, zorder=0)
+    if axd is not None:
+        axd.set_ylabel(f"d/dT [{unit}/K]  (±{window:g} K)")
+        axd.set_xlabel("T [K]")
+        axd.grid(True, alpha=0.3)
+    else:
+        ax1.set_xlabel("T [K]")
+    if use_cbar:
+        sm = ScalarMappable(norm=norm, cmap=cmap)
+        sm.set_array([])
+        fig.colorbar(sm, ax=[ax1] + ([axd] if axd is not None else []),
+                     label=f"{pname} [{punit}]" if punit else pname, pad=0.01)
+    pos = LEGEND_POSITIONS.get(st["legend"], "best")
+    if pos is not None and (st["legend"] != "auto" or len(curves) <= 12):
+        kw = dict(loc="center left", bbox_to_anchor=(1.02, 0.5), borderaxespad=0) if pos == "outside" \
+            else dict(loc=pos)
+        leg = ax1.legend(fontsize=float(st["legend_size"]), ncol=1 if len(curves) <= 6 else 2,
+                         title=head or None, title_fontsize=float(st["legend_size"]), **kw)
+        if head:
+            leg.get_title().set_multialignment("left")
+    elif head:
+        ax1.text(0.02, 0.98, head, transform=ax1.transAxes, va="top", ha="left",
+                 fontsize=float(st["legend_size"]), bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.85))
+    if marks:
+        ax1.set_title("red dashed: temperatures of the loaded field sweeps", fontsize=9)
+
+
+class _RTLegend:
+    """Adapter so that the legend fields of the R(H) comparison work for R(T) curves
+    ('T' there = field B here)."""
+
+    def __init__(self, rt: RTCurve):
+        self._rt = rt
+        self.path = rt.path
+        self.orientation = rt.orientation
+        self.T_K = None
+        self.current_A = rt.current_A
+        self.f_Hz = rt.f_Hz
+        self.angle = rt.angle
+
+
+def export_rt_comparison(lc: dict, dpi: int = 200) -> str:
+    """CSV of the shown R(T) curves (smoothed, derivative) and the figure."""
+    curves, unit, ylabel = lc["curves"], lc["unit"], lc["ylabel"]
+    first = curves[0]["res"].path
+    base = f"RT_{safe_name(short_name(lc['col']))}_{lc['quantity']}_{stamp()}"
+    unit_o = unit.replace("Ω", "Ohm")
+    pname, punit = RT_PARAMS[lc["param"]]
+    meta = {"Content": f"R(T) comparison: {ylabel}", "Evaluated": now(), "Signal": lc["col"],
+            "Normalisation": RT_NORMS[lc["norm"]], "Parameter": f"{pname} [{punit}]" if punit else pname,
+            "Smoothing": f"local polynomial ±{lc['window']:g} K",
+            "Measurements": "; ".join(c["res"].path.name for c in curves)}
+    cols = []
+    for c in curves:
+        leg = c["res"].label
+        if "grid" in c:
+            cols += [(f"T ({c['res'].path.stem})", "K", "", c["grid"]), (ylabel, unit_o, leg, c["val"]),
+                     (f"d/dT {ylabel}", f"{unit_o}/K", leg, c["der"])]
+        else:
+            cols += [(f"T ({c['res'].path.stem})", "K", "", c["T"]), (ylabel, unit_o, leg, c["y"])]
+    write_origin(out_dir(first) / f"{base}_curves.csv", meta, cols)
+    save_figure(img_dir(first, "comparison") / f"{base}.png", dpi, plot_rt_comparison,
+                *lc["args"], **lc["kw"], figsize=(10, 7))
+    return base
 
 
 def load_rt_table(path: Path, col_T: int, col_R: int, rho_factor=None) -> RTCurve:
@@ -2196,7 +2411,9 @@ def process_rt(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=prin
     f_Hz, angle = frequency_of(header, df), column_mean(df, ANGLE_COL)
     rt = make_rt(path, df[TEMP_COL], df[RE1] / I, f"measurement file, R = ReZ1f / I (I = {I:.4e} A)",
                  B_oe=column_mean(df, FIELD_COL), angle=angle, current_A=I,
-                 rho_factor=rho_factor_from(s), f_Hz=f_Hz)
+                 rho_factor=rho_factor_from(s), f_Hz=f_Hz,
+                 signals={c: df[c].to_numpy(float) for c in VOLTAGE_COLS if c in df.columns},
+                 orientation=getattr(s, "orientation", None))
     j, j_src = current_density(I, header, s)
     meta = base_meta(path, "R(T) curve", header, s, I, j, j_src, f_Hz, angle)
     meta["Temperature [K]"] = f"{rt.T.min():.3f} … {rt.T.max():.3f}"

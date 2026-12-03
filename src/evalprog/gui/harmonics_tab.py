@@ -29,6 +29,54 @@ def _pick(mapping: dict, label: str, default: str) -> str:
     return next((k for k, v in mapping.items() if v == label), default)
 
 
+def _form(*rows):
+    """Page of a settings tab: rows of (label, widget, widget, ...)."""
+    w = QWidget()
+    f = QFormLayout(w)
+    f.setContentsMargins(6, 4, 6, 4)
+    f.setVerticalSpacing(3)
+    for label, *ws in rows:
+        f.addRow(label, ws[0] if len(ws) == 1 else hbox(*ws))
+    return w
+
+
+def _pair(*cols):
+    """Form columns side by side (keeps the settings tabs low)."""
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    for r in cols:
+        h.addWidget(_form(*r))
+    h.addStretch(1)
+    return w
+
+
+def _legend_menu(button, on_change, fields=None):
+    """Checkable menu 'Legend text' on a QToolButton. Returns (actions per field, action 'common')."""
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QMenu, QToolButton
+    button.setText("Legend text")
+    button.setPopupMode(QToolButton.InstantPopup)
+    button.setToolTip("What the legend entries contain")
+    menu = QMenu(button)
+    acts = {}
+    for k, name in (fields or hh.LEGEND_FIELDS).items():
+        a = QAction(name, menu)
+        a.setCheckable(True)
+        a.setChecked(k == "param")
+        a.toggled.connect(on_change)
+        menu.addAction(a)
+        acts[k] = a
+    menu.addSeparator()
+    common = QAction("values common to all curves once at the top", menu)
+    common.setCheckable(True)
+    common.setChecked(True)
+    common.toggled.connect(on_change)
+    menu.addAction(common)
+    button.setMenu(menu)
+    return acts, common
+
+
 class HarmonicsTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -154,33 +202,118 @@ class HarmonicsTab(QWidget):
                                hbox("Quantity", self.cb_quant, "Harmonic", self.cb_harm, "Data", self.cb_data, self.chk_err)], self.plot_prev)
 
     def _build_rt(self):
+        """R(T) curves compared like the R(H) comparison: any harmonic, colour by a parameter,
+        right y-axis, legend options, smoothed derivative below."""
+        from PySide6.QtWidgets import QToolButton
         self.list_rt = QListWidget()
         self.list_rt.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.list_rt.setMaximumHeight(110)
-        b_all, b_rem, b_imp = QPushButton("All"), QPushButton("Remove"), QPushButton("Import table …")
+        self.list_rt.setMinimumHeight(140)
+        b_all, b_none = QPushButton("All"), QPushButton("None")
+        b_rem, b_imp = QPushButton("Remove"), QPushButton("Import table …")
         b_all.clicked.connect(self.list_rt.selectAll)
+        b_none.clicked.connect(self.list_rt.clearSelection)
         b_rem.clicked.connect(self.on_rt_remove)
         b_imp.clicked.connect(self.on_rt_import)
+        b_imp.setToolTip("Two-column table T, R (only the 1st harmonic); columns below")
         self.sp_colT, self.sp_colR = ispin(1, 1, 100), ispin(2, 1, 100)
-        self.cb_rt_q = combo(hh.RT_QUANT.values())
+
+        rt_sig = [hh.RE1] + [c for c in hh.VOLTAGE_COLS if c != hh.RE1]
+        self.cb_rt_sig = combo(rt_sig, hh.RE1)
+        self.cb_rt_q = combo(hh.QUANTITIES_RT.values(), hh.QUANTITIES_RT["R"])
+        self.cb_rt_norm = combo(hh.RT_NORMS.values())
+        self.sp_rt_n = spin(1, -10, 10, 2, 1)
+        self.sp_rt_tref = spin(300, 0, 2000, 2, 1, " K")
+        self.sp_rt_off = spin(0, -1e12, 1e12, 6, 0)
+        self.cb_rt_sig2 = combo(["off"] + rt_sig)
+        self.cb_rt_col2 = combo(hh.RIGHT_COLORS, "as left")
+        self.chk_rt_col2_rev = QCheckBox("reversed")
+        self.cb_rt_param = combo(hh.RT_PARAM_LABELS.values(), hh.RT_PARAM_LABELS["B"])
+        self.cb_rt_cmap = combo(hh.COLORMAPS, "viridis")
+        self.chk_rt_cmap_rev = QCheckBox("reversed")
+        self.cb_rt_ls = combo(hh.LINESTYLES, "solid")
+        self.sp_rt_lw = spin(1.3, 0.2, 10, 1, 0.1)
+        self.chk_rt_raw = QCheckBox("measured points behind the smoothed curve")
+        self.chk_rt_raw.setChecked(True)
+        self.chk_rt_der = QCheckBox("derivative d/dT below")
+        self.chk_rt_der.setChecked(True)
         self.sp_rt_win = spin(0.5, 0.001, 100, 3, 0.1, " K")
+        self.sp_rt_win.setToolTip("Local polynomial fit ±window for the smoothed curve and d/dT")
         self.chk_rt_marks = QCheckBox("mark temperatures of the field sweeps")
         self.chk_rt_marks.setChecked(True)
+        self.cb_rt_legend = combo(hh.LEGEND_POSITIONS, "auto")
+        self.sp_rt_leg = spin(7, 3, 30, 1, 1)
+        self.ed_rt_legnote = QLineEdit()
+        self.ed_rt_legnote.setPlaceholderText("note, shown as title of the legend")
+        self.btn_rt_legtxt = QToolButton()
+        rt_fields = {k: ("field B" if k == "param" else v) for k, v in hh.LEGEND_FIELDS.items() if k != "T"}
+        rt_fields["param"] = "colour parameter"
+        self.act_rt_leg, self.act_rt_leg_common = _legend_menu(self.btn_rt_legtxt, self._replot_rt, rt_fields)
+        self.cb_rt_norm.currentIndexChanged.connect(self._sync_rt_norm)
+        self._sync_rt_norm()
+
+        for w in (self.cb_rt_sig, self.cb_rt_q, self.cb_rt_norm, self.cb_rt_sig2, self.cb_rt_col2, self.cb_rt_param,
+                  self.cb_rt_cmap, self.cb_rt_ls, self.cb_rt_legend):
+            w.currentIndexChanged.connect(self._replot_rt)
+        for w in (self.chk_rt_col2_rev, self.chk_rt_cmap_rev, self.chk_rt_raw, self.chk_rt_der, self.chk_rt_marks):
+            w.toggled.connect(self._replot_rt)
+        for w in (self.sp_rt_n, self.sp_rt_tref, self.sp_rt_off, self.sp_rt_lw, self.sp_rt_win, self.sp_rt_leg):
+            w.editingFinished.connect(self._replot_rt)
+        self.ed_rt_legnote.editingFinished.connect(self._replot_rt)
+
         b_plot, b_save = QPushButton("Plot"), QPushButton("Save")
         b_plot.clicked.connect(lambda: self.on_rt_plot(False))
         b_save.clicked.connect(lambda: self.on_rt_plot(True))
         self.plot_rt = PlotWidget()
+
+        tabs = QTabWidget()
+        tabs.addTab(_pair([("Signal", self.cb_rt_sig), ("Quantity", self.cb_rt_q)],
+                          [("Normalisation", self.cb_rt_norm, "n =", self.sp_rt_n), ("T_ref", self.sp_rt_tref),
+                           ("Offset per curve", self.sp_rt_off)]), "Data")
+        tabs.addTab(_pair([("Signal", self.cb_rt_sig2)], [("Colour", self.cb_rt_col2, self.chk_rt_col2_rev)]),
+                    "Right y-axis")
+        tabs.addTab(_pair([("Colour by", self.cb_rt_param), ("Colour map", self.cb_rt_cmap, self.chk_rt_cmap_rev)],
+                          [("Line", self.cb_rt_ls, "width", self.sp_rt_lw), ("", self.chk_rt_raw)]),
+                    "Lines && colours")
+        tabs.addTab(_pair([("Position", self.cb_rt_legend, "size", self.sp_rt_leg), ("Entries", self.btn_rt_legtxt)],
+                          [("Note", self.ed_rt_legnote)]), "Legend")
+        tabs.addTab(_pair([("", self.chk_rt_der), ("Smoothing ±", self.sp_rt_win)], [("", self.chk_rt_marks)]),
+                    "Derivative && marks")
+        tabs.setMaximumHeight(150)
+
         top = QWidget()
         h = QHBoxLayout(top)
         h.setContentsMargins(0, 0, 0, 0)
-        h.addWidget(self.list_rt, 1)
+        h.addWidget(self.list_rt, 3)
         v = QVBoxLayout()
-        for b in (b_all, b_rem, b_imp):
+        for b in (b_all, b_none, b_rem, b_imp):
             v.addWidget(b)
         v.addWidget(hbox("col. T", self.sp_colT, "R [Ω]", self.sp_colR))
+        v.addStretch(1)
         h.addLayout(v)
-        return self._tab([top, hbox("Quantity", self.cb_rt_q, "Smoothing dR/dT ±", self.sp_rt_win,
-                                    self.chk_rt_marks, b_plot, b_save)], self.plot_rt)
+        h.addWidget(tabs, 2, Qt.AlignTop)
+        bv = QVBoxLayout()
+        for b in (b_plot, b_save):
+            b.setMinimumHeight(32)
+            bv.addWidget(b)
+        bv.addStretch(1)
+        h.addLayout(bv)
+        split = QSplitter(Qt.Vertical)     # drag the handle to make the list larger
+        split.addWidget(top)
+        split.addWidget(self.plot_rt)
+        split.setChildrenCollapsible(False)
+        split.setStretchFactor(1, 1)
+        split.setSizes([260, 600])
+        self._last_rt = None
+        return split
+
+    def _sync_rt_norm(self, *_):
+        norm = _pick(hh.RT_NORMS, self.cb_rt_norm.currentText(), "none")
+        self.sp_rt_n.setEnabled(norm == "In")
+        self.sp_rt_tref.setEnabled(norm in ("ref", "dref"))
+
+    def _replot_rt(self, *_):
+        if getattr(self, "_last_rt", None) and self.rts:
+            self.on_rt_plot(False)
 
     def _build_heating(self):
         self.cb_heat_file = combo([])
@@ -343,43 +476,23 @@ class HarmonicsTab(QWidget):
         self.cb_cmp_norm.currentIndexChanged.connect(self._sync_cmp_norm)
         self._sync_cmp_norm()
 
-        def form(*rows):
-            """Page of the settings tabs: rows of (label, widget, widget, ...)."""
-            w = QWidget()
-            f = QFormLayout(w)
-            f.setContentsMargins(6, 4, 6, 4)
-            f.setVerticalSpacing(3)
-            for label, *ws in rows:
-                f.addRow(label, ws[0] if len(ws) == 1 else hbox(*ws))
-            return w
-
-        def pair(*rows):
-            """Two form columns side by side (keeps the settings tabs low)."""
-            w = QWidget()
-            h = QHBoxLayout(w)
-            h.setContentsMargins(0, 0, 0, 0)
-            for r in rows:
-                h.addWidget(form(*r))
-            h.addStretch(1)
-            return w
-
         self.tabs_cmp = QTabWidget()
-        self.tabs_cmp.addTab(pair([("Signal", self.cb_cmp_sig), ("Component", self.cb_cmp_comp),
+        self.tabs_cmp.addTab(_pair([("Signal", self.cb_cmp_sig), ("Component", self.cb_cmp_comp),
                                    ("Quantity", self.cb_cmp_q)],
                                   [("Normalisation", self.cb_cmp_norm, "n =", self.sp_cmp_n),
                                    ("Branches", self.cb_cmp_branch), ("Offset per curve", self.sp_cmp_off)]),
                              "Data")
-        self.tabs_cmp.addTab(pair([("Signal", self.cb_cmp_sig2), ("Component", self.cb_cmp_comp2)],
+        self.tabs_cmp.addTab(_pair([("Signal", self.cb_cmp_sig2), ("Component", self.cb_cmp_comp2)],
                                   [("Colour", self.cb_cmp_col2, self.chk_col2_rev)]),
                              "Right y-axis")
-        self.tabs_cmp.addTab(pair([("Colour by", self.cb_cmp_param), ("Colour map", self.cb_cmap, self.chk_cmap_rev)],
+        self.tabs_cmp.addTab(_pair([("Colour by", self.cb_cmp_param), ("Colour map", self.cb_cmap, self.chk_cmap_rev)],
                                   [("Down sweep", self.cb_ls, "width", self.sp_lw),
                                    ("Up sweep", self.cb_ls_up, "width", self.sp_lw_up), ("", self.chk_same_ud)]),
                              "Lines && colours")
-        self.tabs_cmp.addTab(pair([("Position", self.cb_legend, "size", self.sp_leg), ("Entries", self.btn_legtxt)],
+        self.tabs_cmp.addTab(_pair([("Position", self.cb_legend, "size", self.sp_leg), ("Entries", self.btn_legtxt)],
                                   [("Note", self.ed_legnote)]),
                              "Legend")
-        self.tabs_cmp.addTab(pair([("", self.chk_right_plot), ("Value", self.rb_b0, self.sp_cmp_b0), ("", self.rb_max)],
+        self.tabs_cmp.addTab(_pair([("", self.chk_right_plot), ("Value", self.rb_b0, self.sp_cmp_b0), ("", self.rb_max)],
                                   [("Fit", self.cb_dep_fit),
                                    ("Fit range", self.chk_fit_lim, "from", self.sp_fit_lo, "to", self.sp_fit_hi),
                                    ("x axis", self.chk_xlim2, "from", self.sp_xlim2_lo, "to", self.sp_xlim2_hi),
@@ -535,6 +648,9 @@ class HarmonicsTab(QWidget):
         """Orientation entered after the evaluation: update the evaluated sweeps of this file
         (database entry, headings, legend) and, shortly after, their CSV files."""
         hit = False
+        for rt in self.rts.values():
+            if not rt.table and hh.matches_file(rt, path):
+                rt.orientation = o
         for key, res in self.sweeps.items():
             if hh.matches_file(res, path):
                 hh.apply_orientation(res, o)
@@ -945,29 +1061,53 @@ class HarmonicsTab(QWidget):
         if not keys:
             show_error(self, "R(T)", ValueError("No R(T) curves loaded yet."))
             return
-        window = self.sp_rt_win.value()
-        quantity = _pick(hh.RT_QUANT, self.cb_rt_q.currentText(), "R")
-        items, unit = [], None
-        for key in keys:
-            rt = self.rts[key]
-            try:
-                d = hh.rt_table(rt, quantity, window)
-            except ValueError as e:
-                self.log(f"  WARNING: {rt.label}: {e} – showing R instead of ρ")
-                d = hh.rt_table(rt, "R", window)
-            unit = unit or d["unit"]
-            if d["unit"] != unit:
-                self.log(f"  WARNING: {rt.label} skipped (different unit)")
-                continue
-            items.append((rt, d))
+        rts = [self.rts[k] for k in keys if k in self.rts]
+        col = self.cb_rt_sig.currentText()
+        quantity = _pick(hh.QUANTITIES_RT, self.cb_rt_q.currentText(), "R")
+        norm = _pick(hh.RT_NORMS, self.cb_rt_norm.currentText(), "none")
+        param = _pick(hh.RT_PARAM_LABELS, self.cb_rt_param.currentText(), "B")
+        n, T_ref, window = self.sp_rt_n.value(), self.sp_rt_tref.value(), self.sp_rt_win.value()
+        if param != "idx":
+            rts.sort(key=lambda r: (hh.rt_param_value(r, param) is None, hh.rt_param_value(r, param) or 0))
+        curves, unit, skipped = hh.build_rt_comparison(rts, col, quantity, norm, n, T_ref, param, window)
+        for sk in skipped:
+            self.log(f"  WARNING: R(T) skipped – {sk}")
+        if not curves:
+            show_error(self, "R(T)", ValueError("None of the marked curves can be shown (see log)."))
+            return
+        if " / " in unit:
+            self.log(f"  WARNING: different units ({unit})")
+        ylabel = hh.rt_ylabel(col, quantity, norm)
+        style = {"cmap": self.cb_rt_cmap.currentText(), "reverse": self.chk_rt_cmap_rev.isChecked(),
+                 "lw": self.sp_rt_lw.value(), "ls": self.cb_rt_ls.currentText(),
+                 "legend": self.cb_rt_legend.currentText(), "legend_size": self.sp_rt_leg.value(),
+                 "legend_fields": [k for k, a in self.act_rt_leg.items() if a.isChecked()],
+                 "legend_common": self.act_rt_leg_common.isChecked(),
+                 "legend_note": self.ed_rt_legnote.text().replace("\\n", "\n").strip(),
+                 "right_color": self.cb_rt_col2.currentText(), "right_reverse": self.chk_rt_col2_rev.isChecked()}
         marks = sorted({round(r.T_K, 2) for r in self.sweeps.values() if r.T_K is not None}) \
             if self.chk_rt_marks.isChecked() else []
+        kw = {"style": style, "show_der": self.chk_rt_der.isChecked(), "show_raw": self.chk_rt_raw.isChecked(),
+              "offset": self.sp_rt_off.value(), "marks": marks, "window": window,
+              "title": hh.series_title([], [c["res"] for c in curves])}
+        col2 = self.cb_rt_sig2.currentText()
+        if col2 != "off" and col2 != col:
+            curves2, unit2, skipped2 = hh.build_rt_comparison([c["res"] for c in curves], col2, quantity, norm,
+                                                              n, T_ref, param, window, deriv=False)
+            for sk in skipped2:
+                self.log(f"  WARNING: right axis, skipped – {sk}")
+            if curves2:
+                kw["right"] = {"curves": curves2, "unit": unit2, "ylabel": hh.rt_ylabel(col2, quantity, norm)}
+        args = (curves, unit, ylabel, param)
         with hh.MPL_LOCK:
-            hh.plot_rt(self.plot_rt.figure, items, marks)
+            hh.plot_rt_comparison(self.plot_rt.figure, *args, **kw)
         self.plot_rt.draw()
+        self._last_rt = {"args": args, "kw": kw, "curves": curves, "unit": unit, "ylabel": ylabel, "col": col,
+                         "quantity": quantity, "norm": norm, "param": param, "window": window}
+        self.log(f"R(T): {len(curves)} curve(s), {ylabel} [{unit}]")
         if save:
-            path = hh.export_rt(items, window, marks, self.sp_dpi.value())
-            self.log(f"R(T): {len(items)} curve(s) saved – CSV in output/, figure {path}")
+            base = hh.export_rt_comparison(self._last_rt, self.sp_dpi.value())
+            self.log(f"R(T) saved: output/{base}_curves.csv, figure output/figures/comparison/{base}.png")
 
     # ================================================================ heating
     def on_heating(self, all_=False):
