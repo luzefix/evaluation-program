@@ -238,6 +238,14 @@ class Client:
                       "application/json")
         return True
 
+    def patch(self, kind: str, eid: int, fields: dict):
+        """PATCH fields of an entry (e.g. {"metadata": "<json>"})."""
+        self._request("PATCH", f"{kind}/{int(eid)}", json.dumps(fields).encode("utf-8"), "application/json")
+
+    def get_json(self, path: str, **params):
+        """Plain GET of an API path (users, links, ...)."""
+        return self._get(path, **params)
+
     def append_body(self, kind: str, eid: int, html_fragment: str):
         """Append HTML to the main text of an entry (the old text is kept)."""
         body = self._get(f"{kind}/{int(eid)}").get("body") or ""
