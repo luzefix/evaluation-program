@@ -343,7 +343,7 @@ def test_database(window, tmp_path):
     row = t[t["technique"] == "XRD"].to_dict("records")
     window.xrd.scan = None
     window.open_measurements(row)
-    assert window.xrd.scan is not None and window.tabs.currentWidget() is window.xrd
+    assert window.xrd.scan is not None and window.current_tab() is window.xrd
 
 
 def test_noise_tab(window, tmp_path):

@@ -21,7 +21,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import numpy as np
 import pandas as pd
@@ -30,7 +30,13 @@ from . import columns as cols_mod
 from .overview import default_columns, per_sample
 from .store import Database, Measurement
 
-METHOD_DIR = {"XRD": "XRD", "RSM": "RSM", "AFM": "AFM", "R(T)": "RT", "R(H)": "RH", "MPMS": "MPMS",
+def _file_stem(path) -> str:
+    """File stem that also handles Windows paths (stored in the DB) when running on Linux/macOS."""
+    p = str(path)
+    return PureWindowsPath(p).stem if "\\" in p else Path(p).stem
+
+
+METHOD_DIR = {"XRD": "XRD", "XRC": "XRC", "RSM": "RSM", "AFM": "AFM", "R(T)": "RT", "R(H)": "RH", "MPMS": "MPMS",
               "other": "other"}
 
 
@@ -158,7 +164,7 @@ def archive(root, ms: list[Measurement], figure=None, series: str | None = None)
         ser = series_of(m.sample, series)
         folder = sample_folder(root, m.sample, series) / method_dir(m.technique)
         res.folder = folder.parent
-        stem = safe(Path(m.raw_path).stem) if m.raw_path else safe(f"{m.sample}_{m.technique}")
+        stem = safe(_file_stem(m.raw_path)) if m.raw_path else safe(f"{m.sample}_{m.technique}")
         base = stem + (f"_{safe(m.label)}" if m.label and m.technique != "RSM" else "")
         text = _results_text(m, ser)
         last = latest(folder, base, "_results.csv")
@@ -184,7 +190,7 @@ def archive(root, ms: list[Measurement], figure=None, series: str | None = None)
         m0 = ms[0]
         folder = sample_folder(root, m0.sample, series) / method_dir(m0.technique)
         if len(ms) == 1:
-            stem = safe(Path(m0.raw_path).stem) if m0.raw_path else safe(f"{m0.sample}_{m0.technique}")
+            stem = safe(_file_stem(m0.raw_path)) if m0.raw_path else safe(f"{m0.sample}_{m0.technique}")
             fbase = stem + (f"_{safe(m0.label)}" if m0.label and m0.technique != "RSM" else "")
         else:
             fbase = safe(f"{m0.sample}_{m0.technique}")
