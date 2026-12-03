@@ -400,6 +400,39 @@ def apply_orientation(res, o: Orientation):
     res.meta.update(o.meta())
 
 
+def matches_file(res, path: Path) -> bool:
+    """Result belongs to the measurement file ``path`` (same stem, or stem + '_<device/section>');
+    'CIO1' does not match 'CIO13'."""
+    stem, fs = Path(res.path).stem, Path(path).stem
+    return stem == fs or stem.startswith(fs + "_")
+
+
+def update_orientation_csv(csv_path: Path, o: Orientation) -> bool:
+    """Replace the orientation lines in the metadata block of an already written CSV
+    (orientation entered after the evaluation). Data columns stay untouched. False: no file."""
+    csv_path = Path(csv_path)
+    if not csv_path.is_file():
+        return False
+    with open(csv_path, encoding="utf-8-sig", newline="") as f:
+        lines = f.read().split("\r\n")
+    keys = {f"# {_clean(k)}:" for k in _ORIENT_KEYS}
+    note = f"# {ORIGIN_NOTE}"
+    end = lines.index(note) if note in lines else 0      # end of the metadata block
+    pos, kept = None, []
+    for i, ln in enumerate(lines):
+        if i < end and any(ln.startswith(k) for k in keys):
+            pos = len(kept) if pos is None else pos
+            continue
+        kept.append(ln)
+    if pos is None:
+        pos = kept.index(note) if note in kept else 0
+    new = [f"# {_clean(k)}: {_clean(v)}" for k, v in o.meta().items() if v not in (None, "")]
+    kept[pos:pos] = new
+    with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+        f.write("\r\n".join(kept))
+    return True
+
+
 _AX_VEC = {"a": np.array([1.0, 0.0]), "b": np.array([0.55, 0.40]), "c": np.array([0.0, 1.0])}
 
 

@@ -10,7 +10,7 @@ import traceback
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QHBoxLayout,
                                QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar,
                                QLineEdit, QPushButton, QRadioButton, QSplitter, QTableWidget, QTableWidgetItem,
@@ -38,6 +38,11 @@ class HarmonicsTab(QWidget):
         self.settings_used: hh.Settings | None = None
         self._last_cmp = None
         self.orient: dict[Path, hh.Orientation] = {}    # crystal orientation per measurement file
+        self._orient_dirty: set[str] = set()             # evaluated sweeps whose CSV needs the new orientation
+        self._orient_timer = QTimer(self)
+        self._orient_timer.setSingleShot(True)
+        self._orient_timer.setInterval(800)              # write once typing has stopped
+        self._orient_timer.timeout.connect(self._write_orient_files)
         self._build()
 
     # ================================================================ UI
@@ -346,8 +351,8 @@ class HarmonicsTab(QWidget):
         self.plot_orient = PlotWidget()
         return self._tab([
             info_label("Crystal axes along the current j and the field H (and the sample surface normal). "
-                       "Enter before Run evaluation so that it is written into the CSV files; later changes "
-                       "go into the database entry. Names like ..._Hparab_jparab_... are recognised "
+                       "Can also be entered after Run evaluation: the evaluated sweeps, their CSV files, "
+                       "headings and the database entry are updated. Names like ..._Hparab_jparab_... are recognised "
                        "(H along b, j along b). A leading perpendicular sign means perpendicular to that axis "
                        "(e.g. perp b); other directions e.g. [110]."),
             self.tbl_orient,
@@ -440,10 +445,40 @@ class HarmonicsTab(QWidget):
         self.tbl_orient.item(r, 5).setText(o.relation())
         self._mark_missing(r, o)
         self.tbl_orient.blockSignals(False)
-        for res in self.sweeps.values():      # already evaluated: update the results (database entry)
-            if res.path.stem.startswith(self.files[r].stem):
-                hh.apply_orientation(res, o)
+        self._orient_to_results(self.files[r], o)
         self._draw_orientation()
+
+    def _orient_to_results(self, path: Path, o: hh.Orientation):
+        """Orientation entered after the evaluation: update the evaluated sweeps of this file
+        (database entry, headings, legend) and, shortly after, their CSV files."""
+        hit = False
+        for key, res in self.sweeps.items():
+            if hh.matches_file(res, path):
+                hh.apply_orientation(res, o)
+                self._orient_dirty.add(key)
+                hit = True
+        if hit:
+            self._orient_timer.start()
+
+    def _write_orient_files(self):
+        keys, self._orient_dirty = self._orient_dirty, set()
+        n = 0
+        for key in keys:
+            res = self.sweeps.get(key)
+            if res is None or not res.csv_path:
+                continue
+            try:
+                if hh.update_orientation_csv(res.csv_path, res.orientation or hh.Orientation()):
+                    n += 1
+            except OSError as e:
+                self.log(f"  WARNING: orientation not written to {res.csv_path.name} ({e}); file open elsewhere?")
+        if keys:
+            lab = next((self.sweeps[k].orientation.label() for k in keys
+                        if k in self.sweeps and self.sweeps[k].orientation), "")
+            self.log(f"Orientation updated for {len(keys)} evaluated sweep(s)"
+                     + (f" ({lab})" if lab else "") + f"; {n} CSV file(s) rewritten.")
+            self._update_preview()
+            self._replot_compare()
 
     def _apply_orient_selected(self, only_selected: bool = False):
         sel = sorted({i.row() for i in self.tbl_orient.selectedIndexes()})
@@ -488,9 +523,7 @@ class HarmonicsTab(QWidget):
                 continue
             self.orient[p] = o
             n += 1
-            for res in self.sweeps.values():
-                if res.path.stem.startswith(p.stem):
-                    hh.apply_orientation(res, o)
+            self._orient_to_results(p, o)
         self._refresh_orient()
         self.log(f"Orientation from the sample library for {n} of {len(assign)} file(s).")
 
@@ -500,6 +533,7 @@ class HarmonicsTab(QWidget):
             if force and not g.is_empty():
                 o = self.orient[p]
                 o.j_axis, o.H_axis = g.j_axis, g.H_axis
+                self._orient_to_results(p, o)
         self._refresh_orient()
 
     def _draw_orientation(self):
