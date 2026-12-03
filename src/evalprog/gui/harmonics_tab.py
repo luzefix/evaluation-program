@@ -247,7 +247,10 @@ class HarmonicsTab(QWidget):
         self.chk_right_plot.setToolTip("Values vs. parameter (right plot); off: the left plot uses the whole width")
         self.cb_cmp_sig2 = combo(["off"] + list(hh.VOLTAGE_COLS))
         self.cb_cmp_sig2.setToolTip("Second signal on a right y-axis of the left plot "
-                                    "(same component, quantity and normalisation)")
+                                    "(same quantity and normalisation; component see next box)")
+        self.cb_cmp_comp2 = combo(["as left"] + list(hh.COMPONENTS.values()), "as left")
+        self.cb_cmp_comp2.setToolTip("Component of the right-axis signal: symmetrised, antisymmetrised, ... "
+                                     "(\"as left\": same as the left axis)")
         from PySide6.QtGui import QAction
         from PySide6.QtWidgets import QMenu, QToolButton
         self.cb_legend = combo(hh.LEGEND_POSITIONS, "auto")
@@ -290,7 +293,7 @@ class HarmonicsTab(QWidget):
             w.valueChanged.connect(self._replot_compare)
         for w in (self.chk_cmap_rev, self.chk_same_ud):
             w.toggled.connect(self._replot_compare)
-        for w in (self.chk_right_plot, self.cb_cmp_sig2):
+        for w in (self.chk_right_plot, self.cb_cmp_sig2, self.cb_cmp_comp2):
             (w.toggled if isinstance(w, QCheckBox) else w.currentIndexChanged).connect(self._replot_compare)
         b_plot, b_save = QPushButton("Plot"), QPushButton("Save")
         b_plot.clicked.connect(self.on_compare)
@@ -300,7 +303,7 @@ class HarmonicsTab(QWidget):
                           hbox("Signal", self.cb_cmp_sig, "Component", self.cb_cmp_comp, "Quantity", self.cb_cmp_q),
                           hbox("Normalisation", self.cb_cmp_norm, "n =", self.sp_cmp_n, "Colour/x", self.cb_cmp_param,
                                "Branches", self.cb_cmp_branch, "Offset", self.sp_cmp_off),
-                          hbox("Left plot, right y-axis:", self.cb_cmp_sig2, self.chk_right_plot),
+                          hbox("Left plot, right y-axis:", self.cb_cmp_sig2, "Component", self.cb_cmp_comp2, self.chk_right_plot),
                           hbox("Colours", self.cb_cmap, self.chk_cmap_rev, "Line", self.cb_ls, "width", self.sp_lw,
                                self.chk_same_ud, "Up:", self.cb_ls_up, "width", self.sp_lw_up),
                           hbox("Legend", self.cb_legend, "size", self.sp_leg, self.btn_legtxt, "note", self.ed_legnote),
@@ -922,13 +925,14 @@ class HarmonicsTab(QWidget):
         kw = {"show_right": self.chk_right_plot.isChecked(), "style": self._cmp_style(),
               "title": hh.series_title([c["res"] for c in curves])}
         col2 = self.cb_cmp_sig2.currentText()
-        if col2 != "off" and col2 != col:
-            curves2, unit2, skipped2 = hh.build_comparison(sel, col2, comp, quantity, norm, n, param)
+        comp2 = _pick(hh.COMPONENTS, self.cb_cmp_comp2.currentText(), comp)
+        if col2 != "off" and (col2 != col or comp2 != comp):
+            curves2, unit2, skipped2 = hh.build_comparison(sel, col2, comp2, quantity, norm, n, param)
             for sk in skipped2:
                 self.log(f"  WARNING: right axis, skipped – {sk}")
             if curves2:
                 kw["right"] = {"curves": curves2, "unit": unit2,
-                               "ylabel": hh.comparison_ylabel(col2, comp, quantity)}
+                               "ylabel": hh.comparison_ylabel(col2, comp2, quantity)}
         with hh.MPL_LOCK:
             hh.plot_comparison(self.plot_cmp.figure, *args, **kw)
         self.plot_cmp.draw()
