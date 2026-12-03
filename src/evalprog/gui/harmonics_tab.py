@@ -251,6 +251,11 @@ class HarmonicsTab(QWidget):
         self.cb_cmp_comp2 = combo(["as left"] + list(hh.COMPONENTS.values()), "as left")
         self.cb_cmp_comp2.setToolTip("Component of the right-axis signal: symmetrised, antisymmetrised, ... "
                                      "(\"as left\": same as the left axis)")
+        self.cb_cmp_col2 = combo(hh.RIGHT_COLORS, "as left")
+        self.cb_cmp_col2.setToolTip("Colour of the right-axis curves: as the left curves, one fixed colour "
+                                    "(axis label and ticks too) or another colour map")
+        self.chk_col2_rev = QCheckBox("reversed")
+        self.chk_col2_rev.setToolTip("Reverse the colour map of the right-axis curves")
         from PySide6.QtGui import QAction
         from PySide6.QtWidgets import QMenu, QToolButton
         self.cb_legend = combo(hh.LEGEND_POSITIONS, "auto")
@@ -293,7 +298,7 @@ class HarmonicsTab(QWidget):
             w.valueChanged.connect(self._replot_compare)
         for w in (self.chk_cmap_rev, self.chk_same_ud):
             w.toggled.connect(self._replot_compare)
-        for w in (self.chk_right_plot, self.cb_cmp_sig2, self.cb_cmp_comp2):
+        for w in (self.chk_right_plot, self.cb_cmp_sig2, self.cb_cmp_comp2, self.cb_cmp_col2, self.chk_col2_rev):
             (w.toggled if isinstance(w, QCheckBox) else w.currentIndexChanged).connect(self._replot_compare)
         b_plot, b_save = QPushButton("Plot"), QPushButton("Save")
         b_plot.clicked.connect(self.on_compare)
@@ -303,7 +308,8 @@ class HarmonicsTab(QWidget):
                           hbox("Signal", self.cb_cmp_sig, "Component", self.cb_cmp_comp, "Quantity", self.cb_cmp_q),
                           hbox("Normalisation", self.cb_cmp_norm, "n =", self.sp_cmp_n, "Colour/x", self.cb_cmp_param,
                                "Branches", self.cb_cmp_branch, "Offset", self.sp_cmp_off),
-                          hbox("Left plot, right y-axis:", self.cb_cmp_sig2, "Component", self.cb_cmp_comp2, self.chk_right_plot),
+                          hbox("Left plot, right y-axis:", self.cb_cmp_sig2, "Component", self.cb_cmp_comp2,
+                               "Colour", self.cb_cmp_col2, self.chk_col2_rev, self.chk_right_plot),
                           hbox("Colours", self.cb_cmap, self.chk_cmap_rev, "Line", self.cb_ls, "width", self.sp_lw,
                                self.chk_same_ud, "Up:", self.cb_ls_up, "width", self.sp_lw_up),
                           hbox("Legend", self.cb_legend, "size", self.sp_leg, self.btn_legtxt, "note", self.ed_legnote),
@@ -958,7 +964,8 @@ class HarmonicsTab(QWidget):
                 "lw_up": self.sp_lw_up.value(), "ls_up": self.cb_ls_up.currentText(),
                 "legend": self.cb_legend.currentText(), "legend_size": self.sp_leg.value(),
                 "legend_fields": [k for k, a in self.act_leg.items() if a.isChecked()],
-                "legend_note": self.ed_legnote.text().replace("\\n", "\n").strip()}
+                "legend_note": self.ed_legnote.text().replace("\\n", "\n").strip(),
+                "right_color": self.cb_cmp_col2.currentText(), "right_reverse": self.chk_col2_rev.isChecked()}
 
     def _sync_cmp_style(self, *_):
         for w in (self.cb_ls_up, self.sp_lw_up):

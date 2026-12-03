@@ -58,6 +58,11 @@ CMAP = ListedColormap(_VIRIDIS(np.linspace(0.0, 0.9, 256)))  # without the pale 
 COLORMAPS = ["viridis", "plasma", "inferno", "magma", "cividis", "turbo", "coolwarm", "Spectral",
              "jet", "rainbow", "Blues", "Reds", "Greens", "tab10"]
 LINESTYLES = {"solid": "-", "dashed": "--", "dotted": ":", "dash-dot": "-."}
+# colour of the right-axis curves in the comparison: as the left curves, one fixed colour
+# (axis label and ticks in that colour too) or another colour map ("map: <name>")
+RIGHT_COLORS = {"as left": None, "black": "black", "grey": "0.45", "red": "tab:red", "blue": "tab:blue",
+                "green": "tab:green", "orange": "tab:orange", "purple": "tab:purple", "brown": "tab:brown",
+                **{f"map: {m}": m for m in COLORMAPS}}
 
 
 def get_cmap(name: str = "viridis", reverse: bool = False):
@@ -81,7 +86,8 @@ LEGEND_FIELDS = {"param": "colour/x parameter", "orientation": "orientation (H, 
 
 DEFAULT_STYLE = {"cmap": "viridis", "reverse": False, "lw": 1.3, "ls": "solid",
                  "same_updown": False, "lw_up": 1.3, "ls_up": "dashed",
-                 "legend": "auto", "legend_size": 7.0, "legend_fields": ["param"], "legend_note": ""}
+                 "legend": "auto", "legend_size": 7.0, "legend_fields": ["param"], "legend_note": "",
+                 "right_color": "as left", "right_reverse": False}
 
 
 def curve_label(c: dict, param: str, fields) -> str:
@@ -1827,13 +1833,24 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
     ax1.grid(True, alpha=0.3)
     if right and right.get("curves"):
         axr = ax1.twinx()
+        rc = st["right_color"]
+        fixed = None if rc.startswith("map: ") else RIGHT_COLORS.get(rc)
+        cmap_r = get_cmap(rc[5:], st["right_reverse"]) if rc.startswith("map: ") else cmap
         for k, c in enumerate(right["curves"]):
-            color = cmap(norm(ps[k])) if use_cbar and k < len(ps) and np.isfinite(ps[k])                 else cmap(k / max(1, len(right["curves"]) - 1))
+            if fixed is not None:
+                color = fixed
+            elif use_cbar and k < len(ps) and np.isfinite(ps[k]):
+                color = cmap_r(norm(ps[k]))
+            else:
+                color = cmap_r(k / max(1, len(right["curves"]) - 1))
             for br, ls, lw in (("down", ls_dn, lw_dn), ("up", ls_up, lw_up)):
                 if branches in ("both", br):
                     m = c[BRANCH] == br
                     axr.plot(c["B"][m] / OE_PER_T, c["y"][m], ls, color=color, lw=0.6 * lw, alpha=0.55)
         axr.set_ylabel(f"{right['ylabel']} [{right['unit']}]  (thin, right axis)")
+        if fixed is not None:
+            axr.yaxis.label.set_color(fixed)
+            axr.tick_params(axis="y", colors=fixed)
     if use_cbar:
         sm = ScalarMappable(norm=norm, cmap=cmap)
         sm.set_array([])
