@@ -20,6 +20,8 @@ from .placeholder import PLANNED, PlaceholderTab
 from .harmonics_tab import HarmonicsTab
 from .mpms_tab import MPMSTab
 from .noise_tab import NoiseTab
+from .fsweep_tab import FreqSweepTab
+from .relaxation_tab import RelaxationTab
 from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
@@ -48,6 +50,10 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.harmonics, "R(H) / Harmonics")
         self.noise = NoiseTab()
         self.tabs.addTab(self.noise, "Noise")
+        self.relaxation = RelaxationTab()
+        self.tabs.addTab(self.relaxation, "Relaxation")
+        self.fsweep = FreqSweepTab()
+        self.tabs.addTab(self.fsweep, "f-Sweep")
         self.afm = AFMTab()
         self.tabs.addTab(self.afm, "AFM")
         self.mpms = MPMSTab()
@@ -108,6 +114,9 @@ class MainWindow(QMainWindow):
                 for p in paths:
                     self.noise.add_file(p)
                 tab = self.noise
+            elif tech in ("Relaxation", "f-Scan"):
+                tab = self.relaxation if tech == "Relaxation" else self.fsweep
+                tab.add_files(paths)
             elif tech == "R(H)":
                 self.harmonics.add_files(paths)
                 tab = self.harmonics

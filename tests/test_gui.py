@@ -29,11 +29,11 @@ def window(tmp_path_factory):
     def raiser(parent, title, exc):
         raise AssertionError(f"{title}: {exc}")
 
-    from evalprog.gui import afm_tab, harmonics_tab, mpms_tab, noise_tab, rocking_tab
+    from evalprog.gui import afm_tab, fsweep_tab, harmonics_tab, lockin_fit_tab, mpms_tab, noise_tab, relaxation_tab, rocking_tab
     from evalprog.gui import common, db_widgets
     from evalprog.gui import widgets as widgets_mod
     for mod in (rsm_tab, rt_tab, xrd_tab, harmonics_tab, afm_tab, mpms_tab, noise_tab, rocking_tab, common,
-                widgets_mod, db_widgets):
+                widgets_mod, db_widgets, lockin_fit_tab, relaxation_tab, fsweep_tab):
         mod.show_error = raiser
     app = QApplication.instance() or QApplication([])
     w = MainWindow()

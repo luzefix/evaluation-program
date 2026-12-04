@@ -33,7 +33,7 @@ from . import columns as cols
 DEFAULT_PATH = USER_DIR / "evalprog.sqlite"
 
 SAMPLE_TYPES = ["thin film", "bulk crystal", "lamella", "powder", "other"]
-TECHNIQUES = ["XRD", "XRC", "RSM", "R(T)", "R(H)", "AFM", "MPMS", "Noise", "other"]
+TECHNIQUES = ["XRD", "XRC", "RSM", "R(T)", "R(H)", "AFM", "MPMS", "Noise", "Relaxation", "f-Scan", "other"]
 
 # sample columns that the GUI exposes; film-specific ones are optional (NULL)
 SAMPLE_FIELDS = ["name", "sample_type", "material", "substrate", "orientation", "thickness_nm",
