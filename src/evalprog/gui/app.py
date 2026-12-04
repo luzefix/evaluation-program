@@ -7,7 +7,7 @@ import sys
 
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices
-from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QTabWidget
+from PySide6.QtWidgets import QApplication, QInputDialog, QMainWindow, QMessageBox, QTabWidget
 
 from evalprog import __version__, materials
 
@@ -21,6 +21,7 @@ from .harmonics_tab import HarmonicsTab
 from .mpms_tab import MPMSTab
 from .noise_tab import NoiseTab
 from .fsweep_tab import FreqSweepTab
+from .plan_tab import PlanTab
 from .relaxation_tab import RelaxationTab
 from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
@@ -61,6 +62,9 @@ class MainWindow(QMainWindow):
         self.database = DatabaseTab()
         self.database.open_in_tab = self.open_measurements
         self.tabs.addTab(self.database, "Database")
+        self.plan = PlanTab()
+        self.plan.open_files = self.open_plan_files
+        self.tabs.addTab(self.plan, "Planer")
         for title, text in PLANNED:
             self.tabs.addTab(PlaceholderTab(title, text), title)
         self.setCentralWidget(self.tabs)
@@ -135,6 +139,72 @@ class MainWindow(QMainWindow):
         if last is not None:
             self.show_tab(last)
 
+    def open_plan_files(self, paths, which, sample=""):
+        """Data files of a plan task (Planer tab) into their analysis tab."""
+        paths = [str(p) for p in paths]
+        if which == "R(H)":
+            tab = self.harmonics
+            tab.add_files(paths)
+        elif which == "R(T)":
+            tab = self.rt
+            loaded = {str(d.path) for d in tab.datasets}
+            for p in paths:
+                if p not in loaded:
+                    tab.add_file(p)
+        elif which == "Noise":
+            tab = self.noise
+            for p in paths:
+                tab.add_file(p)
+        else:
+            return
+        if sample and hasattr(tab, "db"):
+            tab.db.ed_sample.setText(sample)
+            tab.db._on_name()
+        self.show_tab(tab)
+
+    def followup_values(self, tab) -> dict:
+        """Messart, temperature and field of the current analysis for a follow-up task."""
+        import numpy as np
+        out = {}
+        if tab is self.harmonics:
+            sweeps = [r for r in tab._sorted_sweeps() if r.T_K is not None]
+            out["kind"] = "R(H)"
+            if sweeps:
+                temps = sorted({round(float(r.T_K), 1) for r in sweeps})
+                out["temperature"] = ", ".join(f"{t:g}" for t in temps)
+                out["field"] = "9 -> -9 -> 9"
+        elif tab is self.rt and tab.datasets:
+            d = tab.datasets[-1]
+            out["kind"] = "R(T)"
+            T = np.asarray(d.temperature, float)
+            T = T[np.isfinite(T)]
+            if T.size:
+                out["temperature"] = f"{T.max():.0f} -> {T.min():.3g}"
+            if getattr(d, "field_oe", None) is not None:
+                H = np.asarray(d.field_oe, float)
+                H = H[np.isfinite(H)]
+                if H.size:
+                    out["field"] = f"{np.median(H) / 1e4:.3g}"
+        elif tab is self.noise:
+            out["kind"] = "Rauschen"
+        return out
+
+    def plan_followup(self):
+        """'Plan follow-up measurement' from the current analysis: new task in the Planer tab
+        (Quelle = Auswerteprogramm), sample and temperature/field taken from the analysis."""
+        tab = self.current_tab()
+        sample = tab.db.ed_sample.text().strip() if hasattr(tab, "db") else ""
+        if not sample:
+            sample, ok = QInputDialog.getText(self, "Plan follow-up measurement", "Sample:")
+            if not ok or not sample.strip():
+                return
+        try:
+            values = self.followup_values(tab)
+        except Exception:
+            values = {}
+        self.tabs.setCurrentWidget(self.plan)
+        self.plan.plan_followup(sample.strip(), **values)
+
     def show_tab(self, tab):
         """Bring an analysis tab to the front (also the sub-tabs of the XRD tab)."""
         if self.xrd_tabs.indexOf(tab) >= 0:
@@ -163,6 +233,11 @@ class MainWindow(QMainWindow):
         quit_.setShortcut("Ctrl+Q")
         quit_.triggered.connect(self.close)
         m.addAction(quit_)
+        m = self.menuBar().addMenu("&Plan")
+        a = QAction("Plan follow-up measurement …", self)
+        a.setShortcut("Ctrl+Shift+P")
+        a.triggered.connect(self.plan_followup)
+        m.addAction(a)
         m = self.menuBar().addMenu("&Materials")
         a = QAction("Open user materials folder", self)
         a.triggered.connect(self.open_materials)
