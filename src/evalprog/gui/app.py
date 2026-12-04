@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices
@@ -272,7 +273,45 @@ class MainWindow(QMainWindow):
         super().closeEvent(ev)
 
 
+CRASH_LOG = Path.home() / ".evaluation_program" / "crash.log"
+
+
+def install_crash_log():
+    """Crash log: Python exceptions (also in threads) and hard crashes (access violation in
+    Qt / matplotlib / h5py: stack of all threads) go to ~/.evaluation_program/crash.log."""
+    import datetime
+    import faulthandler
+    import threading
+    import traceback
+    try:
+        CRASH_LOG.parent.mkdir(parents=True, exist_ok=True)
+        if CRASH_LOG.exists() and CRASH_LOG.stat().st_size > 2_000_000:
+            CRASH_LOG.replace(CRASH_LOG.with_suffix(".log.old"))
+        fh = open(CRASH_LOG, "a", encoding="utf-8", buffering=1)
+    except OSError:
+        return None
+    fh.write(f"\n===== start {datetime.datetime.now():%Y-%m-%d %H:%M:%S} (Evaluation Program {__version__}) =====\n")
+    faulthandler.enable(file=fh, all_threads=True)
+
+    def log_exc(kind, etype, value, tb):
+        fh.write(f"\n--- {kind} {datetime.datetime.now():%Y-%m-%d %H:%M:%S} ---\n")
+        fh.write("".join(traceback.format_exception(etype, value, tb)))
+        fh.flush()
+
+    old_hook = sys.excepthook
+
+    def hook(etype, value, tb):
+        log_exc("uncaught exception", etype, value, tb)
+        old_hook(etype, value, tb)
+
+    sys.excepthook = hook
+    threading.excepthook = lambda a: log_exc(f"exception in thread {a.thread.name if a.thread else '?'}",
+                                             a.exc_type, a.exc_value, a.exc_traceback)
+    return fh
+
+
 def run(argv=None) -> int:
+    _crash_fh = install_crash_log()      # keep the file object alive
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setApplicationName("Evaluation Program")
     app.setOrganizationName("EvaluationProgram")

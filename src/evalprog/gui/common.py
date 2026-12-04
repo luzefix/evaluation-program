@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
                                QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTabWidget, QToolButton,
@@ -596,6 +596,19 @@ class _Job(QObject):
             self.done.emit(None, exc)
 
 
+class _Receiver(QObject):
+    """Lives in the GUI thread: the queued signal of the job runs its slot there (a plain
+    function connected to the signal would run in the worker thread and crash matplotlib / Qt)."""
+
+    def __init__(self, owner, finish):
+        super().__init__(owner)
+        self._finish = finish
+
+    @Slot(object, object)
+    def receive(self, result, exc):
+        self._finish(result, exc)
+
+
 def run_async(owner, fn, on_done, buttons=()):
     """Run ``fn()`` in a background thread so that the window stays responsive.
 
@@ -624,8 +637,9 @@ def run_async(owner, fn, on_done, buttons=()):
         else:
             on_done(result)
 
-    jobs[key] = (thread, job)
-    job.done.connect(finish, Qt.QueuedConnection)
+    recv = _Receiver(owner, finish)
+    jobs[key] = (thread, job, recv)
+    job.done.connect(recv.receive, Qt.QueuedConnection)
     thread.started.connect(job.run)
     QApplication.setOverrideCursor(Qt.BusyCursor)
     thread.start()

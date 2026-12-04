@@ -211,8 +211,9 @@ def fit(model: Model, x, y, *, quantity: str = "R", err=None, weight: str = "non
 
     def clip(v):
         v = np.array(v, float)
-        lo_in = np.where(np.isfinite(lo), lo + 1e-9 * np.maximum(np.abs(lo), 1e-12), -np.inf)
-        hi_in = np.where(np.isfinite(hi), hi - 1e-9 * np.maximum(np.abs(hi), 1e-12), np.inf)
+        with np.errstate(invalid="ignore"):
+            lo_in = np.where(np.isfinite(lo), lo + 1e-9 * np.maximum(np.abs(lo), 1e-12), -np.inf)
+            hi_in = np.where(np.isfinite(hi), hi - 1e-9 * np.maximum(np.abs(hi), 1e-12), np.inf)
         return np.minimum(np.maximum(v, lo_in), hi_in)
 
     try:
