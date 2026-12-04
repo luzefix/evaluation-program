@@ -22,7 +22,7 @@ from evalprog.core.mpms.io import RawFileError, read_mpms_dat
 
 from evalprog.db.store import Curve, Measurement, Result
 
-from evalprog.core.export import now, write_frame
+from evalprog.core.export import now, save_canvas, write_frame
 
 from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair, remember, tab_page
 from .db_widgets import SaveToDB, file_date
@@ -679,7 +679,7 @@ class MPMSTab(QWidget):
             return
         fig = self._current_figure()
         p = f"{self._base()}{'_comparison' if fig is not self.plot.figure else ''}.png"
-        fig.savefig(p, dpi=self.export.dpi())
+        save_canvas(fig, p, self.export.dpi())
         self.log(f"Figure saved: {p}")
         self.db.attach(p, "figure")
 

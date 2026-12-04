@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import QCheckBox, QProgressBar, QPushButton, QSplitter, QTabWidget, QWidget
 
 from evalprog.core import noise as nz
-
+from evalprog.core.export import EXPORT_SIZE, save_canvas
 from evalprog.db.store import Curve, Measurement, Result
 
 from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, pair, remember, tab_page
@@ -478,11 +478,11 @@ class NoiseTab(QWidget):
                          [("f", "Hz", "", cr["f"]), ("ratio", "", lab, cr["ratio"]), ("dratio", "", "", cr["ratio_err"]),
                           ("diff", "1/Hz" if norm else "V^2/Hz", "", cr["diff"]), ("ddiff", "", "", cr["diff_err"])])
             saved.append(out / f"{base}_ratio_{safe}.csv")
-        self.plot.figure.savefig(out / f"{base}.png", dpi=self.export.dpi())
+        save_canvas(self.plot.figure, out / f"{base}.png", self.export.dpi())
         saved.append(out / f"{base}.png")
         for sp in self.spectra:
             from matplotlib.figure import Figure
-            fig = Figure(figsize=(8, 5), layout="constrained")
+            fig = Figure(figsize=EXPORT_SIZE, layout="constrained")
             nz.plot_spectrogram(sp, fig, norm)
             p = out / f"{Path(sp.path).stem}_{sp.channel}_{sp.signal}_spectrogram.png"
             fig.savefig(p, dpi=120)

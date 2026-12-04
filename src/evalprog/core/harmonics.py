@@ -1156,7 +1156,7 @@ def export_rt_comparison(lc: dict, dpi: int = 200) -> str:
             cols += [(f"T ({c['res'].path.stem})", "K", "", c["T"]), (ylabel, unit_o, leg, c["y"])]
     write_origin(out_dir(first) / f"{base}_curves.csv", meta, cols)
     save_figure(img_dir(first, "comparison") / f"{base}.png", dpi, plot_rt_comparison,
-                *lc["args"], **lc["kw"], figsize=(10, 7))
+                *lc["args"], **lc["kw"])
     return base
 
 
@@ -1233,7 +1233,7 @@ def export_rt(items: list, window: float, marks: list, dpi: int = 200) -> Path:
         path = img_dir(first) / f"{first.stem}_RT_{'rho' if unit == 'µΩ cm' else 'R'}.png"
     else:
         path = img_dir(first, "comparison") / f"RT_comparison_{stamp()}.png"
-    save_figure(path, dpi, plot_rt, items, marks, figsize=(9, 7))
+    save_figure(path, dpi, plot_rt, items, marks)
     return path
 
 
@@ -1323,7 +1323,7 @@ def run_heating(targets: list, rts: list, window: float, fixed_rt: RTCurve | Non
         write_origin(out_dir(res.path) / f"{res.path.stem}_heating_3f.csv", meta,
                      field_columns(out[FIELD_COL]) + df_columns(out, res.tag))
         save_figure(img_dir(res.path) / f"{res.path.stem}_heating_3f.png", dpi, plot_heating,
-                    res, rt, out, fit, window, figsize=(11, 6))
+                    res, rt, out, fit, window)
         summary.append({"File": res.path.name, "T [K]": res.T_K, "I [A]": res.current_A,
                         "j [A/m^2]": res.j_Am2, "f [Hz]": res.f_Hz, "Angle [deg]": res.angle,
                         "R(T) curve": rt.label, "dR/dT [Ohm/K]": fit["dRdT"],
@@ -1708,8 +1708,7 @@ def export_comparison(lc: dict, dpi: int = 200) -> str:
                      [(pname, punit, "", dep["x"].to_numpy()), (ylabel, unit_o, where, dep["y"].to_numpy()),
                       ("B", "T", "", dep["B [Oe]"].to_numpy() / OE_PER_T), ("File", "", "", dep["File"].to_numpy())])
     img = img_dir(first, "comparison") / f"{base}.png"
-    save_figure(img, dpi, plot_comparison, *lc["args"], **lc.get("kw", {}),
-                figsize=(13, 6) if lc.get("kw", {}).get("show_right", True) else (9, 6))
+    save_figure(img, dpi, plot_comparison, *lc["args"], **lc.get("kw", {}))
     return base
 
 

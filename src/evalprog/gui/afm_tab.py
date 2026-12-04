@@ -13,7 +13,7 @@ from evalprog.core import afm
 
 from evalprog.db.store import Curve, Measurement, Result
 
-from evalprog.core.export import now, write_frame, write_origin
+from evalprog.core.export import AFM_SIZE, now, save_canvas, write_frame, write_origin
 
 from .common import ExportGroup, FileListGroup, LogPanel, analysis_layout, remember, run_async, tab_page
 from .db_widgets import SaveToDB, file_date
@@ -167,6 +167,7 @@ class AFMTab(QWidget):
 
         self.tabs = QTabWidget()
         self.plot = PlotWidget(figsize=(8, 9))
+        self.plot.figure.evalprog_export_size = AFM_SIZE
         gs = self.plot.figure.add_gridspec(2, 1, height_ratios=[3, 1])
         self.ax_img = self.plot.figure.add_subplot(gs[0])
         self.ax_prof = self.plot.figure.add_subplot(gs[1])
@@ -671,8 +672,8 @@ class AFMTab(QWidget):
             return
         p = self._out_dir() / f"{self._stem()}.png"
         dpi = self.export.dpi()
-        self.plot.figure.savefig(p, dpi=dpi)
-        self.plot_hist.figure.savefig(p.with_name(p.stem + "_histogram.png"), dpi=dpi)
-        self.plot_psd.figure.savefig(p.with_name(p.stem + "_psd.png"), dpi=dpi)
+        save_canvas(self.plot.figure, p, dpi)
+        save_canvas(self.plot_hist.figure, p.with_name(p.stem + "_histogram.png"), dpi)
+        save_canvas(self.plot_psd.figure, p.with_name(p.stem + "_psd.png"), dpi)
         self.log(f"Figures saved: {p.name} (+ _histogram, _psd) in {p.parent}")
         self.db.attach(p, "figure")

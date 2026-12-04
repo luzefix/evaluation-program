@@ -14,7 +14,7 @@ from evalprog.core.rt.io import load_rt
 
 from evalprog.db.store import Curve, Measurement, Result
 
-from evalprog.core.export import now, safe_name, write_frame, write_origin
+from evalprog.core.export import now, save_canvas, safe_name, write_frame, write_origin
 
 from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair, remember, tab_page
 from .db_widgets import SaveToDB, file_date
@@ -581,6 +581,6 @@ class RTTab(QWidget):
             return
         fig = self._current_figure()
         p = f"{self._base()}{'_comparison' if fig is not self.plot.figure else ''}.png"
-        fig.savefig(p, dpi=self.export.dpi())
+        save_canvas(fig, p, self.export.dpi())
         self.log(f"Figure saved: {p}")
         self.db.attach(p, "figure")

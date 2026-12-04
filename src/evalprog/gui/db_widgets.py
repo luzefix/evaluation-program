@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox)
 
+from evalprog.core.export import save_canvas
 from evalprog.db.naming import guess_sample
 from evalprog.db.store import SAMPLE_TYPES, Database, Measurement, get_db
 
@@ -260,7 +261,7 @@ class SaveToDB:
         try:
             try:
                 fig = Path(tempfile.gettempdir()) / f"evalprog_{os_getpid()}.png"
-                self.figure().savefig(fig, dpi=200)
+                save_canvas(self.figure(), fig, 200)
             except Exception:
                 fig = None
             res = ar.archive(root, ms, fig, series)
@@ -365,7 +366,7 @@ class SaveToDB:
                 kind, eid = dlg.target()
             if dlg.chk_fig.isChecked():
                 fig_path = Path(tempfile.gettempdir()) / (re_safe(dlg.ed_title.text().strip()) + ".png")
-                self.figure().savefig(fig_path, dpi=150)
+                fig_path = save_canvas(self.figure(), fig_path, 150)
             rows = self.elab_rows(ms) if dlg.chk_res.isChecked() else []
             link = elab.append_result(cfg, kind, eid, dlg.ed_title.text().strip(), rows, fig_path,
                                       dlg.ed_comment.toPlainText().strip(),

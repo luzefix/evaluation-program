@@ -521,8 +521,7 @@ class ComparisonPanel(QWidget):
             csv = hh.out_dir(Path(path)) / f"{base}_curves.csv"
             hh.write_origin(csv, meta, ps.curves_table(spec["curves"], xname, xunit, yname, yunit))
             png = hh.img_dir(Path(path), "comparison") / f"{base}.png"
-            hh.save_figure(png, self.dpi(), ps.plot_curves, spec["curves"], spec["xlabel"], spec["ylabel"],
-                           figsize=(10, 7), **kw)
+            hh.save_figure(png, self.dpi(), ps.plot_curves, spec["curves"], spec["xlabel"], spec["ylabel"], **kw)
         except Exception as exc:
             show_error(self, "Comparison", exc)
             return

@@ -20,7 +20,7 @@ from evalprog.core.xrd.substrate import EMPYREAN_RADIUS_MM, Correction, find_and
 
 from evalprog.db.store import Curve, Measurement, Result
 
-from evalprog.core.export import now, write_frame, write_origin
+from evalprog.core.export import now, save_canvas, write_frame, write_origin
 
 from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair, remember
 from .db_widgets import SaveToDB, file_date
@@ -566,6 +566,6 @@ class XRDTab(QWidget):
             return
         fig = self._current_figure()
         p = f"{self._base()}_xrd{'_comparison' if fig is not self.plot.figure else ''}.png"
-        fig.savefig(p, dpi=self.export.dpi())
+        save_canvas(fig, p, self.export.dpi())
         self.log(f"Figure saved: {p}")
         self.db.attach(p, "figure")

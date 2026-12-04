@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QCheckBox, QHeaderView, QLineEdit, QPushButton, Q
                                QTableWidgetItem, QTabWidget, QWidget)
 
 from evalprog.core import plotstyle as ps
-from evalprog.core.export import MPL_LOCK, fit_path, now, safe_name, write_origin
+from evalprog.core.export import MPL_LOCK, fit_path, now, safe_name, save_canvas, write_origin
 from evalprog.core.lockin import fitting as lf
 from evalprog.core.lockin import io as lio
 from evalprog.db.store import Curve, Measurement, Result
@@ -855,7 +855,7 @@ class LockinFitTab(QWidget):
                 continue
             p = fit_path(out / f"{name}.png")
             with MPL_LOCK:
-                fig.savefig(p, dpi=dpi)
+                save_canvas(fig, p, dpi)
             saved.append(p)
         return saved
 

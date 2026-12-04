@@ -98,11 +98,72 @@ def write_origin(path: Path, meta: dict, columns: list):
         f.write(text.replace("\n", "\r\n"))
 
 
-def save_figure(path: Path, dpi: int, draw, *args, figsize=(8, 7), **kw):
-    fig = Figure(figsize=figsize, layout="constrained")
+# Size of exported figures (files in output/, archive, eLab upload), independent of the window:
+# one panel 8 x 6 in (4:3, 1200 x 900 px at 150 dpi, shown 600 px wide in the labbook).
+# Stacked / side-by-side panels get more height / width; the aspect ratio stays within
+# EXPORT_ASPECT (width / height), so no figure ends up as a long strip.
+EXPORT_SIZE = (8.0, 6.0)
+EXPORT_ASPECT = (0.8, 1.6)
+MAP_SIZE = (8.0, 8.0)       # RSM: map + two line cuts
+AFM_SIZE = (7.0, 8.5)       # AFM: height image (with colour bar) + profile
+
+
+def _grid_extent(fig) -> tuple[float, float]:
+    """Effective number of panel rows and columns of ``fig`` (height/width ratios
+    weighted, e.g. plot + residual with ratios 3:1 -> 1.33 rows). Colour bars and inset
+    axes do not count; twin axes share the grid of their parent."""
+    rows = cols = 1.0
+    for ax in fig.axes:
+        ss = ax.get_subplotspec() if hasattr(ax, "get_subplotspec") else None
+        if ss is None:
+            continue
+        gs = ss.get_topmost_subplotspec().get_gridspec()
+        hr = list(gs.get_height_ratios() or [1] * gs.nrows)
+        wr = list(gs.get_width_ratios() or [1] * gs.ncols)
+        rows = max(rows, sum(hr) / max(hr))
+        cols = max(cols, sum(wr) / max(wr))
+    return rows, cols
+
+
+def export_size(fig) -> tuple[float, float]:
+    """Figure size in inches for export (see EXPORT_SIZE)."""
+    rows, cols = _grid_extent(fig)
+    w = EXPORT_SIZE[0] * (1 + 0.5 * (cols - 1))
+    h = EXPORT_SIZE[1] * (1 + 0.5 * (rows - 1))
+    lo, hi = EXPORT_ASPECT
+    if w / h > hi:
+        h = w / hi
+    elif w / h < lo:
+        h = w / lo
+    return round(w, 2), round(h, 2)
+
+
+def save_canvas(fig, path, dpi: int, size=None, **kw) -> Path:
+    """Save a figure shown in the GUI with a fixed export size (``size`` in inches; default:
+    the figure attribute ``evalprog_export_size`` if set, else :func:`export_size`) instead of the current window size; the on-screen figure is
+    restored afterwards."""
+    path = fit_path(path)
+    size = size or getattr(fig, "evalprog_export_size", None) or export_size(fig)
+    old = fig.get_size_inches().copy()
+    fig.set_size_inches(*size, forward=False)
+    try:
+        fig.savefig(path, dpi=dpi, **kw)
+    finally:
+        fig.set_size_inches(*old, forward=False)
+        if fig.canvas is not None:
+            fig.canvas.draw_idle()
+    return path
+
+
+def save_figure(path: Path, dpi: int, draw, *args, figsize=None, **kw):
+    """Draw ``draw(fig, *args, **kw)`` into an off-screen figure and save it; the size is
+    ``figsize`` or, by default, :func:`export_size` of the drawn layout."""
+    fig = Figure(figsize=figsize or EXPORT_SIZE, layout="constrained")
     FigureCanvasAgg(fig)
     with MPL_LOCK:
         draw(fig, *args, **kw)
+        if figsize is None:
+            fig.set_size_inches(*export_size(fig), forward=False)
         fig.savefig(fit_path(path), dpi=dpi, bbox_inches="tight")
 
 

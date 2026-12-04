@@ -16,7 +16,7 @@ from evalprog.core.xrd import rocking as rk
 from evalprog.db.naming import guess_sample
 from evalprog.db.store import Curve, Measurement, Result
 
-from evalprog.core.export import now, write_frame, write_origin
+from evalprog.core.export import now, save_canvas, write_frame, write_origin
 
 from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair, remember, tab_page
 from .db_widgets import SaveToDB, current_db, file_date
@@ -716,6 +716,6 @@ class RockingTab(QWidget):
             return
         fig = self._current_figure()
         p = f"{self._base()}_rocking{'_comparison' if fig is not self.plot.figure else ''}.png"
-        fig.savefig(p, dpi=self.export.dpi())
+        save_canvas(fig, p, self.export.dpi())
         self.log(f"Figure saved: {p}")
         self.db.attach(p, "figure")

@@ -19,7 +19,7 @@ from evalprog.core.xrd import io as xio
 
 from evalprog.db.store import Measurement, Result
 
-from evalprog.core.export import now, write_frame
+from evalprog.core.export import MAP_SIZE, now, save_canvas, write_frame
 
 from .common import ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, remember, tab_page
 from .db_widgets import SaveToDB, file_date
@@ -113,6 +113,7 @@ class RSMTab(QWidget):
         lay.addWidget(self.db.group)
 
         self.plot = PlotWidget(figsize=(9, 8))
+        self.plot.figure.evalprog_export_size = MAP_SIZE
         gs = self.plot.figure.add_gridspec(2, 2, height_ratios=[2.4, 1])
         self.ax = self.plot.figure.add_subplot(gs[0, :])
         self.ax_cx = self.plot.figure.add_subplot(gs[1, 0])
@@ -517,7 +518,7 @@ class RSMTab(QWidget):
             meta["Substrate"] = f"{self.substrate().label}, hkl {self._hkl_sub()}"
             meta["Offset"] = f"d2theta = {self.offset.d_two_theta:.5f} deg, domega = {self.offset.d_omega:.5f} deg"
         write_frame(p, meta, self.results_frame())
-        self.plot.figure.savefig(Path(p).with_suffix(".png"), dpi=self.export.dpi())
+        save_canvas(self.plot.figure, Path(p).with_suffix(".png"), self.export.dpi())
         self.log(f"Saved: {p} and {Path(p).with_suffix('.png').name}")
         if self.peaks:
             self.db.attach(p, "results csv")
