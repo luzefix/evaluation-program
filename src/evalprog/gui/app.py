@@ -16,6 +16,7 @@ from evalprog.db import elab
 from .afm_tab import AFMTab
 from .db_tab import DatabaseTab, start_sync
 from .db_widgets import current_db
+from .ellipsometry_tab import EllipsometryTab
 from .placeholder import PLANNED, PlaceholderTab
 from .harmonics_tab import HarmonicsTab
 from .mpms_tab import MPMSTab
@@ -59,6 +60,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.afm, "AFM")
         self.mpms = MPMSTab()
         self.tabs.addTab(self.mpms, "MPMS")
+        self.ellipsometry = EllipsometryTab()
+        self.tabs.addTab(self.ellipsometry, "Ellipsometry")
         self.database = DatabaseTab()
         self.database.open_in_tab = self.open_measurements
         self.tabs.addTab(self.database, "Database")

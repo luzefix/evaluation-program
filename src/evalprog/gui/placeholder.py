@@ -15,6 +15,5 @@ class PlaceholderTab(QWidget):
 
 
 PLANNED = [
-    ("Ellipsometry", "Ψ/Δ display and analysis. The instrument and its export format are still to be defined."),
     ("TEM", "To be discussed."),
 ]
