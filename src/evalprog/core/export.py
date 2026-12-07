@@ -12,7 +12,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.figure import Figure
+from matplotlib.figure import Figure  # noqa: F401  (type hints / re-export)
+
+from .plotstyle import FontFigure, apply_fonts
 
 # matplotlib is not thread-safe: background plotting and GUI drawing are serialised.
 MPL_LOCK = threading.Lock()
@@ -147,6 +149,7 @@ def save_canvas(fig, path, dpi: int, size=None, **kw) -> Path:
     old = fig.get_size_inches().copy()
     fig.set_size_inches(*size, forward=False)
     try:
+        apply_fonts(fig)
         fig.savefig(path, dpi=dpi, **kw)
     finally:
         fig.set_size_inches(*old, forward=False)
@@ -158,7 +161,7 @@ def save_canvas(fig, path, dpi: int, size=None, **kw) -> Path:
 def save_figure(path: Path, dpi: int, draw, *args, figsize=None, **kw):
     """Draw ``draw(fig, *args, **kw)`` into an off-screen figure and save it; the size is
     ``figsize`` or, by default, :func:`export_size` of the drawn layout."""
-    fig = Figure(figsize=figsize or EXPORT_SIZE, layout="constrained")
+    fig = FontFigure(figsize=figsize or EXPORT_SIZE, layout="constrained")
     FigureCanvasAgg(fig)
     with MPL_LOCK:
         draw(fig, *args, **kw)
