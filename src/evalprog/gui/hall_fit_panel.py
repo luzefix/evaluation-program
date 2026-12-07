@@ -1,0 +1,288 @@
+"""Sub-tab 'Hall fit (AHE/THE)' of the R(H) / Harmonics tab: multi-channel tanh fit of one
+branch of the antisymmetrised Hall loop, excluded window, sequential stages, residual
+ρxy^unc (core: :mod:`evalprog.core.hall_fit`).
+
+Self-contained: the tab creates ``HallFitPanel(tab)``, adds it as a sub-tab, calls
+:meth:`refresh` from ``refresh_lists`` and asks :meth:`db_results` in ``db_record``.
+Data come from the evaluated sweeps of the tab (``tab.sweeps``), i.e. evalprog's own
+reading, up/down separation, field grid and antisymmetrisation.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from matplotlib.widgets import SpanSelector
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QLineEdit, QPushButton, QSplitter, QVBoxLayout, QWidget)
+
+from evalprog.core import hall_fit as hf
+from evalprog.core import harmonics as hh
+from evalprog.db.store import Result
+
+from .widgets import PlotWidget, ResultsTable, combo, hbox, info_label, ispin, show_error, spin
+
+TABLE_COLS = ["stage", "n ch", "excluded [T]", "N", "RMS", "AIC", "BIC", "AICc", "cond", "warnings"]
+
+
+class HallFitPanel(QWidget):
+    def __init__(self, tab, parent=None):
+        super().__init__(parent)
+        self.tab = tab
+        self.runs: dict[tuple, dict] = {}     # (path, col, branch, quantity) -> {H, y, unit, stages}
+        self._span = None
+        self._build()
+
+    # ------------------------------------------------------------ UI
+    def _build(self):
+        self.cb_sweep = combo([])
+        self.cb_sig = combo(hh.VOLTAGE_COLS, hh.RE1)
+        self.cb_branch = combo(["up", "down"])
+        self.cb_q = combo(hh.HALL_QUANT.values(), hh.HALL_QUANT["rho"])
+        for w in (self.cb_sweep, self.cb_sig, self.cb_branch, self.cb_q):
+            w.currentIndexChanged.connect(self._on_data)
+
+        self.sp_n = ispin(1, 1, 5)
+        self.ed_win = QLineEdit()
+        self.ed_win.setPlaceholderText("lo, hi; lo, hi   (T, on the fitted branch)")
+        self.ed_win.editingFinished.connect(self.redraw)
+        self.btn_pick = QPushButton("Pick window (drag)")
+        self.btn_pick.setCheckable(True)
+        self.btn_pick.toggled.connect(lambda *_: self.redraw())
+        b_clrwin = QPushButton("Clear windows")
+        b_clrwin.clicked.connect(lambda: (self.ed_win.clear(), self.redraw()))
+
+        self.sp_tight = spin(0.2, 0, 10, 2, 0.05)
+        self.sp_tight.setToolTip("Later stages: previous channels bounded to A ± tight·|A|, w within a factor "
+                                 "1 + tight, Hc ± tight·max(w, 0.02·Hmax). 0 = off.")
+        self.ed_bounds = QLineEdit()
+        self.ed_bounds.setPlaceholderText("e.g. 1:Hc=0.1,0.5; 2:w=0.01,0.3; R0=-1,1")
+        self.ed_bounds.setToolTip("Absolute bounds for all stages, channel 1-based. A in the shown unit, "
+                                  "Hc and w in T, R0 in unit/T. Separate with ';'.")
+        self.sp_starts = ispin(40, 1, 1000)
+        self.sp_seed = ispin(1, 0, 10 ** 6)
+
+        b_stage = QPushButton("Fit next stage")
+        b_stage.setToolTip("Fit with n channels and the excluded windows above, warm-started from the "
+                           "previous stage (same n again = refine).")
+        b_stage.clicked.connect(self.on_stage)
+        b_seq = QPushButton("Fit 1, 2, 3 channels")
+        b_seq.setToolTip("Three stages in sequence with the same window (warm start).")
+        b_seq.clicked.connect(self.on_sequence)
+        b_reset = QPushButton("Reset stages")
+        b_reset.clicked.connect(self.on_reset)
+        b_save = QPushButton("Save CSV + PNG")
+        b_save.clicked.connect(self.on_save)
+
+        self.plot = PlotWidget()
+        self.table = ResultsTable(TABLE_COLS)
+        self.table.itemSelectionChanged.connect(self.redraw)
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.plot)
+        split.addWidget(self.table)
+        split.setSizes([560, 140])
+
+        v = QVBoxLayout(self)
+        v.addWidget(hbox("Sweep", self.cb_sweep, "Signal", self.cb_sig, "Branch", self.cb_branch,
+                         "Quantity", self.cb_q))
+        v.addWidget(hbox("Channels", self.sp_n, "Excluded", self.ed_win, self.btn_pick, b_clrwin))
+        v.addWidget(hbox("tight", self.sp_tight, "Bounds", self.ed_bounds, "Starts", self.sp_starts,
+                         "Seed", self.sp_seed))
+        v.addWidget(hbox(b_stage, b_seq, b_reset, b_save))
+        v.addWidget(info_label(
+            "y = R₀·H + Σ Aᵢ·tanh((H − Hcᵢ)/wᵢ) on one branch of the antisymmetrised signal "
+            "(evalprog: anti_up(B) = [S_up(B) − S_down(−B)]/2). Residual ρxy^unc = data − fit over the whole "
+            "range (inside excluded windows: deviation from the extrapolated tanh model). "
+            "2-3 channels are strongly correlated; without a window, sign-reversed or extra channels can "
+            "reproduce a THE hump. AIC/BIC: lower = better, only comparable at equal N."))
+        v.addWidget(split, 1)
+
+    # ------------------------------------------------------------ state
+    def refresh(self):
+        labels = [r.label for r in self.tab._sorted_sweeps()]
+        t = self.cb_sweep.currentText()
+        self.cb_sweep.blockSignals(True)
+        self.cb_sweep.clear()
+        self.cb_sweep.addItems(labels)
+        if t in labels:
+            self.cb_sweep.setCurrentText(t)
+        self.cb_sweep.blockSignals(False)
+        keys = {str(r.path) for r in self.tab.sweeps.values()}
+        for k in [k for k in self.runs if k[0] not in keys]:
+            del self.runs[k]
+        self._on_data()
+
+    def _res(self):
+        return self.tab._sweep_by_label(self.cb_sweep.currentText())
+
+    def _key(self, res):
+        return (str(res.path), self.cb_sig.currentText(), self.cb_branch.currentText(),
+                next(k for k, v in hh.HALL_QUANT.items() if v == self.cb_q.currentText()))
+
+    def _current(self, create=True):
+        """Run dict of the selected sweep / signal / branch / quantity (data loaded on demand)."""
+        res = self._res()
+        if res is None:
+            return None, None
+        key = self._key(res)
+        run = self.runs.get(key)
+        if run is None and create:
+            H, y, unit = hf.branch_data(res, key[1], key[2], key[3])
+            if res.geometry != "xy":
+                self.tab.log(f"Hall fit: note: {res.path.name} was evaluated with longitudinal geometry "
+                             f"(evaluate as Hall for ρxy).")
+            run = self.runs[key] = {"H": H, "y": y, "unit": unit, "stages": []}
+        return res, run
+
+    def _on_data(self, *_):
+        self._fill_table()
+        self.redraw()
+
+    def _selected_stage(self, run):
+        if not run or not run["stages"]:
+            return None
+        r = self.table.selected_row()
+        return run["stages"][r] if r is not None and r < len(run["stages"]) else run["stages"][-1]
+
+    def _fill_table(self):
+        try:
+            _, run = self._current(create=False)
+        except ValueError:
+            run = None
+        rows = []
+        for i, f in enumerate(run["stages"] if run else [], 1):
+            rows.append([i, f.n, hf.format_windows(f.exclude) or "none", f.N, f.rms, f.AIC, f.BIC, f.AICc,
+                         f.cond, "; ".join(hf.warnings_for(f))])
+        self.table.blockSignals(True)
+        self.table.set_rows(rows)
+        self.table.blockSignals(False)
+
+    # ------------------------------------------------------------ plot
+    def redraw(self):
+        fig = self.plot.figure
+        try:
+            res, run = self._current()
+        except ValueError as e:
+            res, run = None, None
+            self.tab.log(f"Hall fit: {e}")
+        if run is None:
+            with hh.MPL_LOCK:
+                fig.clear()
+            self.plot.draw()
+            return
+        try:
+            windows = hf.parse_windows(self.ed_win.text())
+        except ValueError:
+            windows = []
+        f = self._selected_stage(run)
+        title = f"{res.path.stem}  {hh.short_name(self.cb_sig.currentText())}  {self.cb_branch.currentText()}"
+        if f is not None:
+            title += f"   stage {run['stages'].index(f) + 1}: {f.n} ch, RMS {f.rms:.3g} {run['unit']}"
+        with hh.MPL_LOCK:
+            ax = hf.plot_fit(fig, run["H"], run["y"], f, run["unit"], title, run["stages"],
+                             windows=windows)
+        self._span = None
+        if self.btn_pick.isChecked():
+            self._span = SpanSelector(ax, self._on_span, "horizontal", useblit=True, interactive=False,
+                                      props=dict(alpha=0.2, facecolor="tab:orange"))
+        self.plot.draw()
+
+    def _on_span(self, lo, hi):
+        if abs(hi - lo) <= 0:
+            return
+        txt = self.ed_win.text().strip()
+        new = hf.format_windows([(lo, hi)])
+        self.ed_win.setText(f"{txt}; {new}" if txt else new)
+        self.redraw()
+
+    # ------------------------------------------------------------ fitting
+    def _fit(self, n_list):
+        try:
+            res, run = self._current()
+            if run is None:
+                raise ValueError("Run the evaluation first and choose a sweep.")
+            windows = hf.parse_windows(self.ed_win.text())
+            bounds = hf.parse_bounds(self.ed_bounds.text())
+        except ValueError as e:
+            show_error(self, "Hall fit", e)
+            return
+        H, y = run["H"], run["y"]
+        for n in n_list:
+            prev = run["stages"][-1].p if run["stages"] else None
+            try:
+                f = hf.fit_branch(H, y, hf.make_mask(H, windows), n, self.sp_starts.value(),
+                                  self.sp_seed.value(), p_init=prev,
+                                  tight=self.sp_tight.value() if prev is not None else 0.0, bounds=bounds)
+            except ValueError as e:
+                show_error(self, "Hall fit", e)
+                break
+            f.exclude = list(windows)
+            run["stages"].append(f)
+            self._log_stage(res, run, f)
+        if not hf.comparable(run["stages"]):
+            self.tab.log("  NOTE: stages use different fit ranges → AIC/BIC/RMS not comparable between them.")
+        self._fill_table()
+        self.table.clearSelection()
+        self.redraw()
+
+    def _log_stage(self, res, run, f):
+        u = run["unit"]
+        i = len(run["stages"])
+        self.tab.log(f"Hall fit {res.path.name} ({hh.short_name(self.cb_sig.currentText())}, "
+                     f"{self.cb_branch.currentText()}) stage {i}: {f.n} ch, excluded "
+                     f"{hf.format_windows(f.exclude) or 'none'}, N = {f.N}: RMS = {f.rms:.3e} {u}, "
+                     f"AIC = {f.AIC:.1f}, BIC = {f.BIC:.1f}")
+        self.tab.log(f"  R0 = {f.p[0]:.4e} ± {f.err[0]:.1e} {u}/T")
+        for c in range(f.n):
+            q, e = f.p[1 + 3 * c: 4 + 3 * c], f.err[1 + 3 * c: 4 + 3 * c]
+            self.tab.log(f"  ch{c + 1}: A = {q[0]:.4e} ± {e[0]:.1e} {u}, Hc = {q[1]:.4f} ± {e[1]:.1e} T, "
+                         f"w = {q[2]:.4f} ± {e[2]:.1e} T")
+        for w in hf.warnings_for(f):
+            self.tab.log(f"  WARNING: {w}")
+
+    def on_stage(self):
+        self._fit([self.sp_n.value()])
+
+    def on_sequence(self):
+        self._fit([1, 2, 3])
+
+    def on_reset(self):
+        try:
+            _, run = self._current(create=False)
+        except ValueError:
+            run = None
+        if run:
+            run["stages"].clear()
+        self._fill_table()
+        self.redraw()
+
+    def on_save(self):
+        try:
+            res, run = self._current()
+            if run is None or not run["stages"]:
+                raise ValueError("Fit at least one stage first.")
+            sel = self.table.selected_row()
+            paths = hf.export_fits(res, self.cb_sig.currentText(), self.cb_branch.currentText(), run["H"],
+                                   run["y"], run["unit"], run["stages"], sel, self.tab.sp_dpi.value())
+        except (ValueError, OSError) as e:
+            show_error(self, "Hall fit", e)
+            return
+        for p in paths:
+            self.tab.log(f"  ✓ saved: {p.parent.name}/{p.name}")
+
+    # ------------------------------------------------------------ database
+    def db_results(self, res) -> list:
+        """Parameters of the last stage of every Hall fit of this sweep."""
+        out = []
+        for (path, col, branch, q), run in self.runs.items():
+            if path != str(res.path) or not run["stages"]:
+                continue
+            f = run["stages"][-1]
+            u = run["unit"]
+            label = f"Hall fit {hh.short_name(col)} {branch}"
+            units = [f"{u}/T"] + [x for _ in range(f.n) for x in (u, "T", "T")]
+            for nm, v, e, un in zip(hf.param_names(f.n), f.p, f.err, units):
+                out.append(Result(nm, float(v), float(e) if np.isfinite(e) else None, un, label))
+            out.append(Result("excluded", hf.format_windows(f.exclude) or "none", None, "T", label))
+            out.append(Result("RMS", f.rms, None, u, label))
+            out.append(Result("BIC", f.BIC, None, "", label))
+        return out

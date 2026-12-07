@@ -30,10 +30,11 @@ def window(tmp_path_factory):
         raise AssertionError(f"{title}: {exc}")
 
     from evalprog.gui import afm_tab, fsweep_tab, harmonics_tab, lockin_fit_tab, mpms_tab, noise_tab, relaxation_tab, rocking_tab
-    from evalprog.gui import common, db_widgets
+    from evalprog.gui import common, db_widgets, hall_fit_panel, induction_panel
     from evalprog.gui import widgets as widgets_mod
     for mod in (rsm_tab, rt_tab, xrd_tab, harmonics_tab, afm_tab, mpms_tab, noise_tab, rocking_tab, common,
-                widgets_mod, db_widgets, lockin_fit_tab, relaxation_tab, fsweep_tab):
+                widgets_mod, db_widgets, lockin_fit_tab, relaxation_tab, fsweep_tab, hall_fit_panel,
+                induction_panel):
         mod.show_error = raiser
     app = QApplication.instance() or QApplication([])
     w = MainWindow()
@@ -137,6 +138,37 @@ def test_harmonics_tab(window, tmp_path):
     tab.list_hall.selectAll()
     tab.on_hall()
     assert all(r.hall for r in tab.sweeps.values())
+    hf_ = tab.hall_fit                           # Hall fit (AHE/THE) sub-tab
+    assert hf_.cb_sweep.count() == 2
+    hf_.cb_q.setCurrentText(hh_.HALL_QUANT["R"])
+    hf_.sp_starts.setValue(3)
+    hf_.on_sequence()
+    run = hf_._current()[1]
+    assert [f.n for f in run["stages"]] == [1, 2, 3]
+    hf_.ed_win.setText("0.05, 0.3")
+    hf_.ed_bounds.setText("1:Hc=0.0,0.5")
+    hf_.sp_n.setValue(2)
+    hf_.on_stage()
+    assert run["stages"][-1].exclude == [(0.05, 0.3)] and hf_.table.rowCount() == 4
+    hf_.btn_pick.setChecked(True)
+    hf_._on_span(-0.3, -0.05)
+    assert "-0.3" in hf_.ed_win.text()
+    hf_.on_save()
+    assert list((tmp_path / "output").glob("*_hallfit_*_comparison.csv"))
+    ind_ = tab.induction                         # Inductance sub-tab
+    ind_.sp_C.setValue(1.0)
+    assert ind_.sl_C.value() == 100
+    ind_.sl_phi.setValue(250)
+    assert ind_.sp_phi.value() == 2.5
+    ind_.redraw()
+    ind_.sp_ref_lo.setValue(5.0)
+    ind_.sp_ref_hi.setValue(9.0)
+    ind_.on_ref()
+    for i in range(ind_.cb_comp.count()):
+        ind_.cb_comp.setCurrentIndex(i)
+        ind_.redraw()
+    ind_.on_save()
+    assert list((tmp_path / "output").glob("*_induction.csv"))
     tab.list_cmp.selectAll()
     tab.on_compare()
     tab.cb_cmp_sig2.setCurrentIndex(1)           # second signal on a right y-axis (replots)
