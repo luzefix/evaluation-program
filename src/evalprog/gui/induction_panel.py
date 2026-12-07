@@ -1,0 +1,203 @@
+"""Sub-tab 'Inductance' of the R(H) / Harmonics tab: phase rotation φ and parallel
+capacitance C for the lock-in impedance Z = V_1f / I, giving R = Re Z_c and the (emergent)
+inductance L = Im Z_c / ω (core: :mod:`evalprog.core.induction`).
+
+Self-contained: the tab creates ``InductionPanel(tab)``, adds it as a sub-tab, calls
+:meth:`refresh` from ``refresh_lists`` and asks :meth:`db_results` in ``db_record``.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QPushButton, QSlider, QVBoxLayout, QWidget
+
+from evalprog.core import harmonics as hh
+from evalprog.core import induction as ind
+from evalprog.db.store import Result
+
+from .widgets import PlotWidget, combo, hbox, info_label, show_error, spin
+
+PHI_RES = 100          # slider steps per degree
+C_STEPS = 1000         # slider steps over 0 … C_max
+
+
+class InductionPanel(QWidget):
+    def __init__(self, tab, parent=None):
+        super().__init__(parent)
+        self.tab = tab
+        self.params: dict[str, tuple] = {}     # sweep path -> (phi_deg, C_F, f_Hz) of the last save
+        self._df = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self.redraw)
+        self._build()
+
+    def _build(self):
+        self.cb_sweep = combo([])
+        self.cb_sweep.currentIndexChanged.connect(self._on_sweep)
+        self.cb_comp = combo(ind.COMPONENTS.values())
+        self.cb_comp.currentIndexChanged.connect(self._later)
+        self.sp_f = spin(0, 0, 1e8, 3, 1, " Hz")
+        self.sp_f.setSpecialValueText("from file")
+        self.sp_f.valueChanged.connect(self._later)
+
+        self.sl_phi = QSlider(Qt.Horizontal)
+        self.sl_phi.setRange(-180 * PHI_RES, 180 * PHI_RES)
+        self.sp_phi = spin(0, -180, 180, 3, 0.1, " °")
+        self.sl_phi.valueChanged.connect(lambda v: self._sync(self.sp_phi, v / PHI_RES))
+        self.sp_phi.valueChanged.connect(lambda v: self._sync(self.sl_phi, int(round(v * PHI_RES))))
+
+        self.sp_cmax = spin(10, 0.001, 1e6, 3, 1, " nF")
+        self.sp_cmax.valueChanged.connect(self._on_cmax)
+        self.sl_C = QSlider(Qt.Horizontal)
+        self.sl_C.setRange(0, C_STEPS)
+        self.sp_C = spin(0, 0, 10, 4, 0.01, " nF")
+        self.sl_C.valueChanged.connect(lambda v: self._sync(self.sp_C, v / C_STEPS * self.sp_cmax.value()))
+        self.sp_C.valueChanged.connect(
+            lambda v: self._sync(self.sl_C, int(round(v / self.sp_cmax.value() * C_STEPS))))
+
+        self.sp_ref_lo = spin(0, -100, 100, 3, 0.1, " T")
+        self.sp_ref_hi = spin(0, -100, 100, 3, 0.1, " T")
+        for w in (self.sp_ref_lo, self.sp_ref_hi):
+            w.valueChanged.connect(self._later)
+        b_ref = QPushButton("φ from reference")
+        b_ref.setToolTip("φ such that the mean Im Z_c is 0 in the reference field range (assumed purely "
+                         "resistive), with the current C.")
+        b_ref.clicked.connect(self.on_ref)
+        b_zero = QPushButton("Reset φ, C")
+        b_zero.clicked.connect(lambda: (self.sp_phi.setValue(0), self.sp_C.setValue(0)))
+        b_save = QPushButton("Save CSV + PNG")
+        b_save.clicked.connect(self.on_save)
+
+        self.plot = PlotWidget()
+        v = QVBoxLayout(self)
+        v.addWidget(hbox("Sweep", self.cb_sweep, "Component", self.cb_comp, "f", self.sp_f))
+        v.addWidget(hbox("φ", self.sl_phi, self.sp_phi))
+        v.addWidget(hbox("C parallel", self.sl_C, self.sp_C, "max", self.sp_cmax))
+        v.addWidget(hbox("Reference range", self.sp_ref_lo, "…", self.sp_ref_hi, b_ref, b_zero, b_save))
+        v.addWidget(info_label(
+            "Z = (ReZ + i·ImZ 1st harmonic) / I;  Z_c = [1/Z − iωC]⁻¹·exp(−iφ);  R = Re Z_c,  L = Im Z_c / ω "
+            "(inductive = positive Im). The correction is applied to the raw up/down sweeps, then "
+            "symmetrised. One parallel C only: at a single frequency φ and C are not independent (both rotate "
+            "Z) – fix them with a frequency series."))
+        v.addWidget(self.plot, 1)
+
+    def _sync(self, w, value):
+        """Set the partner widget (slider <-> spin box) silently and redraw."""
+        w.blockSignals(True)
+        w.setValue(value)
+        w.blockSignals(False)
+        self._later()
+
+    def _on_cmax(self, cmax):
+        self.sp_C.setMaximum(cmax)      # clamps C (emits valueChanged if it changes)
+        self._sync(self.sl_C, int(round(min(self.sp_C.value(), cmax) / cmax * C_STEPS)))
+
+    def _later(self, *_):
+        self._timer.start()
+
+    def phi(self) -> float:
+        return self.sp_phi.value()
+
+    def C_F(self) -> float:
+        return self.sp_C.value() * 1e-9
+
+    def _ref(self):
+        lo, hi = self.sp_ref_lo.value(), self.sp_ref_hi.value()
+        return (lo, hi) if hi != lo else None
+
+    # ------------------------------------------------------------ state
+    def refresh(self):
+        labels = [r.label for r in self.tab._sorted_sweeps()]
+        t = self.cb_sweep.currentText()
+        self.cb_sweep.blockSignals(True)
+        self.cb_sweep.clear()
+        self.cb_sweep.addItems(labels)
+        if t in labels:
+            self.cb_sweep.setCurrentText(t)
+        self.cb_sweep.blockSignals(False)
+        keys = {str(r.path) for r in self.tab.sweeps.values()}
+        for k in [k for k in self.params if k not in keys]:
+            del self.params[k]
+        self._on_sweep()
+
+    def _res(self):
+        return self.tab._sweep_by_label(self.cb_sweep.currentText())
+
+    def _on_sweep(self, *_):
+        res = self._res()
+        if res is not None and str(res.path) in self.params:
+            phi, C, _f = self.params[str(res.path)]
+            if C * 1e9 > self.sp_cmax.value():
+                self.sp_cmax.setValue(C * 1e9)
+            self.sp_phi.setValue(phi)
+            self.sp_C.setValue(C * 1e9)
+        self._later()
+
+    def _comp(self) -> str:
+        return next(k for k, v in ind.COMPONENTS.items() if v == self.cb_comp.currentText())
+
+    def _compute(self):
+        res = self._res()
+        if res is None:
+            raise ValueError("Run the evaluation first and choose a sweep.")
+        return res, ind.corrected(res, self.phi(), self.C_F(), self.sp_f.value() or None)
+
+    def redraw(self):
+        fig = self.plot.figure
+        try:
+            res, df = self._compute()
+        except ValueError as e:
+            self._df = None
+            with hh.MPL_LOCK:
+                fig.clear()
+                fig.text(0.5, 0.5, str(e), ha="center", va="center", wrap=True)
+            self.plot.draw()
+            return
+        self._df = df
+        with hh.MPL_LOCK:
+            ind.plot_induction(fig, df, self._comp(),
+                               f"{res.path.stem}: f = {df.attrs['f_Hz']:.6g} Hz, φ = {self.phi():.2f}°, "
+                               f"C = {self.sp_C.value():.4g} nF", self._ref())
+        self.plot.draw()
+
+    # ------------------------------------------------------------ actions
+    def on_ref(self):
+        try:
+            res = self._res()
+            ref = self._ref()
+            if res is None or ref is None:
+                raise ValueError("Choose a sweep and a reference field range (lo ≠ hi).")
+            z = ind.raw_impedance(res, self.sp_f.value() or None)
+            B = z["B"] / hh.OE_PER_T
+            m = (B >= min(ref)) & (B <= max(ref)) & np.isfinite(z["X"]) & np.isfinite(z["Y"])
+            phi = ind.phase_from_reference(z["X"], z["Y"], z["f"], self.C_F(), m)
+        except ValueError as e:
+            show_error(self, "Inductance", e)
+            return
+        self.sp_phi.setValue(phi)
+        self.tab.log(f"Inductance {res.path.name}: φ from reference {ref[0]:g} … {ref[1]:g} T "
+                     f"(C = {self.sp_C.value():.4g} nF): {phi:.3f}°")
+
+    def on_save(self):
+        try:
+            res, df = self._compute()
+            paths = ind.export_induction(res, df, self.phi(), self.C_F(), self._comp(), self.tab.sp_dpi.value())
+        except (ValueError, OSError) as e:
+            show_error(self, "Inductance", e)
+            return
+        self.params[str(res.path)] = (self.phi(), self.C_F(), df.attrs["f_Hz"])
+        for p in paths:
+            self.tab.log(f"  ✓ saved: {p.parent.name}/{p.name}")
+
+    # ------------------------------------------------------------ database
+    def db_results(self, res) -> list:
+        """φ, C and f of the last saved correction of this sweep."""
+        p = self.params.get(str(res.path))
+        if not p:
+            return []
+        lab = "inductance correction"
+        return [Result("phi", p[0], None, "deg", lab), Result("C parallel", p[1] * 1e9, None, "nF", lab),
+                Result("f", p[2], None, "Hz", lab)]

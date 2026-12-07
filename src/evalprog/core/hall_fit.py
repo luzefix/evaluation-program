@@ -1,0 +1,407 @@
+"""Anomalous / topological Hall decomposition: multi-channel tanh fit of one branch of the
+antisymmetrised Hall loop (ported from the stand-alone ``hall_tool.py``).
+
+Model of one branch (field µ0H in tesla, signal y in the unit of the shown quantity)::
+
+    y(H) = R0·H + Σ_i A_i · tanh((H − Hc_i) / w_i),   i = 1 … n
+
+R0·H is the ordinary Hall effect (free slope), each tanh an anomalous Hall channel. An
+excluded field window (zero crossing → saturation, where a topological Hall hump would sit)
+can be left out of the fit; the residual ``ρxy^unc = data − fit`` is given over the whole
+range, i.e. inside the window it is the deviation from the extrapolated tanh model.
+
+Reading, up/down separation, field grid and antisymmetrisation are NOT done here: the data
+come from :mod:`evalprog.core.harmonics` (``FileResult.vloop``), whose convention is the one
+of the stand-alone tool::
+
+    anti_up(B) = [S_up(B) − S_down(−B)] / 2,   anti_down(B) = −anti_up(−B)
+
+Sequential fitting (stages): each stage starts from the parameters of the previous one
+(warm start); a new channel starts where the residual is largest. With ``tight`` > 0 the
+channels of the previous stage get narrow bounds around their old values (A ± tight·|A|,
+w within a factor 1 + tight, Hc ± tight·max(w, 0.02·Hmax)); the new channel has wide
+bounds. User bounds (:func:`parse_bounds`) are absolute and override both.
+
+Caveats (also shown in the GUI): 2-3 channels are strongly correlated (10 parameters for
+3 channels); sign-reversed or extra channels can reproduce a THE hump when no window is
+excluded; AIC/BIC count interpolated (correlated) grid points and are only comparable
+between fits with the same fit range (same N).
+
+GUI-independent (matplotlib Figure API only).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.optimize import least_squares
+
+from . import harmonics as hh
+
+PAR_NAMES = ("A", "Hc", "w")
+
+
+# ============================================================ model
+def model(p, H, n: int):
+    p = np.asarray(p, float)
+    out = p[0] * H
+    for i in range(n):
+        A, Hc, w = p[1 + 3 * i: 4 + 3 * i]
+        out = out + A * np.tanh((H - Hc) / w)
+    return out
+
+
+def channels(p, H, n: int) -> list:
+    return [p[1 + 3 * i] * np.tanh((H - p[2 + 3 * i]) / p[3 + 3 * i]) for i in range(n)]
+
+
+def n_channels(p) -> int:
+    return (len(p) - 1) // 3
+
+
+def param_names(n: int) -> list:
+    return ["R0"] + [f"{q}{i + 1}" for i in range(n) for q in PAR_NAMES]
+
+
+def make_mask(H, exclude) -> np.ndarray:
+    """True = used in the fit. ``exclude``: [(lo, hi), ...] in T; NaN data are excluded too."""
+    m = np.ones(np.shape(H), bool)
+    for lo, hi in exclude or []:
+        m &= ~((H >= min(lo, hi)) & (H <= max(lo, hi)))
+    return m
+
+
+# ============================================================ windows / bounds parsing
+def parse_windows(text: str) -> list:
+    """'0.4, 1.2; -1.2, -0.4' -> [(0.4, 1.2), (-1.2, -0.4)] (tesla)."""
+    out = []
+    for part in re.split(r"[;\n]", text or ""):
+        part = part.strip()
+        if not part:
+            continue
+        nums = [float(x) for x in re.split(r"[,\s]+", part) if x]
+        if len(nums) != 2:
+            raise ValueError(f"Window '{part}': give two numbers 'lo, hi' (T).")
+        out.append((min(nums), max(nums)))
+    return out
+
+
+def format_windows(windows) -> str:
+    return "; ".join(f"{lo:.4g}, {hi:.4g}" for lo, hi in windows or [])
+
+
+_BOUND_RE = re.compile(r"^\s*(?:(\d+)\s*:\s*)?(A|Hc|w|R0)\s*=\s*([^,]+?)\s*,\s*(.+?)\s*$", re.I)
+
+
+def parse_bounds(text: str) -> dict:
+    """User bounds, absolute, for all stages: '1:Hc=0.1,0.5; 2:A=-1e-8,1e-8; R0=-1,1'.
+    Channel numbers are 1-based; A in the unit of the shown quantity, Hc and w in T, R0 in
+    unit/T. Returns {(channel or 0, name): (lo, hi)}; channel 0 = R0."""
+    out = {}
+    for part in re.split(r"[;\n]", text or ""):
+        if not part.strip():
+            continue
+        m = _BOUND_RE.match(part)
+        if not m:
+            raise ValueError(f"Bound '{part.strip()}': use e.g. '2:Hc=0.1,0.5' or 'R0=-1e-9,1e-9'.")
+        ch, name, lo, hi = m.groups()
+        name = {"a": "A", "hc": "Hc", "w": "w", "r0": "R0"}[name.lower()]
+        if name == "R0":
+            key = (0, "R0")
+        else:
+            if not ch or int(ch) < 1:
+                raise ValueError(f"Bound '{part.strip()}': channel number (1, 2, …) missing.")
+            key = (int(ch), name)
+        lo, hi = float(lo), float(hi)
+        if lo >= hi:
+            raise ValueError(f"Bound '{part.strip()}': lower ≥ upper.")
+        out[key] = (lo, hi)
+    return out
+
+
+# ============================================================ fit
+@dataclass(eq=False)      # identity comparison (numpy arrays inside)
+class HallFit:
+    n: int
+    p: np.ndarray
+    err: np.ndarray
+    corr: np.ndarray
+    cond: float
+    N: int
+    k: int
+    rss: float
+    rms: float
+    AIC: float
+    BIC: float
+    AICc: float
+    lo: np.ndarray
+    hi: np.ndarray
+    exclude: list = field(default_factory=list)
+    at_bound: list = field(default_factory=list)      # parameter names at a bound
+
+    def as_row(self) -> dict:
+        return {"n_ch": self.n, "k": self.k, "N": self.N, "rms": self.rms, "AIC": self.AIC,
+                "BIC": self.BIC, "AICc": self.AICc, "cond": self.cond}
+
+
+def _start_values(H, y, mask):
+    Hm = float(np.abs(H).max())
+    hi = np.abs(H) > 0.8 * Hm
+    sel = hi & mask
+    R0 = float(np.polyfit(H[sel], y[sel], 1)[0]) if sel.sum() > 3 else 0.0
+    res0 = y - R0 * H
+    pos = mask & (H > 0.8 * Hm)
+    Atot = float(np.mean(res0[pos])) if pos.any() else 0.5 * float(np.ptp(y[mask]))
+    Hmask, rmask = H[mask], res0[mask]
+    sgn = np.sign(rmask[:-1] * rmask[1:])
+    zc = Hmask[:-1][sgn < 0]
+    Hc0 = float(zc[np.argmin(np.abs(zc))]) if len(zc) else 0.0
+    return Hm, R0, Atot, Hc0
+
+
+def _bounds(n, Hm, Ascale, p_prev, tight, user):
+    lo = [-np.inf] + [-10 * Ascale, -Hm, 1e-4 * Hm] * n
+    hi = [np.inf] + [10 * Ascale, Hm, 2 * Hm] * n
+    if p_prev is not None and tight > 0:
+        for i in range(min(n_channels(p_prev), n)):
+            A, Hc, w = p_prev[1 + 3 * i: 4 + 3 * i]
+            j = 1 + 3 * i
+            dA = tight * abs(A) or 1e-12 * Ascale
+            lo[j], hi[j] = A - dA, A + dA
+            dH = tight * max(w, 0.02 * Hm)
+            lo[j + 1], hi[j + 1] = Hc - dH, Hc + dH
+            lo[j + 2], hi[j + 2] = w / (1 + tight), w * (1 + tight)
+    for (ch, name), (a, b) in (user or {}).items():
+        if ch == 0:
+            lo[0], hi[0] = a, b
+        elif ch <= n:
+            j = 1 + 3 * (ch - 1) + PAR_NAMES.index(name)
+            lo[j], hi[j] = a, b
+    lo, hi = np.array(lo, float), np.array(hi, float)
+    if np.any(lo >= hi):
+        raise ValueError("Inconsistent bounds (lower ≥ upper) – check the user bounds.")
+    return lo, hi
+
+
+def fit_branch(H, y, mask, n: int, n_starts: int = 40, seed: int = 1, p_init=None,
+               tight: float = 0.0, bounds: dict | None = None) -> HallFit:
+    """Multistart bounded least squares of :func:`model` with ``n`` channels on the points
+    ``mask``. ``p_init``: parameters of the previous stage (≤ n channels) → warm start."""
+    H, y = np.asarray(H, float), np.asarray(y, float)
+    mask = np.asarray(mask, bool) & np.isfinite(y) & np.isfinite(H)
+    k = 1 + 3 * n
+    if mask.sum() <= k + 1:
+        raise ValueError(f"Too few points in the fit range ({mask.sum()}) for {n} channel(s).")
+    rng = np.random.default_rng(seed)
+    Hm, R0, Atot, Hc0 = _start_values(H, y, mask)
+    Ascale = max(abs(Atot), 0.5 * float(np.ptp(y[mask])), 1e-300)
+    if not abs(Atot) > 0:
+        Atot = Ascale
+    p_prev = None if p_init is None else np.asarray(p_init, float)
+    lo_b, hi_b = _bounds(n, Hm, Ascale, p_prev, tight, bounds)
+    span = hi_b - lo_b
+    eps = np.where(np.isfinite(span), 1e-9 * span, 0.0)
+    best = None
+    for s in range(max(1, n_starts)):
+        if p_prev is not None:
+            npv = min(n_channels(p_prev), n)
+            p0 = list(p_prev[:1 + 3 * npv])
+            if s > 0:          # perturb the old channels slightly
+                for i in range(npv):
+                    j = 1 + 3 * i
+                    p0[j] *= 1 + 0.1 * rng.normal()
+                    p0[j + 1] += 0.02 * Hm * rng.normal()
+                    p0[j + 2] *= np.exp(0.1 * rng.normal())
+            for _ in range(npv, n):   # new channel where the current residual is largest
+                r = (y - model(np.array(p0), H, n_channels(p0)))[mask]
+                i_max = int(np.argmax(np.abs(r)))
+                p0 += [r[i_max] * rng.uniform(0.5, 1.5), H[mask][i_max] + 0.05 * Hm * rng.normal(),
+                       Hm * 10 ** rng.uniform(-2.5, -0.5)]
+        else:
+            p0 = [R0]
+            for i in range(n):
+                frac = 1.0 / n if (s == 0 or n == 1) else rng.uniform(-0.5, 1.5) / n
+                p0 += [Atot * frac, Hc0 + rng.normal(0, 0.1 * Hm), Hm * 10 ** rng.uniform(-2.5, -0.5)]
+        p0 = np.clip(np.array(p0, float), lo_b + eps, hi_b - eps)
+        try:
+            r = least_squares(lambda p: model(p, H[mask], n) - y[mask], p0, bounds=(lo_b, hi_b),
+                              x_scale="jac")
+        except (ValueError, FloatingPointError, np.linalg.LinAlgError):
+            continue
+        if best is None or r.cost < best.cost:
+            best = r
+    if best is None:
+        raise ValueError("The fit failed for all start values.")
+    p, N = best.x, int(mask.sum())
+    rss = float(2 * best.cost)
+    s2 = rss / max(N - k, 1)
+    J = best.jac
+    with np.errstate(all="ignore"):
+        try:
+            cov = np.linalg.inv(J.T @ J) * s2
+        except np.linalg.LinAlgError:
+            cov = np.linalg.pinv(J.T @ J) * s2
+        err = np.sqrt(np.abs(np.diag(cov)))
+        corr = cov / np.outer(err, err)
+        try:
+            cond = float(np.linalg.cond(J))
+        except np.linalg.LinAlgError:
+            cond = np.inf
+        rss_n = max(rss / N, 1e-300)
+        aic = N * np.log(rss_n) + 2 * k
+        bic = N * np.log(rss_n) + k * np.log(N)
+    aicc = aic + 2 * k * (k + 1) / (N - k - 1) if N > k + 1 else np.nan
+    tol = 1e-6 * np.where(np.isfinite(span), span, 0.0)
+    names = param_names(n)
+    at_bound = [names[i] for i in range(k)
+                if (np.isfinite(lo_b[i]) and p[i] - lo_b[i] <= tol[i])
+                or (np.isfinite(hi_b[i]) and hi_b[i] - p[i] <= tol[i])]
+    return HallFit(n=n, p=p, err=err, corr=corr, cond=cond, N=N, k=k, rss=rss, rms=float(np.sqrt(rss / N)),
+                   AIC=float(aic), BIC=float(bic), AICc=float(aicc), lo=lo_b, hi=hi_b, at_bound=at_bound)
+
+
+def warnings_for(f: HallFit) -> list:
+    w = []
+    if f.cond > 1e8:
+        w.append(f"ill-conditioned Jacobian (cond = {f.cond:.1e}): parameters not identifiable")
+    c = np.abs(f.corr - np.eye(f.k))
+    if np.isfinite(c).any() and np.nanmax(c) > 0.95:
+        w.append(f"parameter correlation > 0.95 (max {np.nanmax(c):.3f})")
+    if f.at_bound:
+        w.append("at a bound: " + ", ".join(f.at_bound) + " (loosen 'tight' / bounds)")
+    if f.n > 1:
+        A = f.p[1::3]
+        if np.any(A * np.sign(A[np.argmax(np.abs(A))]) < 0):
+            w.append("channels with opposite sign (a sign-reversed channel can mimic a THE hump)")
+    return w
+
+
+def comparable(fits: list) -> bool:
+    """AIC/BIC/RMS are only comparable between fits with the same fit range (same N)."""
+    return len({f.N for f in fits}) <= 1
+
+
+# ============================================================ data from evalprog
+def branch_data(res: "hh.FileResult", col: str, branch: str, quantity: str):
+    """Antisymmetrised Hall signal of one branch of an evaluated sweep, sorted by field.
+    Returns (H in T, y, unit). ``quantity``: 'V', 'R' or 'rho' (µΩ cm, as everywhere in evalprog)."""
+    v = res.vloop
+    key = f"{col}_antisym"
+    if key not in v.columns:
+        raise ValueError(f"Signal {col} not present in {res.path.name}.")
+    part = v[v[hh.BRANCH] == branch]
+    if part.empty:
+        raise ValueError(f"No {branch} branch in {res.path.name}.")
+    sc, unit = hh.unit_scale(res, quantity)
+    H = part[hh.FIELD_COL].to_numpy(float) / hh.OE_PER_T
+    y = part[key].to_numpy(float) * sc
+    o = np.argsort(H, kind="stable")
+    H, y = H[o], y[o]
+    ok = np.isfinite(H) & np.isfinite(y)
+    return H[ok], y[ok], unit
+
+
+# ============================================================ plotting
+def _shade(ax, windows):
+    for lo, hi in windows or []:
+        ax.axvspan(lo, hi, color="C1", alpha=0.12, lw=0)
+
+
+def plot_fit(fig, H, y, fit: HallFit | None, unit: str, title: str = "", others: list | None = None,
+             windows=None, ylabel: str = "ρxy antisym"):
+    """Upper panel: data (fitted black, excluded grey), fit, channels, ordinary Hall.
+    Lower panel: residual ρxy^unc = data − fit of ``fit`` (and of ``others``, thin)."""
+    fig.clear()
+    ax, axr = fig.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [3, 2]})
+    win = fit.exclude if fit is not None else (windows or [])
+    m = make_mask(H, win)
+    ax.plot(H[m], y[m], ".", ms=2.5, color="k", label="fitted data")
+    if (~m).any():
+        ax.plot(H[~m], y[~m], ".", ms=2.5, color="0.6", label="excluded")
+    _shade(ax, win)
+    _shade(axr, win)
+    for j, f in enumerate(others or []):
+        if f is fit:
+            continue
+        axr.plot(H, y - model(f.p, H, f.n), lw=0.7, alpha=0.6, color=f"C{(j + 2) % 10}",
+                 label=f"{f.n} ch (other stage)")
+    if fit is not None:
+        ax.plot(H, model(fit.p, H, fit.n), "-", color="C3", lw=1.3, label=f"{fit.n}-channel fit")
+        for i, c in enumerate(channels(fit.p, H, fit.n)):
+            ax.plot(H, c, "--", lw=0.9, label=f"AHE ch {i + 1}")
+        ax.plot(H, fit.p[0] * H, ":", color="C0", lw=1.0, label="ordinary Hall R₀·H")
+        axr.plot(H, y - model(fit.p, H, fit.n), "-", color="C3", lw=1.1, label=f"{fit.n} ch")
+    axr.axhline(0, color="0.5", lw=0.7, zorder=0)
+    ax.set_ylabel(f"{ylabel} [{unit}]")
+    axr.set_ylabel(f"ρxy^unc = data − fit [{unit}]")
+    axr.set_xlabel("µ₀H [T]")
+    for a in (ax, axr):
+        a.grid(True, alpha=0.3)
+    ax.legend(fontsize=7)
+    if others and len(others) > 1:
+        axr.legend(fontsize=7)
+    if title:
+        ax.set_title(title, fontsize=9)
+    return ax
+
+
+# ============================================================ export
+def export_fits(res: "hh.FileResult", col: str, branch: str, H, y, unit: str, stages: list,
+                selected: int | None = None, dpi: int = 200) -> list:
+    """CSV of data, fits and residuals of all stages, a comparison table and a figure.
+    Written next to the measurement (``output/``). Returns the written paths."""
+    if not stages:
+        raise ValueError("No fit yet.")
+    sel = stages[selected if selected is not None else -1]
+    name = hh.short_name(col)
+    stem = f"{res.path.stem}_hallfit_{hh.safe_name(name)}_{branch}"
+    u = unit.replace("Ω", "Ohm")
+    d = hh.out_dir(res.path)
+    meta = {**res.meta,
+            "Content": f"Hall decomposition, {name} antisym, {branch} branch: "
+                       f"y = R0·H + sum A_i·tanh((H − Hc_i)/w_i)",
+            "Symmetrisation": "anti_up(B) = [S_up(B) − S_down(−B)]/2 (evalprog)",
+            "Residual": "rho_xy^unc = data − fit over the whole range (extrapolated inside excluded windows)",
+            "Comparable": "yes" if comparable(stages) else "no: stages with different fit ranges (N)"}
+    cols = [("µ0H", "T", "", H), (f"{name} antisym {branch}", u, res.tag, y)]
+    for i, f in enumerate(stages, 1):
+        cols.append((f"fit stage {i} ({f.n} ch)", u, format_windows(f.exclude) or "no window",
+                     model(f.p, H, f.n)))
+        cols.append((f"residual stage {i}", u, f"{f.n} ch", y - model(f.p, H, f.n)))
+    for i, c in enumerate(channels(sel.p, H, sel.n), 1):
+        cols.append((f"channel {i} (selected stage)", u, "", c))
+    cols.append(("ordinary Hall R0·H (selected stage)", u, "", sel.p[0] * H))
+    p1 = d / f"{stem}.csv"
+    hh.write_origin(p1, meta, cols)
+
+    rows = []
+    for i, f in enumerate(stages, 1):
+        r = {"stage": i, **f.as_row(), "excluded [T]": format_windows(f.exclude) or "none"}
+        for nm, v, e in zip(param_names(f.n), f.p, f.err):
+            r[nm] = v
+            r[f"{nm} err"] = e
+        r["warnings"] = " | ".join(warnings_for(f))
+        rows.append(r)
+    keys = list(dict.fromkeys(k for r in rows for k in r))
+    tcols = []
+    for k in keys:
+        vals = [r.get(k) for r in rows]
+        unit_k = ""
+        base = k.replace(" err", "")
+        if base == "R0":
+            unit_k = f"{u}/T"
+        elif base[:1] == "A" and base[1:].isdigit():
+            unit_k = u
+        elif base[:2] == "Hc" or (base[:1] == "w" and base[1:].isdigit()):
+            unit_k = "T"
+        elif k == "rms":
+            unit_k = u
+        tcols.append((k, unit_k, "", vals))
+    p2 = d / f"{stem}_comparison.csv"
+    hh.write_origin(p2, {**meta, "Content": "Hall decomposition: stage comparison (lower AIC/BIC = better; "
+                                             "N counts interpolated, correlated grid points)"}, tcols)
+    p3 = hh.img_dir(res.path) / f"{stem}.png"
+    hh.save_figure(p3, dpi, plot_fit, H, y, sel, unit, f"{res.path.stem}  {name}  {branch}", stages)
+    return [p1, p2, p3]

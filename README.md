@@ -10,7 +10,7 @@ notebooks without the GUI.
 | XRD (symmetric 2θ-ω) | substrate database, automatic substrate peak fit, zero-shift and sample-height correction, film peaks, out-of-plane strain |
 | RSM | 2D pseudo-Voigt fits, substrate-based Δ2θ/Δω correction, in-/out-of-plane lattice, strain, relaxation |
 | R(T) | QD ETO / Resistivity option / Zurich lock-in (LabVIEW and Python lock-in program .h5/.csv) files, T_c analysis, magnetic kinks, MIT, RRR, ρ and R_sheet |
-| R(H) / Harmonics | Zurich lock-in field sweeps (LabVIEW or Python lock-in program .h5/.csv) with 1f/2f/3f: symmetrisation, R(T), heating from 3f, normal Hall subtraction, R_H and n, series comparisons with power-law fits |
+| R(H) / Harmonics | Zurich lock-in field sweeps (LabVIEW or Python lock-in program .h5/.csv) with 1f/2f/3f: symmetrisation, R(T), heating from 3f, normal Hall subtraction, R_H and n, multi-channel AHE/THE tanh decomposition, emergent inductance (phase / capacitance correction), series comparisons with power-law fits |
 | Noise | lock-in noise time series (HDF5/CSV, any size, streamed): Welch PSD with errors, lock-in filter correction, 1/f^α fit, integrated noise, lines, drift, spectrogram, comparison with references (ratio, χ² test) |
 | AFM | Bruker NanoScope `.spm` / ASCII matrices: scar removal, plane / polynomial / terrace levelling, line alignment, roughness, terrace levels and step heights, profiles, PSD, pits / islands |
 | MPMS, Ellipsometry, TEM | planned |
@@ -112,6 +112,23 @@ Files are classified automatically as field sweeps or R(T) curves.
 * **R(T)**: R = ReZ1f/I from R(T) files or imported tables, smoothed dR/dT.
 * **Heating (3f)**: ΔT₂ω = 2|V₃f|/(I|dR/dT|) with an automatically matched R(T) curve.
 * **Hall**: fit R₀·B (+ A·sgn B) for |B| ≥ B_min, subtract R₀·B, R_H and n.
+* **Hall fit (AHE/THE)**: one branch (up or down) of the antisymmetrised signal is fitted with
+  y = R₀·H + Σ Aᵢ·tanh((H − Hcᵢ)/wᵢ) (1-5 anomalous Hall channels, multistart bounded least
+  squares). Excluded field windows (typed as `lo, hi; lo, hi` in T or dragged in the plot) leave the
+  THE region out of the fit; the residual ρxy^unc = data − fit is shown over the whole range.
+  Stages run in sequence, each warm-started from the previous one (a new channel starts at the
+  largest residual); *tight* bounds the previous channels around their old values (A ± tight·|A|,
+  w within a factor 1 + tight, Hc ± tight·max(w, 0.02·Hmax)), *Bounds* sets absolute limits
+  (`1:Hc=0.1,0.5; 2:w=0.01,0.3; R0=-1,1`; A in the shown unit, Hc/w in T). Table: N, RMS, AIC,
+  BIC, AICc, condition number and warnings (correlation > 0.95, parameters at a bound,
+  sign-reversed channels). AIC/BIC are only comparable between stages with the same fit range.
+  Data, fits, channels and residuals of all stages + comparison table → `output/`.
+  (Port of the stand-alone `hall_tool.py`, using evalprog's own reading and symmetrisation.)
+* **Inductance**: Z = (ReZ + i·ImZ 1st harmonic)/I, corrected by a parallel capacitance C and a
+  phase φ: Z_c = [1/Z − iωC]⁻¹·exp(−iφ); R = Re Z_c, L = Im Z_c/ω. Sliders for φ and C, φ from a
+  purely resistive reference field range. The correction is applied to the raw up/down sweeps
+  and then symmetrised (raw / sym / antisym shown). At one frequency φ and C are not independent.
+  (Port of the stand-alone `induction_tool.py`.)
 * **Comparison**: any set of sweeps or an automatically selected series (only T, I, f or
   angle varies), normalisation (÷Iⁿ, MR, ÷S(0)), value at B₀ or maximum vs. parameter,
   log-log power-law fit.

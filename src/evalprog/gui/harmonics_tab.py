@@ -22,6 +22,8 @@ from evalprog.db.store import Curve, Measurement, Result
 
 from .common import form, legend_menu, pair
 from .db_widgets import SaveToDB, file_date
+from .hall_fit_panel import HallFitPanel
+from .induction_panel import InductionPanel
 from .widgets import (PlotWidget, combo, group, hbox, info_label, ispin, open_files, scroll_panel,
                       settings, show_error, spin)
 
@@ -118,6 +120,10 @@ class HarmonicsTab(QWidget):
         self.tabs.addTab(self._build_rt(), "R(T)")
         self.tabs.addTab(self._build_heating(), "Heating (3f)")
         self.tabs.addTab(self._build_hall(), "Hall")
+        self.hall_fit = HallFitPanel(self)
+        self.tabs.addTab(self.hall_fit, "Hall fit (AHE/THE)")
+        self.induction = InductionPanel(self)
+        self.tabs.addTab(self.induction, "Inductance")
         self.tabs.addTab(self._build_compare(), "Comparison")
         self.tabs.addTab(self._build_orientation(), "Orientation")
         right.addWidget(self.tabs)
@@ -771,6 +777,8 @@ class HarmonicsTab(QWidget):
         self.cb_heat_rt.setCurrentText(t if t else "automatic")
         if self.cb_prev_file.currentText() != cur:
             self._on_prev_file()
+        self.hall_fit.refresh()
+        self.induction.refresh()
 
     def _sweep_by_label(self, label):
         return next((r for r in self.sweeps.values() if r.label == label), None)
@@ -838,6 +846,7 @@ class HarmonicsTab(QWidget):
                    Result("B_max", float(np.abs(r.loop[hh.FIELD_COL]).max()) / hh.OE_PER_T, None, "T"),
                    Result("geometry", r.geometry)]
             res += [Result(k, v) for k, v in hh.orientation_results(r.orientation)]
+            res += self.hall_fit.db_results(r) + self.induction.db_results(r)
             for col, fit in r.hall.items():
                 for k, v in hh.hall_numbers(r, fit, hh.hall_thickness(r, t_um)).items():
                     key, unit = (k.split(" [", 1) + [""])[:2]
