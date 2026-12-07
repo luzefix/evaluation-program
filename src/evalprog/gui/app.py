@@ -29,6 +29,7 @@ from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
 from . import session
+from .common import PlotFontsDialog, load_plot_fonts
 from .widgets import settings
 from .xrd_tab import XRDTab
 
@@ -36,6 +37,7 @@ from .xrd_tab import XRDTab
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        load_plot_fonts()
         self.setWindowTitle(f"Evaluation Program {__version__}")
         self.tabs = QTabWidget()
         self.xrd = XRDTab()
@@ -237,6 +239,10 @@ class MainWindow(QMainWindow):
         quit_.setShortcut("Ctrl+Q")
         quit_.triggered.connect(self.close)
         m.addAction(quit_)
+        m = self.menuBar().addMenu("&View")
+        a = QAction("Plot font sizes …", self)
+        a.triggered.connect(lambda: PlotFontsDialog.open_dialog(self))
+        m.addAction(a)
         m = self.menuBar().addMenu("&Plan")
         a = QAction("Plan follow-up measurement …", self)
         a.setShortcut("Ctrl+Shift+P")

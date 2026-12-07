@@ -25,7 +25,8 @@ from typing import Callable
 
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
@@ -202,9 +203,14 @@ class ExportGroup:
                                   "applies to the next plot you draw")
         self.cb_preset.currentIndexChanged.connect(self._on_preset)
         ps.apply_preset(self.cb_preset.currentText())
+        self.btn_fonts = QPushButton("Font sizes …")
+        self.btn_fonts.setToolTip("Font sizes of axis labels, tick labels, legends and titles in all plots "
+                                  "(also in saved figures)")
+        self.btn_fonts.clicked.connect(lambda: PlotFontsDialog.open_dialog(self.btn_fonts.window()))
         self.btn_open = QPushButton("Open output folder")
         self.btn_open.clicked.connect(self.on_open)
-        self.group = group(title, list(buttons) + [("Figure DPI", self.sp_dpi), ("Plot style", self.cb_preset),
+        self.group = group(title, list(buttons) + [("Figure DPI", self.sp_dpi),
+                                                   ("Plot style", hbox(self.cb_preset, self.btn_fonts)),
                                                    self.btn_open])
 
     def _on_preset(self, *_):
@@ -223,6 +229,108 @@ class ExportGroup:
             open_folder(f)
         except Exception as exc:
             show_error(None, "Output folder", exc)
+
+
+# ------------------------------------------------------------------ global font sizes
+FONT_MAX = 48.0
+
+
+def load_plot_fonts():
+    """Global plot font sizes from the user settings (call once at start-up)."""
+    s = settings()
+    vals = {}
+    for k in ps.FONT_KEYS:
+        try:
+            vals[k] = float(s.value(f"plot_font/{k}", 0) or 0)
+        except (TypeError, ValueError):
+            vals[k] = 0
+    ps.set_fonts(**vals)
+
+
+def redraw_all_plots():
+    for w in QApplication.allWidgets():
+        if isinstance(w, PlotWidget):
+            w.canvas.draw_idle()
+
+
+class PlotFontsDialog(QDialog):
+    """Font sizes (pt) of axis labels, tick labels, legends and titles in every plot of the program,
+    on screen and in saved figures. 'auto' keeps the size of the plot style / the plot itself.
+    Changes apply immediately and are remembered."""
+
+    _instance = None
+
+    @classmethod
+    def open_dialog(cls, parent=None):
+        if cls._instance is None:
+            cls._instance = cls(parent)
+        cls._instance.show()
+        cls._instance.raise_()
+        cls._instance.activateWindow()
+        return cls._instance
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Plot font sizes")
+        lay = QVBoxLayout(self)
+        lay.addWidget(info_label("Font sizes in pt for all plots, on screen and in saved figures. "
+                                 "'auto' keeps the size of the plot style."))
+        fl = QFormLayout()
+        self.spins = {}
+        for k, label in ps.FONT_KEYS.items():
+            sp = self._spin(ps.FONTS.get(k) or 0)
+            sp.valueChanged.connect(self._changed)
+            self.spins[k] = sp
+            fl.addRow(label, sp)
+        self.sp_all = self._spin(0)
+        self.sp_all.setSpecialValueText("–")
+        self.sp_all.setToolTip("Set all four sizes at once")
+        self.sp_all.valueChanged.connect(self._set_all)
+        fl.addRow("All", self.sp_all)
+        lay.addLayout(fl)
+        bb = QDialogButtonBox(QDialogButtonBox.Reset | QDialogButtonBox.Close)
+        bb.button(QDialogButtonBox.Reset).setText("All auto")
+        bb.button(QDialogButtonBox.Reset).clicked.connect(self.reset)
+        bb.rejected.connect(self.close)
+        lay.addWidget(bb)
+
+    @staticmethod
+    def _spin(value):
+        sp = QDoubleSpinBox()
+        sp.setRange(0, FONT_MAX)
+        sp.setDecimals(1)
+        sp.setSingleStep(1)
+        sp.setSuffix(" pt")
+        sp.setSpecialValueText("auto")
+        sp.setValue(value)
+        return sp
+
+    def values(self) -> dict:
+        return {k: sp.value() for k, sp in self.spins.items()}
+
+    def _set_all(self, v):
+        if v <= 0:
+            return
+        for sp in self.spins.values():
+            sp.blockSignals(True)
+            sp.setValue(v)
+            sp.blockSignals(False)
+        self._changed()
+
+    def reset(self):
+        for sp in list(self.spins.values()) + [self.sp_all]:
+            sp.blockSignals(True)
+            sp.setValue(0)
+            sp.blockSignals(False)
+        self._changed()
+
+    def _changed(self, *_):
+        vals = self.values()
+        s = settings()
+        for k, v in vals.items():
+            s.setValue(f"plot_font/{k}", v)
+        ps.set_fonts(**vals)
+        redraw_all_plots()
 
 
 # ------------------------------------------------------------------ style controls

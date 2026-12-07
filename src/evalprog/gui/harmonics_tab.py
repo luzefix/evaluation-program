@@ -20,7 +20,7 @@ from evalprog.core import harmonics as hh
 
 from evalprog.db.store import Curve, Measurement, Result
 
-from .common import form, legend_menu, pair
+from .common import PlotFontsDialog, form, legend_menu, pair
 from .db_widgets import SaveToDB, file_date
 from .hall_fit_panel import HallFitPanel
 from .induction_panel import InductionPanel
@@ -103,10 +103,14 @@ class HarmonicsTab(QWidget):
         self.progress = QProgressBar()
         b_out = QPushButton("Open output folder")
         b_out.clicked.connect(self.on_open_output)
+        b_fonts = QPushButton("Font sizes …")
+        b_fonts.setToolTip("Font sizes of axis labels, tick labels, legends and titles in all plots "
+                           "(also in saved figures)")
+        b_fonts.clicked.connect(lambda: PlotFontsDialog.open_dialog(self.window()))
         lay.addWidget(group("3  Evaluation", [
             ("Output", self.cb_out), ("Field step", self.sp_step), ("Method", self.cb_method),
             ("Min. points / sweep", self.sp_minpts), ("Restart in same file", self.cb_restart),
-            hbox(self.chk_plots, "DPI", self.sp_dpi)]))
+            hbox(self.chk_plots, "DPI", self.sp_dpi, b_fonts)]))
         lay.addWidget(self.btn_run)
         lay.addWidget(self.progress)
         lay.addWidget(b_out)

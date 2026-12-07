@@ -481,8 +481,8 @@ class NoiseTab(QWidget):
         save_canvas(self.plot.figure, out / f"{base}.png", self.export.dpi())
         saved.append(out / f"{base}.png")
         for sp in self.spectra:
-            from matplotlib.figure import Figure
-            fig = Figure(figsize=EXPORT_SIZE, layout="constrained")
+            from evalprog.core.plotstyle import FontFigure
+            fig = FontFigure(figsize=EXPORT_SIZE, layout="constrained")
             nz.plot_spectrogram(sp, fig, norm)
             p = out / f"{Path(sp.path).stem}_{sp.channel}_{sp.signal}_spectrogram.png"
             fig.savefig(p, dpi=120)

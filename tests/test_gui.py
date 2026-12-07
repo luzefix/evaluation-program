@@ -437,3 +437,38 @@ def test_comparison_panels(window, tmp_path):
     for tab in (window.noise, window.xrd, window.rt, window.mpms, window.rocking):
         cmp = getattr(tab, "cmp", None)
         assert cmp is not None, type(tab).__name__
+
+
+def test_plot_font_dialog(window, tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+
+    from evalprog.core import plotstyle as ps
+    from evalprog.gui import common
+
+    ini = QSettings(str(tmp_path / "fonts.ini"), QSettings.IniFormat)
+    monkeypatch.setattr(common, "settings", lambda: ini)   # never write the user's settings
+    common.PlotFontsDialog._instance = None
+    dlg = common.PlotFontsDialog.open_dialog(window)
+    try:
+        dlg.sp_all.setValue(16)
+        assert ps.FONTS == {k: 16.0 for k in ps.FONT_KEYS}
+        dlg.spins["tick"].setValue(12)
+        assert ps.FONTS["tick"] == 12 and ps.FONTS["label"] == 16
+        assert float(ini.value("plot_font/tick")) == 12
+        plot = window.rt.plot
+        ax = plot.figure.axes[0] if plot.figure.axes else plot.figure.add_subplot()
+        ax.set_xlabel("T (K)", fontsize=7)
+        plot.canvas.draw()
+        assert ax.xaxis.label.get_fontsize() == 16
+        # remembered: loaded again at start-up
+        ps.set_fonts(label=0, tick=0, legend=0, title=0)
+        common.load_plot_fonts()
+        assert ps.FONTS["tick"] == 12
+        dlg.reset()
+        assert not any(ps.FONTS.values())
+        plot.canvas.draw()
+        assert ax.xaxis.label.get_fontsize() == 7
+    finally:
+        dlg.close()
+        common.PlotFontsDialog._instance = None
+        ps.set_fonts(label=0, tick=0, legend=0, title=0)

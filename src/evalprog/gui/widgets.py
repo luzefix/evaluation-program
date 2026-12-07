@@ -11,7 +11,7 @@ matplotlib.use("QtAgg")
 matplotlib.rcParams.update({"font.size": 9, "axes.titlesize": 9, "legend.fontsize": 8})
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT  # noqa: E402
-from matplotlib.figure import Figure  # noqa: E402
+from evalprog.core.plotstyle import FontFigure  # noqa: E402
 from PySide6.QtCore import QSettings, Qt  # noqa: E402
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog,  # noqa: E402
                                QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
@@ -30,7 +30,7 @@ class PlotWidget(QWidget):
 
     def __init__(self, parent=None, figsize=(8, 6)):
         super().__init__(parent)
-        self.figure = Figure(figsize=figsize, layout="constrained")
+        self.figure = FontFigure(figsize=figsize, layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.toolbar = NavigationToolbar2QT(self.canvas, self)

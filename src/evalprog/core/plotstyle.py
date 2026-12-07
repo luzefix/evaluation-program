@@ -21,6 +21,7 @@ from __future__ import annotations
 import numpy as np
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import ListedColormap, Normalize
+from matplotlib.figure import Figure
 
 try:
     from matplotlib import colormaps as _colormaps
@@ -69,6 +70,93 @@ def apply_preset(name: str):
     """Set the matplotlib defaults of a preset (affects all plots drawn afterwards)."""
     import matplotlib
     matplotlib.rcParams.update(PRESETS.get(name, PRESETS["screen"]))
+
+
+# ------------------------------------------------------------------ global font sizes
+# Font sizes (pt) chosen by the user for all plots of the program; None = as drawn (preset /
+# the plot's own size). They are enforced on every draw of a FontFigure (all GUI plots and all
+# saved figures), so they also override sizes that a plot function sets explicitly.
+FONT_KEYS = {"label": "Axis labels", "tick": "Tick labels", "legend": "Legend", "title": "Titles"}
+FONTS: dict = {k: None for k in FONT_KEYS}
+
+
+def set_fonts(**sizes):
+    """Set global font sizes, e.g. ``set_fonts(label=14, tick=12)``; 0 or None = automatic."""
+    for k, v in sizes.items():
+        if k not in FONT_KEYS:
+            raise KeyError(f"unknown font key {k!r}")
+        FONTS[k] = float(v) if v else None
+
+
+def _set_size(t, size):
+    """Font size of a Text; remembers the original size so that 'automatic' restores it."""
+    if t is None:
+        return
+    if size:
+        if not hasattr(t, "_ep_fs0"):
+            t._ep_fs0 = t.get_fontsize()
+        if t.get_fontsize() != size:
+            t.set_fontsize(size)
+    elif hasattr(t, "_ep_fs0"):
+        t.set_fontsize(t._ep_fs0)
+        del t._ep_fs0
+
+
+def _axes_of(fig):
+    yield from fig.axes
+    for sf in getattr(fig, "subfigs", []) or []:
+        yield from _axes_of(sf)
+
+
+def _legends_of(fig):
+    for ax in _axes_of(fig):
+        if ax.get_legend() is not None:
+            yield ax.get_legend()
+    yield from getattr(fig, "legends", []) or []
+    for sf in getattr(fig, "subfigs", []) or []:
+        yield from getattr(sf, "legends", []) or []
+
+
+def apply_fonts(fig, fonts: dict | None = None):
+    """Apply the global font sizes (:data:`FONTS`) to all axes, legends and titles of ``fig``."""
+    f = FONTS if fonts is None else {**{k: None for k in FONT_KEYS}, **fonts}
+    for ax in _axes_of(fig):
+        axes = [a for a in (getattr(ax, n, None) for n in ("xaxis", "yaxis", "zaxis")) if a is not None]
+        for a in axes:
+            _set_size(a.label, f["label"])
+            _set_size(a.get_offset_text(), f["tick"])
+            # all ticks incl. future ones (zoom/pan create new tick objects)
+            if f["tick"]:
+                if not hasattr(a, "_ep_tick0"):
+                    labels = a.get_ticklabels()
+                    a._ep_tick0 = labels[0].get_fontsize() if labels else None
+                a.set_tick_params(which="both", labelsize=f["tick"])
+            elif hasattr(a, "_ep_tick0"):
+                import matplotlib
+                a.set_tick_params(which="both", labelsize=a._ep_tick0 or matplotlib.rcParams[
+                    "ytick.labelsize" if a.axis_name == "y" else "xtick.labelsize"])
+                del a._ep_tick0
+        for t in (ax.title, getattr(ax, "_left_title", None), getattr(ax, "_right_title", None)):
+            _set_size(t, f["title"])
+    for leg in _legends_of(fig):
+        for t in leg.get_texts():
+            _set_size(t, f["legend"])
+        _set_size(leg.get_title(), f["legend"])
+    figs = [fig] + list(getattr(fig, "subfigs", []) or [])
+    for fg in figs:
+        _set_size(getattr(fg, "_suptitle", None), f["title"])
+        _set_size(getattr(fg, "_supxlabel", None), f["label"])
+        _set_size(getattr(fg, "_supylabel", None), f["label"])
+
+
+class FontFigure(Figure):
+    """matplotlib Figure that applies the global font sizes before every draw (screen and file)."""
+
+    def draw(self, renderer):
+        if any(FONTS.values()) or getattr(self, "_ep_fonts_on", False):
+            apply_fonts(self)
+            self._ep_fonts_on = any(FONTS.values())
+        super().draw(renderer)
 
 
 def get_cmap(name: str = "viridis", reverse: bool = False):
