@@ -113,7 +113,8 @@ def test_main_and_detail_columns(tmp_path):
     assert list(t["RSM a_ip (Å)"]) == [3.91, 3.89]
 
 
-def test_append_result(tmp_path, monkeypatch):
+def test_append_row(tmp_path, monkeypatch):
+    from evalprog.db import labbook
     calls = []
     cfg = {"url": "https://elab.test", "api_key": "k"}
     c = elab.Client(cfg)
@@ -134,20 +135,18 @@ def test_append_result(tmp_path, monkeypatch):
     monkeypatch.setattr(c, "_get", fake_get)
     fig = tmp_path / "fig.png"
     fig.write_bytes(b"\x89PNG")
-    link = elab.append_result(cfg, "experiments", 7, "XRD: CIO9.xy", [("c mean", 3.95, 0.002, "Å")], fig,
-                              "after anneal", client=c)
+    m = Measurement("CIO9", "XRD", raw_path="20261203_CIO9.xy", settings={"substrate": "STO"},
+                    results=[Result("c", 3.95, 0.002, "Å", "CIO")])
+    row = labbook.build_row("XRD", [m], "XRD: CIO9.xy", note="after anneal", user="L. S.")
+    link = elab.append_row(cfg, "experiments", 7, row, [fig], client=c)
     assert link == "https://elab.test/experiments.php?mode=view&id=7"
     up, patch = calls
     assert up[0] == "POST" and up[1] == "experiments/7/uploads" and b'filename="fig.png"' in up[2]
     body = __import__("json").loads(patch[2])["body"]
     assert patch[0] == "PATCH" and body.startswith("<p>old</p>")
-    assert "app/download.php?" in body and "f=ab%2Fabc.png" in body and "3.95 ± 0.002" in body
-    assert "after anneal" in body
-    # parameters/details only inside a collapsed accordion; heading, comment and figure stay visible
-    det = body[body.index("<details"):body.index("</details>")]
-    assert "<summary>Parameters and details</summary>" in det
-    assert "3.95 ± 0.002" in det and "Added by Evaluation Program" in det
-    assert "<img" not in det and "after anneal" not in det and "<img" in body
+    assert "<summary>Messtag 2026-12-03</summary>" in body and "<h3>XRD 2θ-ω</h3>" in body
+    assert "app/download.php?" in body and "f=ab%2Fabc.png" in body and "3.9500 ± 0.0020" in body
+    assert "after anneal" in body and "Substrat = STO" in body and "L. S., Auswerteprogramm" in body
 
 
 def test_create_experiment(monkeypatch):

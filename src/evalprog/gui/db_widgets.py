@@ -104,8 +104,9 @@ class SaveToDB:
         self.btn = QPushButton("Save to database")
         self.btn.clicked.connect(self.on_save)
         self.btn_elab = QPushButton("Append plot to elabFTW entry …")
-        self.btn_elab.setToolTip("Upload the current figure and the main results to the end of an "
-                                 "elabFTW entry (asks before sending)")
+        self.btn_elab.setToolTip("Adds one row (figure, key measurement parameters, main results, data path) "
+                                 "to the 'Messtag' block of an elabFTW entry, same layout for every tab "
+                                 "(asks before sending)")
         self.btn_elab.clicked.connect(self.on_elab)
         self.btn_arch = QPushButton("Archive to chair drive")
         self.btn_arch.setToolTip("Writes results, curves and figure into <archive>/<series>/<sample>/<method>/ "
@@ -308,28 +309,13 @@ class SaveToDB:
         changed_soon()
 
     # ------------------------------------------------------------ elabFTW
-    def elab_rows(self, ms) -> list:
-        """(quantity, value, error, unit) of the main results (all results if none is 'main')."""
-        from evalprog.db import columns as cols
-        out = []
-        for m in ms:
-            prefix = f"{m.label}: " if len(ms) > 1 and m.label else ""
-            tech = m.technique or self.technique
-            have = {(r.key, r.label) for r in m.results}
-
-            def per_peak(r):   # single reflection while the mean over reflections exists
-                return bool(r.label) and "(" in r.label and (r.key, r.label.split(" (")[0]) in have
-
-            res = sorted([r for r in m.results if cols.main_rank(tech, r.key, r.label) is not None
-                          and r.value is not None and not per_peak(r)],
-                         key=lambda r: cols.main_rank(tech, r.key, r.label)) \
-                or [r for r in m.results if r.value is not None]
-            for r in res:
-                q = cols.display_key(m.technique or self.technique, r.key)
-                if r.label and "(" in r.label:
-                    q += f" [{r.label}]"
-                out.append((prefix + q, r.value, r.error, r.unit))
-        return out
+    def labbook_row(self, ms, title: str, note: str = "", user: str = "", with_results: bool = True):
+        """The lab book row of this export: same structure for every tab; which parameters and
+        results it shows is set per technique in ``evalprog/db/labbook_config.py``."""
+        from evalprog.db import archive as ar, labbook
+        data = [ar.unc_path(m.raw_path) for m in ms if m.raw_path]
+        return labbook.build_row(self.technique, ms, title, note=note, user=user, data=data,
+                                 with_results=with_results)
 
     def on_elab(self):
         from evalprog.db import elab
@@ -364,14 +350,17 @@ class SaveToDB:
                 kind, eid = "experiments", client.create_experiment(**new)
             else:
                 kind, eid = dlg.target()
+            from evalprog.db import labbook
+            row = self.labbook_row(ms, dlg.ed_title.text().strip(), dlg.ed_comment.toPlainText().strip(),
+                                   dlg.user_name(), with_results=dlg.chk_res.isChecked())
+            # the same evaluation sent again to the same entry replaces its row (same Ref)
+            key = (kind, eid, row.title, tuple(row.data))
+            sent = self.__dict__.setdefault("_sent_refs", {})
+            row.ref = sent.setdefault(key, row.ref)
             if dlg.chk_fig.isChecked():
-                fig_path = Path(tempfile.gettempdir()) / (re_safe(dlg.ed_title.text().strip()) + ".png")
+                fig_path = Path(tempfile.gettempdir()) / labbook.figure_name(sample, self.technique, row.when)
                 fig_path = save_canvas(self.figure(), fig_path, 150)
-            rows = self.elab_rows(ms) if dlg.chk_res.isChecked() else []
-            link = elab.append_result(cfg, kind, eid, dlg.ed_title.text().strip(), rows, fig_path,
-                                      dlg.ed_comment.toPlainText().strip(),
-                                      source=", ".join(dict.fromkeys(Path(m.raw_path).name for m in ms
-                                                                     if m.raw_path)), client=client)
+            link = elab.append_row(cfg, kind, eid, row, [fig_path], client=client)
         except Exception as exc:
             QApplication.restoreOverrideCursor()
             show_error(self.parent, "elabFTW", exc)
@@ -383,7 +372,7 @@ class SaveToDB:
                 except OSError:
                     pass
         QApplication.restoreOverrideCursor()
-        self.lbl.setText(f'Appended to elabFTW: <a href="{link}">{link}</a>')
+        self.lbl.setText(f'Added to elabFTW (Messtag {row.day}, {row.section}): <a href="{link}">{link}</a>')
         self.lbl.setOpenExternalLinks(True)
         if dlg.chk_attach.isChecked():
             self.attach(link, "elabFTW entry")

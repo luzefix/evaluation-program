@@ -106,11 +106,12 @@ class ElabTargetDialog(QDialog):
         self.ed_comment.setMaximumHeight(70)
         self.chk_fig = QCheckBox("current figure (PNG, uploaded as attachment and shown in the text)")
         self.chk_fig.setChecked(True)
-        self.chk_res = QCheckBox("table of the main results")
+        self.chk_res = QCheckBox("table of the main results (the key measurement parameters are always listed)")
         self.chk_res.setChecked(True)
         self.chk_attach = QCheckBox("note the elabFTW link in the database entry")
         self.chk_attach.setChecked(bool(sample))
-        box_c = QGroupBox("What to append (at the end of the main text; existing text is not changed)")
+        box_c = QGroupBox("What to add (one row in the 'Messtag' block of the measurement day; "
+                          "existing text is not changed)")
         fc = QFormLayout(box_c)
         fc.addRow("Heading", self.ed_title)
         fc.addRow("Text", self.ed_comment)
@@ -258,6 +259,11 @@ class ElabTargetDialog(QDialog):
                 "category": self.cb_category.currentData(), "status": self.cb_status.currentData(),
                 "date": self.de_date.date().toString("yyyy-MM-dd"),
                 "tags": [x.strip() for x in self.ed_tags.text().split(",") if x.strip()]}
+
+    def user_name(self) -> str:
+        """eLab name of the user of the API key (for the stamp of the row), '' if unknown."""
+        me = self._me or {}
+        return me.get("fullname") or f"{me.get('firstname', '')} {me.get('lastname', '')}".strip()
 
     def target(self):
         """(kind, id) of the chosen existing entry."""

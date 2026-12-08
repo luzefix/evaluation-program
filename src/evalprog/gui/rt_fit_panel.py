@@ -8,7 +8,6 @@ builds the database record (→ database, chair-drive archive, elabFTW).
 
 from __future__ import annotations
 
-import dataclasses
 from pathlib import Path
 
 import numpy as np
@@ -311,21 +310,6 @@ class RTFitPanel:
 
     def settings(self, key) -> str:
         return "; ".join(f"{f.label}: {f.formula}" for f in self.fits_for(key))
-
-    def wrap_elab_rows(self, orig):
-        """elabFTW result rows: the tab's main values plus every fit parameter."""
-        def rows(ms):
-            base = [dataclasses.replace(m, results=[r for r in m.results if not r.key.startswith("fit:")])
-                    for m in ms]
-            out = orig(base) if any(m.results for m in base) else []
-            for m in ms:
-                for r in m.results:
-                    if r.key.startswith("fit:") and r.key not in ("fit:model", "fit:T_min", "fit:T_max") \
-                            and isinstance(r.value, (int, float)):
-                        out.append((f"{r.label}: {'R²' if r.key == 'fit:R2' else r.key[4:]}", r.value,
-                                    r.error, r.unit))
-            return out
-        return rows
 
     # ------------------------------------------------------------ export / diagnostics
     def on_export(self):

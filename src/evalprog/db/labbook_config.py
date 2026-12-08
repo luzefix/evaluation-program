@@ -1,0 +1,118 @@
+"""What goes into a lab book (elabFTW) entry, per measurement type.
+
+Edit this file to change which parameters and results appear in the lab book.
+Everything else (layout, order, number format) is the same for all tabs and lives
+in :mod:`evalprog.db.labbook` (layout as in ``LABBOOK_STYLE.md``).
+
+``SECTIONS``: fixed headings (h3) inside a "Messtag" block, see LABBOOK_STYLE.md 2.3.
+Never rename a heading: the program finds existing sections by it.
+
+``TECHNIQUES``: one entry per technique name used by the tabs (``Measurement.technique``):
+
+* ``section``: key in ``SECTIONS``.
+* ``params``: measurement parameters, shown as a short list ``name = value unit``.
+  Each item is ``(name, source, unit)``. ``source`` is looked up first among the results,
+  then among the settings of the measurement; several sources separated by ``|`` are tried
+  in turn. A pair of numbers (e.g. a range) is shown as ``a – b``. Units A, V, Hz, Ω, m, s
+  get an SI prefix automatically (``1e-5 A`` -> ``10 µA``). Keep this list short (≤ 6).
+* ``results``: result keys shown in the results table, in this order. A trailing ``*``
+  matches all keys starting with the text (``"Tc*"``: Tc_onset, Tc_mid, ...). Text results
+  (not numbers) are only shown when listed without ``*``.
+* ``hide`` (optional): result keys never shown, even if a ``*`` pattern matches them.
+"""
+
+from __future__ import annotations
+
+SECTIONS = {
+    "rh": "R(H) kontinuierlich",
+    "rh_step": "R(H) stepwise",
+    "rt": "R(T) kontinuierlich",
+    "rt_step": "R(T) stepwise",
+    "rphi": "R(φ)",
+    "relax": "Relaxation",
+    "rf_step": "R(f) Frequenzscan",
+    "noise": "Rauschanalyse",
+    "noise_tc": "Rauschanalyse Zeitkonstante",
+    "xrd": "XRD 2θ-ω",
+    "xrc": "Rocking curve",
+    "rsm": "RSM",
+    "afm": "AFM",
+    "mpms": "MPMS",
+    "ellipso": "Ellipsometrie",
+    "wiring": "Kontaktierung",
+    "cmp": "Vergleiche",
+    "other": "Weitere Messungen",
+}
+
+TECHNIQUES = {
+    # ------------------------------------------------------------- transport
+    "R(H)": {
+        "section": "rh",
+        "params": [("T", "T", "K"), ("I", "I", "A"), ("f", "f", "Hz"), ("Winkel", "angle", "°"),
+                   ("B_max", "B_max", "T"), ("Geometrie", "geometry", "")],
+        "results": ["R_H", "n", "Type", "dRxy/dB",                       # normal Hall effect
+                    "R0", "A1", "Hc1", "w1", "A2", "Hc2", "w2",          # Hall fit (AHE/THE)
+                    "phi", "C parallel",                                 # inductance
+                    "dT_2w max"],                                        # heating
+    },
+    "R(T)": {
+        "section": "rt",
+        "params": [("I", "I|I_A", "A"), ("f", "f_Hz", "Hz"), ("B", "B|B_T", "T"), ("T", "T_range_K", "K"),
+                   ("Kanal", "channel", "")],
+        "results": ["Tc_onset", "Tc_mid", "Tc_zero", "dTc", "T_MI*", "T_Rmin*", "hysteresis", "RRR*",
+                    "rho(300 K)", "fit:*"],
+        "hide": ["fit:T_min", "fit:T_max", "fit:R2"],
+    },
+    "Relaxation": {
+        "section": "relax",
+        "params": [("T", "T", "K"), ("H", "H", "T"), ("f", "f", "Hz"), ("I", "I", "µA"),
+                   ("Fitmodell", "model_name", "")],
+        "results": ["tau*", "beta", "tau_mean", "alpha", "S", "S_rel"],
+    },
+    "f-Scan": {
+        "section": "rf_step",
+        "params": [("T", "T", "K"), ("H", "H", "T"), ("I", "I", "µA"), ("Fitmodell", "model_name", "")],
+        "results": ["fc", "tau", "f_peak", "f0", "Q", "gamma", "alpha", "n"],
+    },
+    "Noise": {
+        "section": "noise",
+        "params": [("Kanal", "channel", ""), ("Band", "band_Hz", "Hz"), ("Segment", "segment_s", "s")],
+        "results": ["alpha", "A_1Hz", "W", "P_band", "rms"],
+    },
+    # ------------------------------------------------------------- structure
+    "XRD": {
+        "section": "xrd",
+        "params": [("Substrat", "substrate", ""), ("Orientierung", "orientation", ""),
+                   ("λ", "wavelength", "Å"), ("Korrektur", "correction", "")],
+        "results": ["c", "eps_zz", "zero shift Z"],
+    },
+    "XRC": {
+        "section": "xrc",
+        "params": [("2θ", "2theta", "°"), ("Profil", "profile", "")],
+        "results": ["FWHM_arcsec", "omega0", "FWHM_arcsec diffuse", "ratio sharp/total"],
+    },
+    "RSM": {
+        "section": "rsm",
+        "params": [("Substrat", "substrate", ""), ("Reflex", "hkl_substrate", ""), ("Richtung", "direction", "")],
+        "results": ["a_ip", "c", "eps_xx", "eps_zz", "relaxation"],
+    },
+    "AFM": {
+        "section": "afm",
+        "params": [("Kanal", "channel", ""), ("Bildbreite", "width_nm", "nm")],
+        "results": ["Sq", "Sa", "Step height*", "Mean terrace width*", "Terrace width*", "Miscut angle",
+                    "pits: density", "islands: density"],
+    },
+    # ------------------------------------------------------------- magnetism
+    "MPMS": {
+        "section": "mpms",
+        "params": [("Messart", "measurement", ""), ("Größe", "quantity", ""), ("Untergrund", "background", "")],
+        "results": ["Ms*", "Mr*", "Hc*", "H_EB*", "Tc*", "T_irr*", "theta_CW", "mu_eff"],
+    },
+}
+
+# shown for a technique that is not listed above
+DEFAULT = {"section": "other", "params": [], "results": []}
+
+
+def technique(name: str) -> dict:
+    return TECHNIQUES.get(name, DEFAULT)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from pathlib import Path
 
 import numpy as np
@@ -37,16 +36,6 @@ def _f(v):
     except (TypeError, ValueError):
         return None
     return v if np.isfinite(v) else None
-
-
-class _RockingDB(SaveToDB):
-    """SaveToDB whose elabFTW rows name the file when several scans are sent at once."""
-
-    def elab_rows(self, ms):
-        if len(ms) > 1:
-            ms = [m if m.label else dataclasses.replace(m, label=Path(m.raw_path).stem if m.raw_path else "")
-                  for m in ms]
-        return super().elab_rows(ms)
 
 
 class RockingTab(QWidget):
@@ -113,7 +102,7 @@ class RockingTab(QWidget):
                                                      self.btn_save_curves, self.btn_save_fig])
         lay.addWidget(self.export.group)
 
-        self.db = _RockingDB(TECHNIQUE, self.db_record, self, title=self._elab_title, figure=self._current_figure)
+        self.db = SaveToDB(TECHNIQUE, self.db_record, self, title=self._elab_title, figure=self._current_figure)
         self.db.ed_sample.editingFinished.connect(self._on_sample_edited)
         self.btn_db_all = QPushButton("Save all fitted scans (each to its own sample)")
         self.btn_db_all.setToolTip("Uses the sample name stored per scan (guessed from the file name "

@@ -117,7 +117,6 @@ class RTTab(QWidget):
         self.fit_panel = RTFitPanel(self)
         lay.insertWidget(lay.indexOf(self.grp_export), self.fit_panel.group)
         prev.addWidget(self.fit_panel.table)
-        self.db.elab_rows = self.fit_panel.wrap_elab_rows(self.db.elab_rows)
         prev.setSizes([600, 150, 150])
 
         self.cb_cmp_branch = combo(["all", "cooling", "warming"])
@@ -555,6 +554,17 @@ class RTTab(QWidget):
                     "source": d.source, "branch": a["branch"] if a else None,
                     "derivative_window_K": self.sp_win.value(),
                     "fits": self.fit_panel.settings((di, ci)) or None}
+        # measurement parameters for the lab book (see db/labbook_config.py)
+        T = np.asarray(d.temperature, float)
+        if np.isfinite(T).any():
+            settings["T_range_K"] = [round(float(np.nanmin(T)), 1), round(float(np.nanmax(T)), 1)]
+        if d.current_A:
+            settings["I_A"] = float(d.current_A)
+        hdr = (d.meta or {}).get("instrument_header") or {}
+        if isinstance(hdr, dict) and hdr.get("f_Hz"):
+            settings["f_Hz"] = float(hdr["f_Hz"])
+        if d.field_oe is not None and np.isfinite(d.field_oe).any():
+            settings["B_T"] = round(float(np.nanmean(d.field_oe)) / 1e4, 4)
         curves = [Curve(f"{ch.kind} ({ch.unit})", d.temperature, ch.values, "T (K)", f"{ch.kind} ({ch.unit})")]
         if ch.kind == "R" and ch.unit == "Ohm" and g.kind != "none":
             try:
