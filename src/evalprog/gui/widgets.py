@@ -34,6 +34,9 @@ class PlotWidget(QWidget):
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.toolbar = NavigationToolbar2QT(self.canvas, self)
+        from .plotnav import HINT, PlotNavigator
+        self.nav = PlotNavigator(self.canvas, self.toolbar)    # wheel zoom, drag to move
+        self.toolbar.setToolTip(HINT)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)                   # toolbar and plot form one sheet
