@@ -120,12 +120,17 @@ class XRRTab(QWidget):
         self.cb_preset.activated.connect(self._on_preset)
         b_add, b_del = QPushButton("Add film"), QPushButton("Remove")
         b_up, b_dn = QPushButton("▲"), QPushButton("▼")
+        b_growth = QPushButton("Layers + start values from growth")
+        b_growth.setToolTip("Builds the layer stack of the sample (name in the Database group) from its elabFTW "
+                            "growth entry and predicts each thickness from the deposition volume, calibrated with "
+                            "earlier samples of known thickness")
+        b_growth.clicked.connect(self.on_growth)
         b_add.clicked.connect(self._add_layer)
         b_del.clicked.connect(self._del_layer)
         b_up.clicked.connect(lambda: self._move_layer(-1))
         b_dn.clicked.connect(lambda: self._move_layer(1))
         lay.addWidget(group("2  Sample (top → substrate)", [
-            self.tbl_layers, hbox(b_add, b_del, b_up, b_dn), self.cb_preset,
+            self.tbl_layers, hbox(b_add, b_del, b_up, b_dn), self.cb_preset, b_growth,
             info_label("Last row = substrate. σ is the roughness of the top interface of a layer.")]))
 
         # parameters
@@ -371,6 +376,51 @@ class XRRTab(QWidget):
         L.formula, L.rho = formula, rho
         self._fill_layers()
         self._model_changed()
+
+    def on_growth(self):
+        from evalprog.core import growth
+        from .db_widgets import current_db
+        name = self.db.sample().strip()
+        if not name:
+            show_error(self, "Growth", ValueError("Enter the sample name in the Database group first."))
+            return
+        try:
+            db = current_db()
+            sub, layers, cal = growth.predict(db, name)
+        except Exception as exc:  # noqa: BLE001
+            show_error(self, "Growth", exc)
+            return
+        films = []
+        for L in reversed(layers):                       # top layer = last deposited
+            formula, rho = xrr.PRESETS.get(L.formula, (L.formula or "SrTiO3", 6.0)) if L.formula else ("SrTiO3", 6.0)
+            d = L.d_nm * 10 if L.d_nm else 100.0
+            films.append(xrr.Layer(self._unique_in([f.name for f in films], L.material or "film"), formula, rho, d, 3.0))
+        sub_formula, sub_rho = xrr.PRESETS.get(sub, self.model.layers[-1] and (self.model.layers[-1].formula,
+                                                                                 self.model.layers[-1].rho))
+        self.model.layers = films + [xrr.Layer("substrate", sub_formula, sub_rho, 0.0, 2.0)]
+        self.free = {"I0", "bkg", "substrate.sigma"} | {f"{f.name}.{p}" for f in films for p in ("d", "rho", "sigma")}
+        self.bounds = {}
+        for f, L in zip(films, reversed(layers)):
+            if L.d_nm:
+                w = max(3 * (L.d_err_nm or 0) * 10, 0.25 * f.d)     # ±25 % (at least 3σ of the calibration)
+                self.bounds[f"{f.name}.d"] = (max(f.d - w, 1.0), f.d + w)
+        self._fill_layers()
+        self._model_changed()
+        self.log(f"Growth of {name}: substrate {sub or '? (kept)'}; layers from the top:")
+        for f, L in zip(films, reversed(layers)):
+            pred = (f"d = {L.d_nm:.1f} ± {L.d_err_nm:.1f} nm" if L.d_nm else f"d not predicted ({L.note})")
+            self.log(f"  {f.name} ({f.formula}): {L.volume_ul:g} µl at {L.conc or float('nan'):.2f} mg/ml → {pred}")
+        for c in cal.values():
+            if any(c.formula == L.formula for L in layers):
+                self.log(f"  calibration {c.describe()}")
+
+    @staticmethod
+    def _unique_in(names, name):
+        base, out, k = name.replace(".", "_").strip() or "film", None, 2
+        out = base
+        while out in names or out == "substrate":
+            out, k = f"{base}{k}", k + 1
+        return out
 
     def _add_layer(self):
         r = self._sel_layer()
