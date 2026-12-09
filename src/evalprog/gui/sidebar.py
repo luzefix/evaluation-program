@@ -21,10 +21,17 @@ from . import theme
 # sidebar sections: (heading, tab titles) – tabs not listed go under "More"
 SECTIONS = [
     ("Structure", ["XRD", "RSM", "AFM", "Ellipsometry", "TEM"]),
-    ("Transport", ["R(T)", "R(H) / Harmonics", "Noise", "Relaxation", "f-Sweep"]),
+    ("Transport", ["R(T)", "R(H)", "Higher harmonics", "Noise", "Relaxation", "f-Sweep"]),
     ("Magnetism", ["MPMS"]),
     ("Lab", ["Database", "Planer"]),
 ]
+# sidebar entries that show one tab with only some of its sub-tabs; all entries of the same
+# tab share its files, sample data and results (it is one widget)
+VIEWS = {
+    "R(H)": ("R(H) / Harmonics", ["Preview", "R(T)", "Hall", "Hall fit (AHE/THE)", "Comparison", "Orientation"]),
+    "Higher harmonics": ("R(H) / Harmonics", ["Preview", "Heating (3f)", "Inductance", "Comparison"]),
+}
+
 DESCRIPTIONS = {
     "XRD": "2θ-ω scans and rocking curves: substrate calibration, film peaks, lattice constants",
     "RSM": "Reciprocal space maps: peak positions, strain and relaxation",
@@ -33,6 +40,8 @@ DESCRIPTIONS = {
     "TEM": "Planned",
     "R(T)": "Resistance against temperature: transitions, RRR and fits",
     "R(H) / Harmonics": "Field sweeps: harmonics, Hall, symmetrisation, comparison of temperatures",
+    "R(H)": "Field sweeps: magnetoresistance, Hall and Hall fits, R(T), comparison of temperatures",
+    "Higher harmonics": "2f / 3f lock-in signals: heating (3f), inductance; same files as R(H)",
     "Noise": "Noise spectra from lock-in time traces",
     "Relaxation": "Lock-in signal after a field or temperature step, with relaxation fits",
     "f-Sweep": "Lock-in signal against frequency, with RC, Debye and resonator fits",
@@ -72,7 +81,10 @@ def _glyph_paths(name: str):
         return [[(0.1 + 0.2 * i, 0.12), (0.1 + 0.2 * i, 0.88)] for i in range(5)]
     if name == "R(T)":          # superconducting transition
         return [_curve(lambda x: 0.12 + 0.7 / (1 + g(-(x - 0.4) / 0.03)) + 0.12 * max(x - 0.4, 0), 70)]
-    if name == "R(H) / Harmonics":  # hysteresis loop
+    if name == "Higher harmonics":  # fundamental with its 2nd harmonic riding on it
+        return [_curve(lambda x: 0.5 + 0.22 * math.sin(2 * math.pi * 1.5 * x)
+                       + 0.16 * math.sin(2 * math.pi * 4.5 * x), 120, 0.05, 0.95)]
+    if name in ("R(H) / Harmonics", "R(H)"):  # hysteresis loop
         up = _curve(lambda x: 0.5 + 0.38 * math.tanh((x - 0.58) / 0.08), 50, 0.05, 0.95)
         dn = _curve(lambda x: 0.5 + 0.38 * math.tanh((x - 0.42) / 0.08), 50, 0.95, 0.05)
         return [up, dn]
@@ -144,7 +156,9 @@ class Sidebar(QFrame):
     """Navigation list bound to a QTabWidget (whose own tab bar it hides)."""
 
     folded = Signal(bool)
+    page_changed = Signal(str)          # name of the entry now shown
     ROLE_INDEX = Qt.UserRole + 1
+    ROLE_VIEW = Qt.UserRole + 2
 
     def __init__(self, tabs, version: str = "", parent=None):
         super().__init__(parent)
@@ -193,12 +207,17 @@ class Sidebar(QFrame):
 
     # -------------------------------------------------------------- content
     def rebuild(self):
+        keep = getattr(self, "_current", None)
         self.list.blockSignals(True)
         self.list.clear()
         titles = {self.tabs.tabText(i): i for i in range(self.tabs.count())}
+        for view, (tab, _subs) in VIEWS.items():
+            if tab in titles:
+                titles[view] = titles[tab]
+        viewed = {tab for tab, _ in VIEWS.values()}
         used = set()
         sections = [(h, [t for t in names if t in titles]) for h, names in SECTIONS]
-        rest = [t for t in titles if not any(t in names for _, names in SECTIONS)]
+        rest = [t for t in titles if t not in viewed and not any(t in names for _, names in SECTIONS)]
         if rest:
             sections.append(("More", rest))
         for heading, names in sections:
@@ -217,11 +236,13 @@ class Sidebar(QFrame):
             for name in names:
                 it = QListWidgetItem(glyph_icon(name), name)
                 it.setData(self.ROLE_INDEX, titles[name])
+                it.setData(self.ROLE_VIEW, name)
                 it.setToolTip(name)
                 it.setSizeHint(QSize(0, 34))
                 self.list.addItem(it)
                 used.add(name)
         self.list.blockSignals(False)
+        self._current = keep
         self._on_tab(self.tabs.currentIndex())
 
     def restyle(self):
@@ -235,17 +256,62 @@ class Sidebar(QFrame):
         if cur is None:
             return
         idx = cur.data(self.ROLE_INDEX)
-        if idx is not None and idx != self.tabs.currentIndex():
+        if idx is None:
+            return
+        self._show(cur.data(self.ROLE_VIEW))
+        if idx != self.tabs.currentIndex():
             self.tabs.setCurrentIndex(int(idx))
+        self.page_changed.emit(cur.data(self.ROLE_VIEW))
 
     def _on_tab(self, index):
+        """The tab was changed from code (e.g. 'open in analysis tab'): select its entry; for a
+        tab with several entries keep the one already shown."""
+        items = [self.list.item(r) for r in range(self.list.count())
+                 if self.list.item(r).data(self.ROLE_INDEX) == index]
+        if not items:
+            return
+        it = next((i for i in items if i.data(self.ROLE_VIEW) == self._current), items[0])
+        self.list.blockSignals(True)
+        self.list.setCurrentItem(it)
+        self.list.blockSignals(False)
+        self._show(it.data(self.ROLE_VIEW))
+        self.page_changed.emit(it.data(self.ROLE_VIEW))
+
+    def _show(self, name):
+        """Show only the sub-tabs of a view (all sub-tabs for a plain tab)."""
+        self._current = name
+        if name not in VIEWS:
+            return
+        tab_name, subs = VIEWS[name]
+        idx = next((i for i in range(self.tabs.count()) if self.tabs.tabText(i) == tab_name), None)
+        inner = getattr(self.tabs.widget(idx), "tabs", None) if idx is not None else None
+        if inner is None:
+            return
+        if not getattr(inner, "_ep_follow", False):
+            inner._ep_follow = True
+            inner.currentChanged.connect(lambda i, t=tab_name, w=inner: self._follow(t, w, i))
+        for i in range(inner.count()):
+            inner.setTabVisible(i, inner.tabText(i) in subs)
+        if not inner.isTabVisible(inner.currentIndex()):
+            first = next((i for i in range(inner.count()) if inner.isTabVisible(i)), 0)
+            inner.setCurrentIndex(first)
+
+    def _follow(self, tab_name, inner, i):
+        """The tab itself jumped to a sub-tab of the other view (e.g. 'Orientation' after loading):
+        switch the sidebar to that view."""
+        if i < 0 or inner.isTabVisible(i):
+            return
+        sub = inner.tabText(i)
+        view = next((v for v, (t, subs) in VIEWS.items() if t == tab_name and sub in subs), None)
         for r in range(self.list.count()):
             it = self.list.item(r)
-            if it.data(self.ROLE_INDEX) == index:
-                self.list.blockSignals(True)
+            if view and it.data(self.ROLE_VIEW) == view:
                 self.list.setCurrentItem(it)
-                self.list.blockSignals(False)
+                inner.setCurrentIndex(i)
                 return
+
+    def current_name(self) -> str:
+        return self._current or self.tabs.tabText(self.tabs.currentIndex())
 
     # -------------------------------------------------------------- folding
     def is_folded(self) -> bool:
@@ -289,11 +355,13 @@ class PageHeader(QFrame):
         lay.setSpacing(12)
         lay.addWidget(self.icon)
         lay.addLayout(text, 1)
-        tabs.currentChanged.connect(self.update_page)
+        self.name = None
         self.update_page()
 
-    def update_page(self, *_):
-        name = self.tabs.tabText(self.tabs.currentIndex())
+    def update_page(self, name=None):
+        if isinstance(name, str):
+            self.name = name
+        name = self.name or self.tabs.tabText(self.tabs.currentIndex())
         self.title.setText(name)
         self.sub.setText(DESCRIPTIONS.get(name, ""))
         self.icon.setPixmap(glyph(name, theme.tokens().accent, 30))

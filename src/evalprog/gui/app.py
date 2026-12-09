@@ -103,6 +103,8 @@ class MainWindow(QMainWindow):
         """Sidebar | (page header over the tabs). The tab bar of self.tabs is hidden by the sidebar."""
         self.sidebar = Sidebar(self.tabs, __version__)
         self.header = PageHeader(self.tabs)
+        self.sidebar.page_changed.connect(self.header.update_page)
+        self.header.update_page(self.sidebar.current_name())
         theme.listeners.append(self._restyle)
         right = QWidget()
         v = QVBoxLayout(right)
