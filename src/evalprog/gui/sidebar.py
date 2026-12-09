@@ -22,7 +22,7 @@ from . import theme
 SECTIONS = [
     ("", ["Start"]),
     ("Structure", ["XRD", "RSM", "AFM", "Ellipsometry", "TEM"]),
-    ("Transport", ["R(T)", "R(H)", "Higher harmonics", "Noise", "Relaxation", "f-Sweep"]),
+    ("Transport", ["R(T)", "R(H)", "Higher harmonics", "Inductance", "Noise", "Relaxation", "f-Sweep"]),
     ("Magnetism", ["MPMS"]),
     ("Lab", ["Database", "Planer"]),
 ]
@@ -30,7 +30,8 @@ SECTIONS = [
 # tab share its files, sample data and results (it is one widget)
 VIEWS = {
     "R(H)": ("R(H) / Harmonics", ["Preview", "R(T)", "Hall", "Hall fit (AHE/THE)", "Comparison", "Orientation"]),
-    "Higher harmonics": ("R(H) / Harmonics", ["Preview", "Heating (3f)", "Inductance", "Comparison"]),
+    "Higher harmonics": ("R(H) / Harmonics", ["Preview", "Heating (3f)", "Comparison"]),
+    "Inductance": ("R(H) / Harmonics", ["Inductance", "Preview", "Comparison"]),
 }
 
 DESCRIPTIONS = {
@@ -43,7 +44,8 @@ DESCRIPTIONS = {
     "R(T)": "Resistance against temperature: transitions, RRR and fits",
     "R(H) / Harmonics": "Field sweeps: harmonics, Hall, symmetrisation, comparison of temperatures",
     "R(H)": "Field sweeps: magnetoresistance, Hall and Hall fits, R(T), comparison of temperatures",
-    "Higher harmonics": "2f / 3f lock-in signals: heating (3f), inductance; same files as R(H)",
+    "Higher harmonics": "2f / 3f lock-in signals and heating (3f); same files as R(H)",
+    "Inductance": "Phase rotation and parallel capacitance: R and (emergent) inductance L; same files as R(H)",
     "Noise": "Noise spectra from lock-in time traces",
     "Relaxation": "Lock-in signal after a field or temperature step, with relaxation fits",
     "f-Sweep": "Lock-in signal against frequency, with RC, Debye and resonator fits",
@@ -87,6 +89,14 @@ def _glyph_paths(name: str):
         return [[(0.12, 0.5), (0.5, 0.88), (0.88, 0.5)],
                 [(0.22, 0.6), (0.22, 0.1), (0.78, 0.1), (0.78, 0.6)],
                 [(0.42, 0.1), (0.42, 0.36), (0.58, 0.36), (0.58, 0.1)]]
+    if name == "Inductance":    # coil
+        pts = [(0.06, 0.5)]
+        for i in range(4):
+            c = 0.2 + 0.2 * i
+            pts += [(c - 0.1 * math.cos(math.pi * k / 12), 0.5 + 0.3 * math.sin(math.pi * k / 12))
+                    for k in range(13)]
+        pts.append((0.94, 0.5))
+        return [pts]
     if name == "Higher harmonics":  # fundamental with its 2nd harmonic riding on it
         return [_curve(lambda x: 0.5 + 0.22 * math.sin(2 * math.pi * 1.5 * x)
                        + 0.16 * math.sin(2 * math.pi * 4.5 * x), 120, 0.05, 0.95)]
@@ -292,12 +302,17 @@ class Sidebar(QFrame):
 
     def _show(self, name):
         """Show only the sub-tabs of a view (all sub-tabs for a plain tab)."""
+        prev = getattr(self, "_current", None)
+        if not hasattr(self, "_last_sub"):
+            self._last_sub = {}
+        prev_inner = self._inner(prev)
+        if prev_inner is not None and prev != name:
+            self._last_sub[prev] = prev_inner.tabText(prev_inner.currentIndex())
         self._current = name
         if name not in VIEWS:
             return
         tab_name, subs = VIEWS[name]
-        idx = next((i for i in range(self.tabs.count()) if self.tabs.tabText(i) == tab_name), None)
-        inner = getattr(self.tabs.widget(idx), "tabs", None) if idx is not None else None
+        inner = self._inner(name)
         if inner is None:
             return
         if not getattr(inner, "_ep_follow", False):
@@ -305,9 +320,25 @@ class Sidebar(QFrame):
             inner.currentChanged.connect(lambda i, t=tab_name, w=inner: self._follow(t, w, i))
         for i in range(inner.count()):
             inner.setTabVisible(i, inner.tabText(i) in subs)
+        if prev != name:
+            # back on this page: the sub-tab used last, else the first one listed for the view
+            want = self._last_sub.get(name, subs[0])
+            idx = next((i for i in range(inner.count()) if inner.tabText(i) == want), None)
+            if idx is not None:
+                inner.blockSignals(True)
+                inner.setCurrentIndex(idx)
+                inner.blockSignals(False)
+                inner.currentChanged.emit(idx)
         if not inner.isTabVisible(inner.currentIndex()):
             first = next((i for i in range(inner.count()) if inner.isTabVisible(i)), 0)
             inner.setCurrentIndex(first)
+
+    def _inner(self, name):
+        """Sub-tab widget of the tab behind a view (None for plain pages)."""
+        if name not in VIEWS:
+            return None
+        idx = next((i for i in range(self.tabs.count()) if self.tabs.tabText(i) == VIEWS[name][0]), None)
+        return getattr(self.tabs.widget(idx), "tabs", None) if idx is not None else None
 
     def _follow(self, tab_name, inner, i):
         """The tab itself jumped to a sub-tab of the other view (e.g. 'Orientation' after loading):
