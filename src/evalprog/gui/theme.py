@@ -62,6 +62,7 @@ PLOT_CYCLE = ["#0B7A83", "#C2531B", "#3D5DB8", "#7A9A1E", "#A23B72", "#D19A00",
               "#5B6676", "#2E9E6E", "#8C5BD6", "#B4352C"]
 
 _current = {"mode": "light", "tokens": LIGHT}
+listeners = []      # called after every theme change (widgets that draw with theme colours)
 
 
 def tokens() -> Tokens:
@@ -168,8 +169,25 @@ QTabBar::tab:selected {{ color: {t.accent}; border-bottom: 2px solid {t.accent};
 QTabBar::tab:disabled {{ color: {t.border_strong}; }}
 QTabWidget#mainTabs > QTabBar::tab {{ padding: 9px 16px; font-size: 10.5pt; }}
 QTabWidget#mainTabs > QTabBar::tab:selected {{ border-bottom: 3px solid {t.accent}; }}
-QTabWidget#mainTabs::pane {{ border: 0; border-top: 1px solid {t.border}; border-radius: 0;
+QTabWidget#mainTabs::pane {{ border: 0; border-radius: 0;
                              background: {t.window}; }}
+
+/* ---------- sidebar navigation + page header ---------- */
+QFrame#sidebar {{ background: {t.panel}; border: 0; border-right: 1px solid {t.border}; }}
+QLabel#sidebarTitle {{ color: {t.text}; font-size: 11pt; }}
+QToolButton#sidebarFold {{ border: 0; background: transparent; color: {t.text_muted}; font-size: 14pt;
+                           padding: 0 6px; }}
+QToolButton#sidebarFold:hover {{ color: {t.accent}; }}
+QListWidget#sidebarList {{ background: transparent; border: 0; outline: 0; padding: 2px 0 8px 0; }}
+QListWidget#sidebarList::item {{ color: {t.text}; padding: 2px 8px; margin: 1px 8px;
+                                 border-radius: 6px; border-left: 3px solid transparent; }}
+QListWidget#sidebarList::item:disabled {{ color: {t.text_muted}; padding-left: 10px; }}
+QListWidget#sidebarList::item:hover:enabled {{ background: {t.surface_alt}; }}
+QListWidget#sidebarList::item:selected {{ background: {t.accent_soft}; color: {t.accent};
+                                          border-left: 3px solid {t.accent}; }}
+QFrame#pageHeader {{ background: {t.window}; border: 0; }}
+QLabel#pageTitle {{ color: {t.text}; font-size: 15pt; font-weight: 600; }}
+QLabel#pageSubtitle {{ color: {t.text_muted}; font-size: 9pt; }}
 
 /* ---------- control panel: numbered step groups ---------- */
 QScrollArea {{ border: 0; background: transparent; }}
@@ -377,6 +395,11 @@ def apply(app: QApplication | None = None, mode_: str = "light"):
         app._ep_role_tagger = _RoleTagger(app)
         app.installEventFilter(app._ep_role_tagger)
     plot_defaults()
+    for fn in list(listeners):
+        try:
+            fn()
+        except Exception:
+            pass
     # matplotlib toolbars pick their icon colour from the palette when they are built: rebuild icons
     for w in app.allWidgets():
         if type(w).__name__ == "NavigationToolbar2QT":

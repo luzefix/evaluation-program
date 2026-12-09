@@ -7,8 +7,9 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
-from PySide6.QtWidgets import QApplication, QInputDialog, QMainWindow, QMessageBox, QTabWidget
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QMainWindow, QMessageBox,
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from evalprog import __version__, materials
 
@@ -31,6 +32,7 @@ from .rt_tab import RTTab
 from . import session
 from . import theme
 from .common import PlotFontsDialog, load_plot_fonts
+from .sidebar import LOGO, PageHeader, Sidebar
 from .widgets import settings
 from .xrd_tab import XRDTab
 
@@ -76,7 +78,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.plan, "Planer")
         for title, text in PLANNED:
             self.tabs.addTab(PlaceholderTab(title, text), title)
-        self.setCentralWidget(self.tabs)
+        self.setCentralWidget(self._frame())
         self._menus()
         session.install(self)
         s = settings()
@@ -86,6 +88,8 @@ class MainWindow(QMainWindow):
         else:
             self.resize(1500, 950)
         self.tabs.setCurrentIndex(int(s.value("tab", 0)))
+        if self.windowIcon().isNull() and LOGO.exists():
+            self.setWindowIcon(QIcon(str(LOGO)))
         # elabFTW: check on start and then every hour whether the daily sync is due
         self._sync_thread = None
         self.sync_timer = QTimer(self)
@@ -94,6 +98,31 @@ class MainWindow(QMainWindow):
         if not os.environ.get("EVALPROG_SMOKE") and not os.environ.get("EVALPROG_NO_SYNC"):
             QTimer.singleShot(5000, self.auto_sync)
             self.sync_timer.start()
+
+    def _frame(self):
+        """Sidebar | (page header over the tabs). The tab bar of self.tabs is hidden by the sidebar."""
+        self.sidebar = Sidebar(self.tabs, __version__)
+        self.header = PageHeader(self.tabs)
+        theme.listeners.append(self._restyle)
+        right = QWidget()
+        v = QVBoxLayout(right)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(self.header)
+        v.addWidget(self.tabs, 1)
+        frame = QWidget()
+        h = QHBoxLayout(frame)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        h.addWidget(self.sidebar)
+        h.addWidget(right, 1)
+        self.sidebar.set_folded(settings().value("sidebar_folded", "false") in (True, "true"))
+        self.sidebar.folded.connect(lambda f: settings().setValue("sidebar_folded", bool(f)))
+        return frame
+
+    def _restyle(self):
+        self.sidebar.restyle()
+        self.header.update_page()
 
     def open_measurements(self, rows):
         """Load the raw files of database rows into their analysis tabs."""
