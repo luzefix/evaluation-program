@@ -239,7 +239,7 @@ class MRFitPanel(QWidget):
                     keep = np.abs(B) <= bmax
                     B, y = B[keep], y[keep]
                 x, mr, rho0 = mf.kohler(B, y)
-                curves.append({"x": x / (rho0 * 1e8), "mr": mr, "T": r.T_K,
+                curves.append({"x": x / 1e8, "mr": mr,      # B/ρ0: T/(Ω m) -> T/(µΩ cm) "T": r.T_K,
                                "name": f"{r.T_K:.3g} K" if r.T_K is not None else r.path.stem, "path": r.path})
                 rows.append((curves[-1]["name"] + ": ρ₀", rho0 * 1e8, float("nan"), "µΩ cm"))
             if not curves:

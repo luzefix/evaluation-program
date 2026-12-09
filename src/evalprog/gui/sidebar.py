@@ -21,7 +21,7 @@ from . import theme
 # sidebar sections: (heading, tab titles) – tabs not listed go under "More"
 SECTIONS = [
     ("", ["Start"]),
-    ("Structure", ["XRD", "RSM", "AFM", "Ellipsometry", "TEM"]),
+    ("Structure", ["XRD", "XRR", "RSM", "AFM", "Ellipsometry", "TEM"]),
     ("Transport", ["R(T)", "R(H)", "Higher harmonics", "Inductance", "Noise", "Relaxation", "f-Sweep"]),
     ("Magnetism", ["MPMS", "Phase diagram"]),
     ("Lab", ["Database", "Planer"]),
@@ -37,6 +37,7 @@ VIEWS = {
 
 DESCRIPTIONS = {
     "XRD": "2θ-ω scans and rocking curves: substrate calibration, film peaks, lattice constants",
+    "XRR": "X-ray reflectivity: layer thickness, density and roughness (Parratt fit in a chosen range)",
     "RSM": "Reciprocal space maps: peak positions, strain and relaxation",
     "AFM": "Topography: corrections, roughness, profiles and step heights",
     "Ellipsometry": "Ψ and Δ spectra: optical constants and thickness",
@@ -68,6 +69,8 @@ def _glyph_paths(name: str):
     g = math.exp
     if name == "XRD":           # substrate peak with film peak beside it
         return [_curve(lambda x: 0.08 + 0.82 * g(-((x - 0.62) / 0.035) ** 2) + 0.32 * g(-((x - 0.38) / 0.07) ** 2), 90)]
+    if name == "XRR":           # Kiessig fringes on a falling curve
+        return [_curve(lambda x: 0.9 - 0.75 * x + 0.07 * math.cos(2 * math.pi * 5.5 * x) * (1 - 0.5 * x), 120, 0.05, 0.95)]
     if name == "RSM":           # reciprocal space map: two nested ellipses + a second spot
         out = []
         for r, cx, cy in ((0.30, 0.42, 0.55), (0.17, 0.42, 0.55), (0.10, 0.74, 0.25)):

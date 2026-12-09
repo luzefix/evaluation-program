@@ -30,6 +30,7 @@ from .relaxation_tab import RelaxationTab
 from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
+from .xrr_tab import XRRTab
 from . import session
 from . import theme
 from .common import PlotFontsDialog, load_plot_fonts
@@ -57,6 +58,8 @@ class MainWindow(QMainWindow):
         self.xrd_tabs.addTab(self.xrd, "2θ-ω scan")
         self.xrd_tabs.addTab(self.rocking, "Rocking curve")
         self.tabs.addTab(self.xrd_tabs, "XRD")
+        self.xrr = XRRTab()
+        self.tabs.addTab(self.xrr, "XRR")
         self.tabs.addTab(self.rsm, "RSM")
         self.tabs.addTab(self.rt, "R(T)")
         self.harmonics = HarmonicsTab()
@@ -196,6 +199,9 @@ class MainWindow(QMainWindow):
             elif tech == "XRC":
                 self.rocking.add_files(paths)
                 tab = self.rocking
+            elif tech == "XRR":
+                self.xrr.add_files(paths)
+                tab = self.xrr
             elif tech == "RSM":
                 for p in paths:
                     self.rsm.load(p)
