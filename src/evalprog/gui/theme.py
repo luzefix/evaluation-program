@@ -98,7 +98,13 @@ class _RoleTagger(QObject):
     sub-tabs built on demand) get the same look without touching the tabs."""
 
     def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.Type.Polish and isinstance(obj, QPushButton) and obj.property("role") is None:
+        if ev.type() != QEvent.Type.Polish:
+            return False
+        if type(obj).__name__ == "NavigationToolbar2QT" and not getattr(obj, "_ep_paper", False):
+            obj._ep_paper = True
+            _recolor_toolbar(obj)
+            return False
+        if isinstance(obj, QPushButton) and obj.property("role") is None:
             role = button_role(obj.text())
             obj.setProperty("role", role)
             if role:
@@ -110,7 +116,40 @@ class _RoleTagger(QObject):
 
 
 # ------------------------------------------------------------------ style sheet
+def _icons(t: Tokens) -> dict:
+    """Small chevrons and a tick mark in the theme colours, drawn once into a temp folder
+    (a style sheet can only take images from files)."""
+    import tempfile
+    from pathlib import Path
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QPainter, QPen, QPixmap
+    folder = Path(tempfile.gettempdir()) / "evalprog_theme"
+    folder.mkdir(exist_ok=True)
+    shapes = {"down": [(2, 6), (9, 12), (16, 6)], "up": [(2, 12), (9, 6), (16, 12)],
+              "check": [(3.5, 9.5), (7.5, 13.5), (14.5, 5)]}
+    out = {}
+    for name, colour in (("down", t.text_muted), ("up", t.text_muted), ("down_off", t.border_strong),
+                         ("up_off", t.border_strong), ("check", t.on_accent)):
+        pts = shapes[name.split("_")[0]]
+        f = folder / f"{name}_{colour.lstrip('#')}.png"
+        if not f.exists():
+            pm = QPixmap(18, 18)
+            pm.fill(Qt.transparent)
+            qp = QPainter(pm)
+            qp.setRenderHint(QPainter.Antialiasing)
+            pen = QPen(QColor(colour), 2.2 if name == "check" else 1.8)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            qp.setPen(pen)
+            qp.drawPolyline([QPointF(x, y) for x, y in pts])
+            qp.end()
+            pm.save(str(f))
+        out[name] = f.as_posix()
+    return out
+
+
 def stylesheet(t: Tokens) -> str:
+    icons = _icons(t)
     return f"""
 * {{ outline: 0; }}
 QWidget {{ color: {t.text}; }}
@@ -138,7 +177,7 @@ QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QScrollArea#controlPanel {{ background: {t.panel}; border: 1px solid {t.border}; border-radius: 6px; }}
 QGroupBox {{
     background: {t.surface}; border: 1px solid {t.border}; border-radius: 6px;
-    margin-top: 14px; padding: 12px 8px 8px 8px;
+    margin-top: 14px; padding: 12px 5px 6px 5px;
 }}
 QGroupBox::title {{
     subcontrol-origin: margin; subcontrol-position: top left; left: 8px; top: 1px;
@@ -185,19 +224,31 @@ QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabl
     background: {t.panel}; color: {t.text_muted}; border-color: {t.border};
 }}
 QLineEdit[readOnly="true"] {{ background: {t.panel}; }}
-QComboBox::drop-down {{ border: 0; width: 18px; }}
 QComboBox QAbstractItemView {{
     background: {t.surface}; border: 1px solid {t.border_strong}; selection-background-color: {t.accent_soft};
     selection-color: {t.text}; outline: 0;
 }}
-QSpinBox::up-button, QDoubleSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::down-button {{
-    width: 16px; border: 0; background: transparent;
+QComboBox {{ padding-right: 20px; }}
+QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right; width: 18px; border: 0; }}
+QAbstractSpinBox {{ padding-right: 18px; }}
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{
+    subcontrol-origin: border; width: 16px; border: 0; border-left: 1px solid {t.border}; background: transparent;
 }}
+QAbstractSpinBox::up-button {{ subcontrol-position: top right; border-top-right-radius: 4px; }}
+QAbstractSpinBox::down-button {{ subcontrol-position: bottom right; border-bottom-right-radius: 4px; }}
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{ background: {t.accent_soft}; }}
+QComboBox::down-arrow, QAbstractSpinBox::down-arrow {{ image: url({icons['down']}); width: 9px; height: 9px; }}
+QAbstractSpinBox::up-arrow {{ image: url({icons['up']}); width: 9px; height: 9px; }}
+QComboBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:disabled {{ image: url({icons['down_off']}); }}
+QAbstractSpinBox::up-arrow:disabled {{ image: url({icons['up_off']}); }}
 QCheckBox, QRadioButton {{ spacing: 6px; background: transparent; }}
-QCheckBox::indicator, QRadioButton::indicator {{ width: 15px; height: 15px; }}
+QCheckBox::indicator, QRadioButton::indicator {{ width: 14px; height: 14px; }}
+QRadioButton::indicator {{ border: 1px solid {t.border_strong}; border-radius: 8px; background: {t.surface}; }}
+QRadioButton::indicator:hover {{ border-color: {t.accent}; }}
+QRadioButton::indicator:checked {{ border: 4px solid {t.accent}; background: {t.surface}; width: 8px; height: 8px; }}
 QCheckBox::indicator {{ border: 1px solid {t.border_strong}; border-radius: 3px; background: {t.surface}; }}
 QCheckBox::indicator:hover {{ border-color: {t.accent}; }}
-QCheckBox::indicator:checked {{ background: {t.accent}; border-color: {t.accent}; }}
+QCheckBox::indicator:checked {{ background: {t.accent}; border-color: {t.accent}; image: url({icons['check']}); }}
 QCheckBox::indicator:indeterminate {{ background: {t.accent_soft}; border-color: {t.accent}; }}
 
 /* ---------- lists, tables, log ---------- */
@@ -247,11 +298,15 @@ QSlider::groove:horizontal {{ height: 4px; background: {t.border}; border-radius
 QSlider::handle:horizontal {{ background: {t.accent}; width: 14px; margin: -6px 0; border-radius: 7px; }}
 
 /* matplotlib toolbar above every plot */
-NavigationToolbar2QT {{ background: transparent; border: 0; spacing: 2px; }}
+/* toolbar + plot read as one white sheet of paper (also in the dark theme, so the
+   matplotlib icons stay dark on light) */
+NavigationToolbar2QT {{ background: #FFFFFF; border: 0; border-bottom: 1px solid #E3E8ED;
+                        spacing: 2px; padding: 2px; }}
 NavigationToolbar2QT QToolButton {{ border: 1px solid transparent; background: transparent; padding: 3px; }}
-NavigationToolbar2QT QToolButton:hover {{ border-color: {t.border_strong}; background: {t.surface}; }}
-NavigationToolbar2QT QToolButton:checked {{ background: {t.accent_soft}; border-color: {t.accent}; }}
-NavigationToolbar2QT QLabel {{ color: {t.text_muted}; }}
+NavigationToolbar2QT QToolButton:hover {{ border-color: #AEB8C4; background: #F1F4F7; }}
+NavigationToolbar2QT QToolButton:checked {{ background: #D3ECEE; border-color: #0B7A83; }}
+NavigationToolbar2QT QToolButton:disabled {{ background: transparent; border-color: transparent; }}
+NavigationToolbar2QT QLabel {{ color: #5A6676; background: transparent; }}
 """
 
 
@@ -329,10 +384,11 @@ def apply(app: QApplication | None = None, mode_: str = "light"):
 
 
 def _recolor_toolbar(tb):
-    """matplotlib draws its toolbar icons dark or light depending on the palette at build time."""
+    """matplotlib draws its toolbar icons dark or light depending on the palette at build time:
+    give the toolbar the light palette and redraw its icons, so they stay dark on the white sheet."""
     try:
         files = {text: image for text, _tip, image, _cb in tb.toolitems if text}
-        tb.setPalette(QApplication.instance().palette())
+        tb.setPalette(palette(LIGHT))     # the toolbar sits on white paper in both themes
         for a in tb.actions():
             image = files.get(a.text())
             if image:

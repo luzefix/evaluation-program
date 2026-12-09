@@ -36,6 +36,7 @@ class PlotWidget(QWidget):
         self.toolbar = NavigationToolbar2QT(self.canvas, self)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)                   # toolbar and plot form one sheet
         lay.addWidget(self.toolbar)
         lay.addWidget(self.canvas)
 
@@ -149,13 +150,13 @@ def scroll_panel(width=380):
     inner = QWidget()
     lay = QVBoxLayout(inner)
     lay.setAlignment(Qt.AlignTop)
-    lay.setContentsMargins(8, 4, 8, 8)
+    lay.setContentsMargins(4, 2, 4, 6)
     lay.setSpacing(6)
     area = QScrollArea()
     area.setObjectName("controlPanel")      # styled by gui/theme.py
     area.setWidget(inner)
     area.setWidgetResizable(True)
-    area.setMinimumWidth(width)
+    area.setMinimumWidth(width + 32)      # room for the theme's group padding
     area.setMaximumWidth(width + 140)
     return area, lay
 
