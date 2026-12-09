@@ -29,7 +29,8 @@ SECTIONS = [
 # sidebar entries that show one tab with only some of its sub-tabs; all entries of the same
 # tab share its files, sample data and results (it is one widget)
 VIEWS = {
-    "R(H)": ("R(H) / Harmonics", ["Preview", "R(T)", "Hall", "Hall fit (AHE/THE)", "Comparison", "Orientation"]),
+    "R(H)": ("R(H) / Harmonics", ["Preview", "R(T)", "Hall", "Hall fit (AHE/THE)", "MR / two-band", "Comparison",
+                      "Orientation"]),
     "Higher harmonics": ("R(H) / Harmonics", ["Preview", "Heating (3f)", "Comparison"]),
     "Inductance": ("R(H) / Harmonics", ["Inductance", "Preview", "Comparison"]),
 }
