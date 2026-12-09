@@ -137,14 +137,20 @@ class XRRTab(QWidget):
         self.tbl_par.verticalHeader().setVisible(False)
         self.tbl_par.setMinimumHeight(330)
         self.tbl_par.itemChanged.connect(self._on_par_edit)
-        self.sp_sample = spin(10.0, 0, 100, 2, 1, " mm")
+        self.sp_sample = spin(5.0, 0, 100, 2, 1, " mm")
         self.sp_beam = spin(0.1, 0, 10, 3, 0.01, " mm")
         for w in (self.sp_sample, self.sp_beam):
             w.valueChanged.connect(self._on_instrument)
+        self.chk_ka2 = QCheckBox("Kα2 in the beam (W/Si mirror, no hybrid monochromator)")
+        self.chk_ka2.setChecked(True)
+        self.chk_ka2.toggled.connect(self._on_instrument)
+        self.lbl_setup = info_label("Empyrean parallel beam: beam height and resolution are taken from the "
+                                    ".xrdml beam path when a scan is loaded.")
         self.sp_sample.setToolTip("Sample length along the beam (footprint correction; 0 = off)")
         self.sp_beam.setToolTip("Beam height at the sample (footprint correction; 0 = off)")
         lay.addWidget(group("3  Parameters", [
-            self.tbl_par, ("Footprint", hbox("sample", self.sp_sample, "beam", self.sp_beam))]))
+            self.tbl_par, ("Footprint", hbox("sample", self.sp_sample, "beam", self.sp_beam)),
+            self.chk_ka2, self.lbl_setup]))
 
         # fit
         self.sp_lo = spin(0.3, 0, 20, 3, 0.05, " °")
@@ -260,6 +266,8 @@ class XRRTab(QWidget):
         if s is None:
             return
         self.model.wavelength = s.wavelength
+        self.model.ka2_ratio = float(getattr(s, "ka2_ratio", 0.5) or 0.5)
+        self._apply_setup(s)
         y = s.intensity
         if not self.fitted:            # start values from the data
             pos = y[y > 0]
@@ -271,6 +279,30 @@ class XRRTab(QWidget):
         self.db.set_source(s.path)
         self._fill_params()
         self.redraw()
+
+    def _apply_setup(self, s):
+        """Beam height, resolution and Kα2 from the beam path stored in an .xrdml file."""
+        if not s.path or not str(s.path).lower().endswith(".xrdml"):
+            return
+        try:
+            st = xrr.read_setup(s.path)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"  beam path not readable: {exc}")
+            return
+        d = xrr.setup_defaults(st)
+        self.chk_ka2.setChecked(d["ka2"])
+        if "beam_mm" in d:
+            self.sp_beam.setValue(round(d["beam_mm"], 3))
+        if "res" in d and not self.fitted:
+            self.model.res = round(d["res"], 4)
+        parts = [st.get("mirror", "no mirror"), st.get("slit", ""),
+                 f"receiving {st['receiving_mm']:.3g} mm" if "receiving_mm" in st else "",
+                 f"R = {st['radius_mm']:g} mm" if "radius_mm" in st else ""]
+        txt = "; ".join(p for p in parts if p)
+        self.lbl_setup.setText(f"From file: {txt}. → beam {self.sp_beam.value():.3g} mm, resolution "
+                               f"{self.model.res:.3g}° (mirror divergence {xrr.MIRROR_DIVERGENCE}° assumed), "
+                               f"{'Kα1 + Kα2' if d['ka2'] else 'Kα1 only'}.")
+        self.log(f"  beam path: {txt}")
 
     def _out_folder(self):
         s = self._scan()
@@ -435,6 +467,7 @@ class XRRTab(QWidget):
     def _on_instrument(self, *_):
         self.model.sample_mm = self.sp_sample.value()
         self.model.beam_mm = self.sp_beam.value()
+        self.model.wavelength2 = xrr.CU_KA2 if self.chk_ka2.isChecked() else None
         self.redraw()
 
     # ------------------------------------------------------------ plot
@@ -653,6 +686,8 @@ class XRRTab(QWidget):
             meta = {"Content": "XRR fit (Parratt, Névot-Croce)", "Measurement": Path(s.path).name,
                     "Wavelength [A]": f"{self.model.wavelength:.6g}", "Fit range 2theta [deg]": f"{lo:.4g} - {hi:.4g}",
                     "Footprint sample / beam [mm]": f"{self.sp_sample.value():g} / {self.sp_beam.value():g}",
+                    "Lines": "Cu Ka1 + Ka2" if self.chk_ka2.isChecked() else "Cu Ka1",
+                    "Scattering factors": "Henke f1, f2 (CXRO)",
                     "Fitted": "yes" if self.fitted else "no (model only)"}
             for n in self.model.names():
                 e = self.errors.get(n)
@@ -689,13 +724,13 @@ class XRRTab(QWidget):
         res = []
         for L in self.model.layers:
             sub = L is self.model.layers[-1]
-            for p, unit in (("d", "nm"), ("rho", "g/cm^3"), ("sigma", "nm"), ("beta", "")):
+            for p, unit in (("d", "nm"), ("rho", "g/cm^3"), ("sigma", "nm")):
                 if sub and p == "d":
                     continue
                 v = getattr(L, p)
                 e = self.errors.get(f"{L.name}.{p}")
                 k = 0.1 if p in ("d", "sigma") else 1.0
-                key = {"d": "thickness", "rho": "density", "sigma": "roughness", "beta": "beta/delta"}[p]
+                key = {"d": "thickness", "rho": "density", "sigma": "roughness"}[p]
                 res.append(Result(key, float(v * k), float(e * k) if e is not None and np.isfinite(e) else None,
                                   unit, L.name))
         res.append(Result("total thickness", sum(L.d for L in self.model.layers[:-1]) / 10, None, "nm"))

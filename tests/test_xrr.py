@@ -7,13 +7,20 @@ from evalprog.core import xrr
 def test_formula_and_sld():
     assert xrr.parse_formula("La0.7Sr0.3MnO3") == pytest.approx({"La": 0.7, "Sr": 0.3, "Mn": 1, "O": 3})
     assert xrr.parse_formula("Ca(OH)2") == {"Ca": 1, "O": 2, "H": 2}
-    assert xrr.sld("Si", 2.33) * 1e6 == pytest.approx(19.7, abs=0.2)
+    assert xrr.sld("Si", 2.33) * 1e6 == pytest.approx(20.1, abs=0.2)       # Henke f1 = 14.26 at Cu Ka1
+    assert xrr.sld_complex("Si", 2.33).imag < 0                            # absorption
+
+
+def test_setup_defaults():
+    d = xrr.setup_defaults({"mirror": "W/Si", "hybrid": False, "slit_height_mm": 0.1, "slit_distance_mm": 140,
+                            "receiving_mm": 0.165, "radius_mm": 240})
+    assert d["ka2"] and 0.1 < d["beam_mm"] < 0.2 and 0.04 < d["res"] < 0.06
 
 
 def test_bare_substrate_fresnel():
     q = np.linspace(0.2, 0.4, 5)
     s = xrr.sld("Si", 2.33)
-    R = xrr.parratt(q, [0, s], [0, 0], [], [0.0])
+    R = xrr.parratt(q, [0, s], [], [0.0])
     qc = 4 * np.sqrt(np.pi * s)
     assert R == pytest.approx((qc ** 2 / (4 * q ** 2)) ** 2, rel=0.05)   # R ≈ (qc/2q)^4 far above qc
 
