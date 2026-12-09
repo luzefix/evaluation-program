@@ -23,7 +23,7 @@ SECTIONS = [
     ("", ["Start"]),
     ("Structure", ["XRD", "RSM", "AFM", "Ellipsometry", "TEM"]),
     ("Transport", ["R(T)", "R(H)", "Higher harmonics", "Inductance", "Noise", "Relaxation", "f-Sweep"]),
-    ("Magnetism", ["MPMS"]),
+    ("Magnetism", ["MPMS", "Phase diagram"]),
     ("Lab", ["Database", "Planer"]),
 ]
 # sidebar entries that show one tab with only some of its sub-tabs; all entries of the same
@@ -51,6 +51,7 @@ DESCRIPTIONS = {
     "Relaxation": "Lock-in signal after a field or temperature step, with relaxation fits",
     "f-Sweep": "Lock-in signal against frequency, with RC, Debye and resonator fits",
     "MPMS": "Magnetisation M(T) and M(H): background, loops, Curie-Weiss, T_C",
+    "Phase diagram": "H–T phase diagram of a sample from the transitions saved in the database",
     "Database": "Every evaluated measurement and sample, synced with elabFTW",
     "Planer": "Measurement plan per sample, synced with elabFTW",
 }
@@ -116,6 +117,11 @@ def _glyph_paths(name: str):
         up = _curve(lambda x: 0.5 + 0.36 * math.tanh((x - 0.6) / 0.04), 50, 0.05, 0.95)
         dn = _curve(lambda x: 0.5 + 0.36 * math.tanh((x - 0.4) / 0.04), 50, 0.95, 0.05)
         return [up, dn, [(0.5, 0.06), (0.5, 0.94)]]
+    if name == "Phase diagram":  # dome-shaped phase boundary with data points
+        dome = _curve(lambda x: 0.12 + 0.72 * max(0.0, 1 - ((x - 0.12) / 0.8) ** 2) ** 0.5, 60, 0.12, 0.92)
+        axes = [(0.06, 0.94), (0.06, 0.08), (0.95, 0.08)]
+        dots = [[(x - 0.025, y), (x + 0.025, y)] for x, y in ((0.3, 0.81), (0.6, 0.66), (0.82, 0.4))]
+        return [axes, dome] + dots
     if name == "Database":      # stacked cylinder
         out = []
         for y in (0.78, 0.5, 0.22):

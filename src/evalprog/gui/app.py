@@ -24,6 +24,7 @@ from .harmonics_tab import HarmonicsTab
 from .mpms_tab import MPMSTab
 from .noise_tab import NoiseTab
 from .fsweep_tab import FreqSweepTab
+from .phase_tab import PhaseDiagramTab
 from .plan_tab import PlanTab
 from .relaxation_tab import RelaxationTab
 from .rsm_tab import RSMTab
@@ -70,6 +71,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.afm, "AFM")
         self.mpms = MPMSTab()
         self.tabs.addTab(self.mpms, "MPMS")
+        self.phase = PhaseDiagramTab()
+        self.tabs.addTab(self.phase, "Phase diagram")
         self.ellipsometry = EllipsometryTab()
         self.tabs.addTab(self.ellipsometry, "Ellipsometry")
         self.database = DatabaseTab()
