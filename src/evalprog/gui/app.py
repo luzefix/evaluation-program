@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
 from PySide6.QtWidgets import QApplication, QInputDialog, QMainWindow, QMessageBox, QTabWidget
 
 from evalprog import __version__, materials
@@ -29,6 +29,7 @@ from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
 from . import session
+from . import theme
 from .common import PlotFontsDialog, load_plot_fonts
 from .widgets import settings
 from .xrd_tab import XRDTab
@@ -40,6 +41,8 @@ class MainWindow(QMainWindow):
         load_plot_fonts()
         self.setWindowTitle(f"Evaluation Program {__version__}")
         self.tabs = QTabWidget()
+        self.tabs.setObjectName("mainTabs")     # styled by gui/theme.py
+        self.tabs.setDocumentMode(True)
         self.xrd = XRDTab()
         self.rsm = RSMTab()
         self.rt = RTTab()
@@ -243,6 +246,14 @@ class MainWindow(QMainWindow):
         a = QAction("Plot font sizes …", self)
         a.triggered.connect(lambda: PlotFontsDialog.open_dialog(self))
         m.addAction(a)
+        tm = m.addMenu("Theme")
+        group = QActionGroup(self)
+        for key, name in (("light", "Light"), ("dark", "Dark"), ("system", "Like Windows")):
+            a = QAction(name, self, checkable=True)
+            a.setChecked(theme.mode() == key)
+            a.triggered.connect(lambda _=False, k=key: theme.set_mode(k))
+            group.addAction(a)
+            tm.addAction(a)
         m = self.menuBar().addMenu("&Plan")
         a = QAction("Plan follow-up measurement …", self)
         a.setShortcut("Ctrl+Shift+P")
@@ -321,6 +332,7 @@ def run(argv=None) -> int:
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setApplicationName("Evaluation Program")
     app.setOrganizationName("EvaluationProgram")
+    theme.apply(app, theme.saved_mode())
     w = MainWindow()
     w.show()
     if os.environ.get("EVALPROG_SMOKE"):

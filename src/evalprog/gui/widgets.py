@@ -149,7 +149,10 @@ def scroll_panel(width=380):
     inner = QWidget()
     lay = QVBoxLayout(inner)
     lay.setAlignment(Qt.AlignTop)
+    lay.setContentsMargins(8, 4, 8, 8)
+    lay.setSpacing(6)
     area = QScrollArea()
+    area.setObjectName("controlPanel")      # styled by gui/theme.py
     area.setWidget(inner)
     area.setWidgetResizable(True)
     area.setMinimumWidth(width)

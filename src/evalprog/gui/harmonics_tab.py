@@ -560,11 +560,14 @@ class HarmonicsTab(QWidget):
     def _mark_missing(self, r: int, o: hh.Orientation):
         """Rows without j and H are shown in yellow (a reminder; evaluating without is allowed)."""
         from PySide6.QtGui import QBrush, QColor
-        brush = QBrush(QColor("#fff3bf")) if not o.label() else QBrush()
+        missing = not o.label()
+        brush = QBrush(QColor("#fff3bf")) if missing else QBrush()
+        fg = QBrush(QColor("#18212B")) if missing else QBrush()
         for c in (0, 4, 5):
             it = self.tbl_orient.item(r, c)
             if it is not None:
                 it.setBackground(brush)
+                it.setForeground(fg)
 
     def series_title(self) -> str:
         """Heading of the evaluated measurements, e.g. 'Temperature series R(H) - H ∥ b, j ∥ a'."""
