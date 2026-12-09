@@ -189,6 +189,19 @@ QFrame#pageHeader {{ background: {t.window}; border: 0; }}
 QLabel#pageTitle {{ color: {t.text}; font-size: 15pt; font-weight: 600; }}
 QLabel#pageSubtitle {{ color: {t.text_muted}; font-size: 9pt; }}
 
+/* ---------- start page ---------- */
+QWidget#homePage, QWidget#homePage QScrollArea > QWidget > QWidget {{ background: {t.window}; }}
+QLabel#homeHello {{ color: {t.text}; font-size: 22pt; font-weight: 600; }}
+QLabel#homeHint {{ color: {t.text_muted}; font-size: 8.5pt; }}
+QFrame#homeCard {{ background: {t.surface}; border: 1px solid {t.border}; border-radius: 10px; }}
+QLabel#homeCardTitle {{ color: {t.accent}; font-size: 11pt; font-weight: 600; }}
+QListWidget#homeList {{ border: 0; background: transparent; }}
+QListWidget#homeList::item {{ padding: 6px 4px; border-radius: 6px; border-bottom: 1px solid {t.border}; }}
+QListWidget#homeList::item:hover:enabled {{ background: {t.surface_alt}; }}
+QFrame#homeTile {{ background: {t.panel}; border: 1px solid {t.border}; border-radius: 8px; }}
+QFrame#homeTile:hover {{ background: {t.accent_soft}; border-color: {t.accent}; }}
+QLabel#homeTileName {{ color: {t.text}; font-size: 10.5pt; font-weight: 600; }}
+
 /* ---------- control panel: numbered step groups ---------- */
 QScrollArea {{ border: 0; background: transparent; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}

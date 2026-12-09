@@ -171,6 +171,9 @@ def info_label(text=""):
     return lab
 
 
+OPENED_HOOKS = []     # f(parent, paths, title) after a file dialog; the start page remembers files
+
+
 def open_files(parent, title, filters, multi=False, key="last_dir"):
     s = settings()
     start = s.value(key, str(Path.home()))
@@ -181,6 +184,11 @@ def open_files(parent, title, filters, multi=False, key="last_dir"):
         paths = [p] if p else []
     if paths:
         s.setValue(key, str(Path(paths[0]).parent))
+        for fn in OPENED_HOOKS:
+            try:
+                fn(parent, paths, title)
+            except Exception:
+                pass
     return paths
 
 

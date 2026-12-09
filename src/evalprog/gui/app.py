@@ -32,7 +32,9 @@ from .rt_tab import RTTab
 from . import session
 from . import theme
 from .common import PlotFontsDialog, load_plot_fonts
+from .home import HomePage, add_recent
 from .sidebar import LOGO, PageHeader, Sidebar
+from .widgets import OPENED_HOOKS
 from .widgets import settings
 from .xrd_tab import XRDTab
 
@@ -78,6 +80,10 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.plan, "Planer")
         for title, text in PLANNED:
             self.tabs.addTab(PlaceholderTab(title, text), title)
+        self.home = HomePage(go=lambda name: self.sidebar.select(name), reopen=self.reopen_recent,
+                             open_rows=self.open_measurements, db=current_db)
+        self.tabs.insertTab(0, self.home, "Start")
+        OPENED_HOOKS.append(self._remember_files)
         self.setCentralWidget(self._frame())
         self._menus()
         session.install(self)
@@ -87,7 +93,7 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geo)
         else:
             self.resize(1500, 950)
-        self.tabs.setCurrentIndex(int(s.value("tab", 0)))
+        self.tabs.setCurrentIndex(0)          # always open on the start page
         if self.windowIcon().isNull() and LOGO.exists():
             self.setWindowIcon(QIcon(str(LOGO)))
         # elabFTW: check on start and then every hour whether the daily sync is due
@@ -125,6 +131,51 @@ class MainWindow(QMainWindow):
     def _restyle(self):
         self.sidebar.restyle()
         self.header.update_page()
+        self.home.restyle()
+
+    # -------------------------------------------------------------- start page: recent files
+    _NOT_RECENT = ("Reference measurement", "Import R(T) table")   # helper files, not measurements
+
+    def _analysis_widget(self, w):
+        """The analysis tab a widget belongs to (attribute name on the window) and its page name."""
+        tabs = {id(v): k for k, v in vars(self).items()
+                if isinstance(v, QWidget) and (self.tabs.indexOf(v) >= 0 or self.xrd_tabs.indexOf(v) >= 0)}
+        while w is not None and id(w) not in tabs:
+            w = w.parentWidget()
+        if w is None:
+            return None, None
+        if w is self.harmonics:
+            page = self.sidebar.current_name()
+            page = page if page in ("R(H)", "Higher harmonics") else "R(H)"
+        elif self.xrd_tabs.indexOf(w) >= 0:
+            page = "XRD"
+        else:
+            page = self.tabs.tabText(self.tabs.indexOf(w))
+        return tabs[id(w)], page
+
+    def _remember_files(self, parent, paths, title):
+        if any(title.startswith(t) for t in self._NOT_RECENT):
+            return
+        key, page = self._analysis_widget(parent)
+        if key and any(hasattr(getattr(self, key), m) for m in ("add_files", "add_file", "load")):
+            add_recent(page, key, paths)
+
+    def reopen_recent(self, entry: dict):
+        tab = getattr(self, entry.get("widget", ""), None)
+        if tab is None or not Path(entry["path"]).exists():
+            return
+        try:
+            if hasattr(tab, "add_files"):
+                tab.add_files([entry["path"]])
+            elif hasattr(tab, "add_file"):
+                tab.add_file(entry["path"])
+            else:
+                tab.load(entry["path"])
+        except Exception as exc:
+            QMessageBox.warning(self, "Open again", f"Could not open {entry['path']}:\n{exc}")
+            return
+        self.show_tab(tab)
+        self.sidebar.select(entry.get("page", ""))
 
     def open_measurements(self, rows):
         """Load the raw files of database rows into their analysis tabs."""

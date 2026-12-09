@@ -20,6 +20,7 @@ from . import theme
 
 # sidebar sections: (heading, tab titles) – tabs not listed go under "More"
 SECTIONS = [
+    ("", ["Start"]),
     ("Structure", ["XRD", "RSM", "AFM", "Ellipsometry", "TEM"]),
     ("Transport", ["R(T)", "R(H)", "Higher harmonics", "Noise", "Relaxation", "f-Sweep"]),
     ("Magnetism", ["MPMS"]),
@@ -38,6 +39,7 @@ DESCRIPTIONS = {
     "AFM": "Topography: corrections, roughness, profiles and step heights",
     "Ellipsometry": "Ψ and Δ spectra: optical constants and thickness",
     "TEM": "Planned",
+    "Start": "Pick up where you left off, or start a new evaluation",
     "R(T)": "Resistance against temperature: transitions, RRR and fits",
     "R(H) / Harmonics": "Field sweeps: harmonics, Hall, symmetrisation, comparison of temperatures",
     "R(H)": "Field sweeps: magnetoresistance, Hall and Hall fits, R(T), comparison of temperatures",
@@ -81,6 +83,10 @@ def _glyph_paths(name: str):
         return [[(0.1 + 0.2 * i, 0.12), (0.1 + 0.2 * i, 0.88)] for i in range(5)]
     if name == "R(T)":          # superconducting transition
         return [_curve(lambda x: 0.12 + 0.7 / (1 + g(-(x - 0.4) / 0.03)) + 0.12 * max(x - 0.4, 0), 70)]
+    if name == "Start":         # house
+        return [[(0.12, 0.5), (0.5, 0.88), (0.88, 0.5)],
+                [(0.22, 0.6), (0.22, 0.1), (0.78, 0.1), (0.78, 0.6)],
+                [(0.42, 0.1), (0.42, 0.36), (0.58, 0.36), (0.58, 0.1)]]
     if name == "Higher harmonics":  # fundamental with its 2nd harmonic riding on it
         return [_curve(lambda x: 0.5 + 0.22 * math.sin(2 * math.pi * 1.5 * x)
                        + 0.16 * math.sin(2 * math.pi * 4.5 * x), 120, 0.05, 0.95)]
@@ -223,16 +229,23 @@ class Sidebar(QFrame):
         for heading, names in sections:
             if not names:
                 continue
-            h = QListWidgetItem(heading)
-            h.setFlags(Qt.NoItemFlags)
-            h.setData(Qt.UserRole, "heading")
-            f = QFont(self.list.font())
-            f.setPointSizeF(8)
-            f.setBold(True)
-            h.setFont(f)
-            h.setForeground(QColor(theme.tokens().text_muted))
-            h.setSizeHint(QSize(0, 30))
-            self.list.addItem(h)
+            if not heading:
+                h = QListWidgetItem("")
+                h.setFlags(Qt.NoItemFlags)
+                h.setData(Qt.UserRole, "heading")
+                h.setSizeHint(QSize(0, 4))
+                self.list.addItem(h)
+            else:
+                h = QListWidgetItem(heading)
+                h.setFlags(Qt.NoItemFlags)
+                h.setData(Qt.UserRole, "heading")
+                f = QFont(self.list.font())
+                f.setPointSizeF(8)
+                f.setBold(True)
+                h.setFont(f)
+                h.setForeground(QColor(theme.tokens().text_muted))
+                h.setSizeHint(QSize(0, 30))
+                self.list.addItem(h)
             for name in names:
                 it = QListWidgetItem(glyph_icon(name), name)
                 it.setData(self.ROLE_INDEX, titles[name])
@@ -309,6 +322,15 @@ class Sidebar(QFrame):
                 self.list.setCurrentItem(it)
                 inner.setCurrentIndex(i)
                 return
+
+    def select(self, name: str):
+        """Show a page by its sidebar name (e.g. from a tile of the start page)."""
+        for r in range(self.list.count()):
+            it = self.list.item(r)
+            if it.data(self.ROLE_VIEW) == name:
+                self.list.setCurrentItem(it)
+                return True
+        return False
 
     def current_name(self) -> str:
         return self._current or self.tabs.tabText(self.tabs.currentIndex())
