@@ -96,6 +96,12 @@ class HarmonicsTab(QWidget):
         self.cb_method = combo(hh.METHODS.values())
         self.sp_minpts = ispin(20, 3, 100000)
         self.cb_restart = combo(hh.RESTART_MODES.values())
+        self.chk_delay = QCheckBox("Correct filter delay")
+        self.chk_delay.setChecked(True)
+        self.chk_delay.setToolTip("Lock-in program files, continuous ramps: H and T are shifted by the "
+                                  "filter delay n·τ of each demodulator, H_corr(t) = H(t − n·τ). "
+                                  "Averaged steps (/steps) are never shifted. Check: down and up sweep "
+                                  "should coincide outside hysteresis.")
         self.chk_plots = QCheckBox("save plots as PNG")
         self.chk_plots.setChecked(True)
         self.sp_dpi = ispin(200, 50, 1200)
@@ -111,7 +117,7 @@ class HarmonicsTab(QWidget):
         lay.addWidget(group("3  Evaluation", [
             ("Output", self.cb_out), ("Field step", self.sp_step), ("Method", self.cb_method),
             ("Min. points / sweep", self.sp_minpts), ("Restart in same file", self.cb_restart),
-            hbox(self.chk_plots, "DPI", self.sp_dpi, b_fonts)]))
+            self.chk_delay, hbox(self.chk_plots, "DPI", self.sp_dpi, b_fonts)]))
         lay.addWidget(self.btn_run)
         lay.addWidget(self.progress)
         lay.addWidget(b_out)
@@ -738,7 +744,7 @@ class HarmonicsTab(QWidget):
             field_step=self.sp_step.value(), method=_pick(hh.METHODS, self.cb_method.currentText(), "interp"),
             min_points=self.sp_minpts.value(),
             restart=_pick(hh.RESTART_MODES, self.cb_restart.currentText(), "last"),
-            make_plots=self.chk_plots.isChecked(), dpi=self.sp_dpi.value())
+            correct_delay=self.chk_delay.isChecked(), make_plots=self.chk_plots.isChecked(), dpi=self.sp_dpi.value())
         if s.mode == "rho" and hh.rho_factor_from(s) is None:
             raise ValueError("For output in ρ enter t (and L and w for the longitudinal geometry).")
         return s

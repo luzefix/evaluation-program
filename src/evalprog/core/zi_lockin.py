@@ -45,8 +45,13 @@ def _h5py():
 
 
 def _first_line(path: Path) -> str:
+    """Column line of a CSV (comment lines '# ...' before it are skipped)."""
     with open(path, "r", encoding="latin-1", errors="ignore") as f:
-        return f.readline(65536)
+        for _ in range(10000):
+            line = f.readline(65536)
+            if not line or not line.startswith("#"):
+                return line
+    return ""
 
 
 def is_zi_file(path) -> bool:
@@ -105,7 +110,7 @@ def read_table(path, columns=None) -> pd.DataFrame:
             return pd.DataFrame({c: g[c][:] for c in names})
     head = [c.strip() for c in _first_line(path).split(",")]
     use = [c for c in columns if c in head] if columns else None
-    parts = [ch for ch in pd.read_csv(path, usecols=use, chunksize=CSV_CHUNK_ROWS,
+    parts = [ch for ch in pd.read_csv(path, usecols=use, chunksize=CSV_CHUNK_ROWS, comment="#",
                                       dtype=np.float64, na_values=["nan", "NaN", ""])]
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=use or head)
 
@@ -218,13 +223,15 @@ def read_steps_table(path, columns=None) -> pd.DataFrame:
             return pd.DataFrame({c: g[c][:] for c in names})
     head = [c.strip() for c in _first_line(path).split(",")]
     use = [c for c in columns if c in head] if columns else None
-    return pd.read_csv(path, usecols=use, dtype=np.float64, na_values=["nan", "NaN", ""])
+    return pd.read_csv(path, usecols=use, dtype=np.float64, comment="#", na_values=["nan", "NaN", ""])
 
 
-def harmonics_frames(path, all_columns: list, log=print, steps: bool = False) -> list:
+def harmonics_frames(path, all_columns: list, log=print, steps: bool = False,
+                     delay: bool = False) -> list:
     """One table per lock-in in the column layout of the LabVIEW harmonics files
     (``all_columns`` = harmonics.ALL_COLUMNS): time, T, field (Oe), angle, frequency,
-    ReZ/ImZ 1st..3rd harmonic (V), Re I / Im I (A). Returns a list of
+    ReZ/ImZ 1st..3rd harmonic (V), Re I / Im I (A). ``delay``: correct the lock-in filter
+    delay (continuous data only, see ``correct_delay``). Returns a list of
     (device dict, DataFrame, header dict)."""
     path = Path(path)
     meta = read_meta(path)
@@ -249,12 +256,25 @@ def harmonics_frames(path, all_columns: list, log=print, steps: bool = False) ->
     else:
         df = read_table(path, need)
     keep = _keep_rows(df)
+    full = df
     df = df[keep].reset_index(drop=True)
     if "phase" in df.columns and keep.size and not keep.all():
         log(f"  lock-in program file: {int((~keep).sum())} rows while idle/settling dropped")
     (time_c, temp_c, field_c, angle_c, freq_c) = all_columns[:5]
+    info = filter_info(path) if delay and not is_steps else None
     out = []
     for d in devs:
+        used = {}
+        if info is not None:    # before dropping rows, so that the interpolation sees every row
+            chans = {f"{d['serial']}_d{k}": [f"{d['serial']}_d{k}_x", f"{d['serial']}_d{k}_y"]
+                     for k in d["voltage"][:3]}
+            if d["current"]:
+                ck = f"{d['current'][0]}_d{d['current'][1]}"
+                chans.setdefault(ck, [ck + "_x", ck + "_y"])
+            fc, used = correct_delay(full, chans, info, log)
+            df = fc[keep].reset_index(drop=True)
+            if used:
+                log(f"  {d['serial']}: filter delay corrected ({delay_text(used)}; from {info['source']})")
         t = df["time"] if "time" in df.columns else df.get("t_rel")
         nan = pd.Series(np.nan, index=df.index)
         f = pd.DataFrame({time_c: t if t is not None else nan, temp_c: df.get("T_K", nan),
@@ -277,6 +297,8 @@ def harmonics_frames(path, all_columns: list, log=print, steps: bool = False) ->
                "device": d["serial"], "role": d["role"], "format": "zi", "steps": is_steps}
         if np.isfinite(fr).any():
             hdr["f_Hz"] = float(np.nanmedian(fr))
+        if used:
+            hdr["filter_delay"] = delay_text(used)
         out.append((d, f, hdr))
     return out
 
@@ -301,14 +323,200 @@ def split_by_current(df: pd.DataFrame, current_cols: list, rel_change=0.05, min_
     return list(zip(bounds[:-1], bounds[1:]))
 
 
-def rt_channels(path) -> dict:
+def rt_channels(path, delay: bool = False, log=print) -> dict:
     """For the R(T) tab: temperature, field (Oe), time and the resistance (Ohm) /
-    resistivity (Ohm m) columns that the program computed per lock-in and harmonic."""
+    resistivity (Ohm m) columns that the program computed per lock-in and harmonic.
+    ``delay``: correct the lock-in filter delay (see ``correct_delay``); R = V/I of the
+    program is corrected for different voltage/current delays with |I| at both times."""
     path = Path(path)
     cols = column_names(path)
     rcols = [c for c in cols if re.match(r"^DEV\d+_(R|rho)\d+_x$", c)]
     if not rcols:   # older files: voltage of demodulator 0 only
         rcols = [c for c in cols if re.match(r"^DEV\d+_d0_x$", c)]
-    df = read_table(path, ["time", "T_K", "H_T", "phase"] + rcols)
-    df = df[_keep_rows(df)].reset_index(drop=True)
-    return {"df": df, "rcols": rcols, "meta": read_meta(path)}
+    meta = read_meta(path)
+    # channel key of the voltage (and current) behind every column
+    src = {}
+    devs = {d["serial"]: d for d in devices(path, meta)} if delay else {}
+    for c in rcols:
+        m = re.match(r"^(DEV\d+)_(?:(R|rho)(\d+)|d(\d+))_x$", c)
+        dv = devs.get(m.group(1))
+        if m.group(4) is not None:
+            src[c] = (f"{m.group(1)}_d{m.group(4)}", None)
+        elif dv and int(m.group(3)) - 1 < len(dv["voltage"]):
+            cur = f"{dv['current'][0]}_d{dv['current'][1]}" if dv["current"] else None
+            src[c] = (f"{m.group(1)}_d{dv['voltage'][int(m.group(3)) - 1]}", cur)
+    icols = sorted({k + ax for _, k in src.values() if k for ax in ("_x", "_y")})
+    df = read_table(path, ["time", "T_K", "H_T", "phase"] + rcols + icols)
+    keep = _keep_rows(df)
+    used = {}
+    if delay:
+        info = filter_info(path)
+        chans = {}
+        for c, (kv, _) in src.items():
+            chans.setdefault(kv, []).append(c)
+        if not chans:
+            log("  WARNING: channels of the R columns unknown, filter delay not corrected")
+        else:
+            df0 = df
+            df, used = correct_delay(df0, chans, info, log)
+            dl = info.get("delays") or {}
+            if used and "time" in df0.columns:
+                t = df0["time"].to_numpy(float)
+                ref = next(iter(used.values()))
+                for c, (kv, ki) in src.items():   # R = V/I: bring I to the time of V
+                    if ki and kv in dl and ki in dl and abs(dl[ki] - dl[kv]) > 1e-9:
+                        I = np.hypot(df0[ki + "_x"].to_numpy(float), df0[ki + "_y"].to_numpy(float))
+                        df[c] = df[c] * (shift_in_time(t, I, dl[kv] - ref) / shift_in_time(t, I, dl[ki] - ref))
+                        used.setdefault(ki, dl[ki])
+                log(f"  filter delay corrected ({delay_text(used)}; from {info['source']})")
+                if "T_K" in df.columns:     # ramp ends: no T at t - delay
+                    keep &= np.isfinite(df["T_K"].to_numpy(float))
+    df = df[keep].reset_index(drop=True)
+    return {"df": df, "rcols": rcols, "meta": meta, "filter_delay": delay_text(used)}
+
+
+# ------------------------------------------------------------------ lock-in filter delay
+# The low-pass filter of a demodulator delays its signal by the group delay n·tau (filter
+# order n, time constant tau). Lock-in values and the PPMS values T_K, H_T are already
+# referred to the block centre by the program, so on a slow ramp (ramp time >> n·tau) the
+# signal of channel k belongs to X(t - delay_k). Not covered: transfer latency device -> PC
+# and the latency of the PPMS query (small, but not zero).
+_CSV_FILTER = re.compile(r"^# (\w+_d\d+): (.*)$")
+
+
+def _h5_for(path: Path):
+    h5 = path if path.suffix.lower() in (".h5", ".hdf5") else path.with_suffix(".h5")
+    if not h5.exists() and path.stem.endswith("_steps"):
+        h5 = path.with_name(path.stem[:-6] + ".h5")
+    return h5 if h5.exists() else None
+
+
+def _delay_of(v) -> float | None:
+    try:
+        if v.get("delay_s") is not None:
+            return float(v["delay_s"])
+        return float(v["order"]) * float(v["tc_s"] if "tc_s" in v else v["timeconstant"])
+    except Exception:
+        return None
+
+
+def filter_info(path) -> dict:
+    """Filter delays per demodulator channel ('<SERIAL>_d<i>', the column prefix):
+    {'delays': {key: s}, 'changed': {key: s at the end} (TC/order changed during the
+    recording, only HDF5), 'block_s', 'source'}. Sources in this order: the '# key: ...'
+    comment lines of the CSV, HDF5 attribute ``demod_filter``, fallback ``lockin_settings``
+    (old files: delay = order * timeconstant)."""
+    path = Path(path)
+    out = {"delays": {}, "changed": {}, "block_s": None, "source": ""}
+    if path.suffix.lower() == ".csv":
+        with open(path, "r", encoding="latin-1", errors="ignore") as f:
+            for line in f:
+                if not line.startswith("#"):
+                    break
+                line = line.rstrip()
+                m = _CSV_FILTER.match(line)
+                if m:
+                    d = _delay_of(dict(re.findall(r"(\w+)=(\S+)", m.group(2))))
+                    if d is not None:
+                        out["delays"][m.group(1)] = d
+                elif line.startswith("# block_s:"):
+                    try:
+                        out["block_s"] = float(line.split(":", 1)[1])
+                    except ValueError:
+                        pass
+        if out["delays"]:
+            out["source"] = "CSV header"
+    h5 = _h5_for(path)
+    if h5 is None:
+        return out
+    try:
+        with _h5py().File(h5, "r") as f:
+            a = f.attrs
+            if not out["delays"]:
+                for k, v in (_json_attr(a, "demod_filter") or {}).items():
+                    d = _delay_of(v or {})
+                    if d is not None:
+                        out["delays"][k] = d
+                if out["delays"]:
+                    out["source"] = "demod_filter"
+            for k, v in (_json_attr(a, "demod_filter_end") or {}).items():
+                out["changed"][k] = _delay_of(v or {})
+            if out["block_s"] is None and "block_s" in a:
+                out["block_s"] = float(a["block_s"])
+            if not out["delays"]:
+                for ser, lst in (_json_attr(a, "lockin_settings") or {}).items():
+                    for i, v in enumerate(lst or []):
+                        d = _delay_of(v or {})
+                        if d is not None:
+                            out["delays"][f"{ser.upper()}_d{i}"] = d
+                if out["delays"]:
+                    out["source"] = "lockin_settings (old file: order x timeconstant)"
+    except Exception:
+        pass
+    return out
+
+
+def _runs(t: np.ndarray) -> list:
+    """Index ranges in which the time stamps increase strictly (a restart splits)."""
+    cuts = np.flatnonzero(~(np.diff(t) > 0)) + 1
+    b = [0] + list(cuts) + [len(t)]
+    return list(zip(b[:-1], b[1:]))
+
+
+def shift_in_time(t: np.ndarray, y: np.ndarray, dt: float, runs=None) -> np.ndarray:
+    """y at the times t + dt (linear interpolation over t, NaN outside the measured range)."""
+    y = np.asarray(y, float)
+    out = np.full(y.shape, np.nan)
+    for a, b in runs or _runs(t):
+        tt, yy = t[a:b], y[a:b]
+        ok = np.isfinite(yy) & np.isfinite(tt)
+        if ok.sum() < 2:
+            continue
+        tgt = tt + dt
+        ins = (tgt >= tt[ok][0]) & (tgt <= tt[ok][-1])
+        seg = out[a:b]
+        seg[ins] = np.interp(tgt[ins], tt[ok], yy[ok])
+    return out
+
+
+def correct_delay(df: pd.DataFrame, channels: dict, info: dict, log=print, ramp=("T_K", "H_T")):
+    """Filter-delay correction of one set of lock-in channels that share the x axis.
+    ``channels``: {'<SERIAL>_d<i>': [columns of this channel]}. The first channel is the
+    reference: the ramp quantities become X(t - delay_ref); every other channel k is brought
+    to the same time by interpolating its signal to t + (delay_k - delay_ref). With equal
+    filters this is X_corr,k(t) = X(t - delay_k) for all k. Derived quantities (V/I) are
+    then computed from signals at the same time. Returns (corrected copy, {key: delay})."""
+    tcol = "time" if "time" in df.columns else "t_rel"
+    delays = info.get("delays") or {}
+    used = {k: delays[k] for k in channels if k in delays}
+    missing = [k for k in channels if k not in delays]
+    if not used or tcol not in df.columns:
+        log("  WARNING: no lock-in filter settings in the file, filter delay not corrected")
+        return df, {}
+    if missing:
+        log(f"  WARNING: no filter settings for {', '.join(missing)} – these are not shifted")
+    for k in channels:
+        if k in (info.get("changed") or {}):
+            log(f"  WARNING: {k}: time constant/order changed during the recording "
+                f"(start {delays.get(k, float('nan')):.3g} s, end {info['changed'][k]:.3g} s) – "
+                f"delay correction ambiguous, start value used")
+    ref = next(k for k in channels if k in used)
+    d_ref = used[ref]
+    t = df[tcol].to_numpy(float)
+    runs = _runs(t)
+    out = df.copy()
+    for c in ramp:
+        if c in out.columns:
+            out[c] = shift_in_time(t, df[c].to_numpy(float), -d_ref, runs)
+    for k, cols in channels.items():
+        dk = used.get(k, d_ref) - d_ref
+        if abs(dk) > 1e-9:
+            for c in cols:
+                if c in out.columns:
+                    out[c] = shift_in_time(t, df[c].to_numpy(float), dk, runs)
+    return out, used
+
+
+def delay_text(used: dict) -> str:
+    """'DEV30985_d0 0.3 s, _d1 0.3 s ...' compact for titles and export headers."""
+    return ", ".join(f"{k} {v:.3g} s" for k, v in used.items())

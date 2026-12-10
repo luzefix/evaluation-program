@@ -48,6 +48,11 @@ class RTTab(QWidget):
         self.list.itemChanged.connect(lambda *_: self.redraw())
         self.list.currentItemChanged.connect(lambda *_: self.redraw())
         lay.addWidget(self.files.group)
+        self.chk_delay = QCheckBox("Correct filter delay (lock-in program, continuous ramps)")
+        self.chk_delay.setChecked(True)
+        self.chk_delay.setToolTip("Shifts T and H by the lock-in filter delay n·τ of each demodulator "
+                                  "(T_corr(t) = T(t − n·τ)). Applies to files loaded afterwards.")
+        self.files.group.layout().addRow(self.chk_delay)
 
         self.cb_geom = combo(["bar (L, w)", "van der Pauw", "none"])
         self.sp_t = spin(20.0, 0, 1e6, 2, 1, " nm")
@@ -231,7 +236,7 @@ class RTTab(QWidget):
             self.log(f"Already loaded: {Path(path).name}")
             return
         try:
-            d = load_rt(path)
+            d = load_rt(path, delay=self.chk_delay.isChecked(), log=self.log)
         except Exception as exc:
             show_error(self, f"Could not read {Path(path).name}", exc)
             return
@@ -355,6 +360,10 @@ class RTTab(QWidget):
                 self.ax2.plot(g, d2 if self.chk_d2.isChecked() else d1, lw=lw, color=line.get_color())
             except ValueError:
                 pass
+        cur = self.list.currentItem()
+        fd = self.datasets[cur.data(Qt.UserRole)[0]].meta.get("filter_delay") if cur is not None else ""
+        if fd:
+            self.ax1.set_title(f"filter delay corrected: {fd}", fontsize=8)
         self.ax1.set_ylabel(f"{self.cb_qty.currentText().split(' (')[0]} ({unit})" if unit else "")
         self.ax2.set_ylabel("d²/dT²" if self.chk_d2.isChecked() else "d/dT")
         self.ax2.set_xlabel("T (K)")
@@ -528,6 +537,9 @@ class RTTab(QWidget):
         meta = {"Content": "R(T) curve", "Evaluated": now(), "Sample": self.ed_name.text(), "Curve": label,
                 "Geometry": str(self.geometry()), "Branch": self.cb_branch.currentText(),
                 "Derivative window": f"{self.sp_win.value()} K"}
+        fd = self.datasets[it.data(Qt.UserRole)[0]].meta.get("filter_delay")
+        if fd:
+            meta["Filter delay corrected"] = fd
         write_origin(p, meta, [("Temperature", "K", label, T[o]), (qn, unit, label, y[o]),
                                ("Temperature (grid)", "K", "", g), (f"{qn} smoothed", unit, label, ys),
                                (f"d{qn}/dT", f"{unit}/K", label, d1), (f"d2{qn}/dT2", f"{unit}/K2", label, d2)])
