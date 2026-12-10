@@ -632,10 +632,10 @@ class XRRTab(QWidget):
                  f"{len(free)} free parameters …")
         gen = [0]
 
-        def tick(*_a, **_k):
+        def tick(*_a, speed=None, **_k):
             gen[0] += 1
             if gen[0] % 5 == 0:
-                self.log(f"  generation {gen[0]} …")
+                self.log(f"  generation {gen[0]} …" + (f"  speed {speed:.0f} evaluations/s" if speed else ""))
             QApplication.processEvents()
 
         QApplication.setOverrideCursor(Qt.WaitCursor)

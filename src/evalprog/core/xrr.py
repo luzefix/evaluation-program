@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 from scipy.optimize import differential_evolution, least_squares
@@ -180,7 +181,25 @@ def parse_formula(formula: str) -> dict:
     return stack[0]
 
 
+@lru_cache(maxsize=256)
+def _f_per_mass(formula: str, wavelength: float):
+    """(Σ n f per formula unit, molar mass): the formula part of the SLD, cached for fitting."""
+    comp = parse_formula(formula)
+    mass = sum(ELEMENTS[e][1] * n for e, n in comp.items())
+    if abs(wavelength - CU_KA1) < 2e-3 or abs(wavelength - CU_KA2) < 2e-3:
+        k = 0 if abs(wavelength - CU_KA1) <= abs(wavelength - CU_KA2) else 2
+        f = sum(n * (HENKE_CU[e][k] - 1j * HENKE_CU[e][k + 1]) for e, n in comp.items())
+    else:
+        f = complex(sum(n * ELEMENTS[e][0] for e, n in comp.items()))
+    return f, mass
+
+
 def sld_complex(formula: str, density: float, wavelength: float = CU_KA1) -> complex:
+    f, mass = _f_per_mass(formula.strip(), round(float(wavelength), 6))
+    return R_E * density / mass * N_A * 1e-24 * f
+
+
+def _sld_complex_uncached(formula: str, density: float, wavelength: float = CU_KA1) -> complex:
     """X-ray SLD r_e Σ n_a (f1 − i f2) in Å⁻² for a formula and mass density in g/cm³.
     Cu Kα1 / Kα2: Henke f1, f2; other wavelengths: f1 = Z, no absorption."""
     comp = parse_formula(formula)
@@ -227,6 +246,26 @@ def parratt(q, slds, d, sigma):
             X = (r + X * ph) / (1 + r * X * ph)
         else:
             X = r
+    return np.abs(X) ** 2
+
+
+def parratt_batch(q, slds, d, sigma):
+    """|r|² for many parameter sets at once (fast global fits).
+    q (M, P); slds (M, L) complex incl. ambient; d (M, L − 2); sigma (M, L − 1)."""
+    kz0 = q / 2
+    s = slds - slds[:, :1]
+    kz = np.sqrt(kz0[:, None, :] ** 2 - 4 * np.pi * s[:, :, None] + 0j)     # (M, L, P)
+    kz = np.where(kz.imag < 0, -kz, kz)
+    L = slds.shape[1]
+    X = None
+    for j in range(L - 2, -1, -1):
+        r = (kz[:, j] - kz[:, j + 1]) / (kz[:, j] + kz[:, j + 1]) * \
+            np.exp(-2 * kz[:, j] * kz[:, j + 1] * sigma[:, j, None] ** 2)
+        if X is None:
+            X = r
+        else:
+            ph = np.exp(2j * kz[:, j + 1] * d[:, j, None])
+            X = (r + X * ph) / (1 + r * X * ph)
     return np.abs(X) ** 2
 
 
@@ -386,17 +425,49 @@ class Model:
     def intensity(self, two_theta):
         tt = np.asarray(two_theta, float) - self.offset
         if self.res > 0:
-            # Gaussian resolution in 2θ, 9-point quadrature
-            g = np.linspace(-2, 2, 9)
-            w = np.exp(-0.5 * g ** 2)
-            w /= w.sum()
+            # Gaussian resolution in 2θ: 5-point Gauss–Hermite quadrature (exact up to 9th order)
             s = self.res / 2.3548
-            pts = [(gi * s, wi) for gi, wi in zip(g, w)]
+            pts = [(gi * s * np.sqrt(2), wi / np.sqrt(np.pi)) for gi, wi in zip(*np.polynomial.hermite.hermgauss(5))]
         else:
             pts = [(0.0, 1.0)]
-        R = sum(wi * wl_w * self.reflectivity(q_of(np.abs(tt + dg), wl), wl)
-                for dg, wi in pts for wl, wl_w in self.lines())
+        # one Parratt call per line on all resolution points at once (stacked q)
+        R = 0.0
+        n = tt.size
+        for wl, wl_w in self.lines():
+            q = np.concatenate([q_of(np.abs(tt + dg), wl) for dg, _wi in pts])
+            r = self.reflectivity(q, wl).reshape(len(pts), n)
+            R = R + wl_w * np.tensordot([wi for _dg, wi in pts], r, axes=1)
         return self.I0 * footprint(tt, self.sample_mm, self.beam_mm) * R + self.bkg
+
+    def intensity_batch(self, two_theta, names, P):
+        """Intensities (M, N) for M parameter sets: row m of ``P`` holds the values of ``names``
+        (linear, not log), everything else from this model."""
+        tt0 = np.asarray(two_theta, float)
+        P = np.atleast_2d(P)
+        M = P.shape[0]
+        col = {n: i for i, n in enumerate(names)}
+
+        def val(name):
+            return P[:, col[name]] if name in col else np.full(M, float(self.get(name)))
+
+        nl = len(self.layers)
+        rho = np.stack([val(f"{L.name}.rho") for L in self.layers], 1)                       # (M, nl)
+        sig = np.stack([val(f"{L.name}.sigma") for L in self.layers], 1)
+        d = (np.stack([val(f"{L.name}.d") for L in self.layers[:-1]], 1) if nl > 1 else np.zeros((M, 0)))
+        off, res = val("offset"), val("res")
+        tt = tt0[None, :] - off[:, None]                                                    # (M, N)
+        g, w = np.polynomial.hermite.hermgauss(5)
+        g, w = g * np.sqrt(2), w / np.sqrt(np.pi)
+        sres = res / 2.3548
+        R = np.zeros_like(tt)
+        for wl, wl_w in self.lines():
+            unit = np.array([sld_complex(L.formula, 1.0, wl) for L in self.layers])          # SLD per g/cm³
+            slds = np.concatenate([np.zeros((M, 1), complex), rho * unit[None, :]], 1)
+            q = np.concatenate([q_of(np.abs(tt + gi * sres[:, None]), wl) for gi in g], 1)  # (M, 5N)
+            r = parratt_batch(q, slds, d, sig).reshape(M, len(g), -1)
+            R += wl_w * np.einsum("k,mkn->mn", w, r)
+        fp = footprint(tt, self.sample_mm, self.beam_mm)
+        return val("I0")[:, None] * fp * R + val("bkg")[:, None]
 
     def profile(self, n=600):
         """(depth z in Å from the surface, real SLD in 1e-6 Å⁻²) with error-function interfaces."""
@@ -512,10 +583,33 @@ def fit(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, method
     x0 = np.clip(x0, blo + 1e-12 * (bhi - blo), bhi - 1e-12 * (bhi - blo))
     log = []
     if method == "global":
-        de = differential_evolution(lambda p: float(np.mean(resid(p) ** 2)), list(zip(blo, bhi)), seed=seed,
-                                    maxiter=maxiter, popsize=15, tol=1e-7, polish=False, x0=x0,
-                                    updating="deferred", callback=callback)
-        log.append(f"differential evolution: {de.nit} generations, χ² = {de.fun:.4g}")
+        import time
+        evals = [0]
+        t0 = time.perf_counter()
+
+        def cost(P):            # vectorised: P is (n_params, S) – a whole generation in one call
+            P = np.asarray(P).T
+            lin = np.where(np.array(tr)[None, :], 10.0 ** P, P)
+            chunks = np.array_split(lin, min(n_threads, len(lin)))
+            m_ = np.concatenate(list(pool.map(lambda c: model.intensity_batch(tt, names, c), chunks)))
+            evals[0] += P.shape[0]
+            r_ = (np.log10(np.clip(m_, 1e-30, None)) - ly[None, :]) * w[None, :]
+            return np.mean(r_ ** 2, axis=1)
+
+        def cb(*a, **k):
+            if callback is not None:
+                callback(*a, speed=evals[0] / max(time.perf_counter() - t0, 1e-9), **k)
+
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+        n_threads = max(1, min(16, os.cpu_count() or 2))
+        with ThreadPoolExecutor(n_threads) as pool:      # numpy releases the GIL on the large arrays
+            de = differential_evolution(cost, list(zip(blo, bhi)), seed=seed, maxiter=maxiter, popsize=15,
+                                        tol=1e-7, polish=False, x0=x0, updating="deferred", vectorized=True,
+                                        callback=cb)
+        dt = time.perf_counter() - t0
+        log.append(f"differential evolution: {de.nit} generations, {evals[0]} evaluations in {dt:.1f} s "
+                   f"({evals[0] / max(dt, 1e-9):.0f} evaluations/s, {n_threads} threads), χ² = {de.fun:.4g}")
         x0 = np.clip(de.x, blo, bhi)
     r = least_squares(resid, x0, bounds=(blo, bhi), x_scale="jac", max_nfev=3000)
     apply(r.x)
