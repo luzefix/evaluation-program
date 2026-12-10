@@ -24,6 +24,7 @@ from .common import PlotFontsDialog, form, legend_menu, pair
 from .db_widgets import SaveToDB, file_date
 from .hall_fit_panel import HallFitPanel
 from .induction_panel import InductionPanel
+from .mr_fit_panel import MRFitPanel
 from .widgets import (PlotWidget, combo, group, hbox, info_label, ispin, open_files, scroll_panel,
                       settings, show_error, spin)
 
@@ -126,6 +127,8 @@ class HarmonicsTab(QWidget):
         self.tabs.addTab(self._build_hall(), "Hall")
         self.hall_fit = HallFitPanel(self)
         self.tabs.addTab(self.hall_fit, "Hall fit (AHE/THE)")
+        self.mr_fit = MRFitPanel(self)
+        self.tabs.addTab(self.mr_fit, "MR / two-band")
         self.induction = InductionPanel(self)
         self.tabs.addTab(self.induction, "Inductance")
         self.tabs.addTab(self._build_compare(), "Comparison")
@@ -560,11 +563,14 @@ class HarmonicsTab(QWidget):
     def _mark_missing(self, r: int, o: hh.Orientation):
         """Rows without j and H are shown in yellow (a reminder; evaluating without is allowed)."""
         from PySide6.QtGui import QBrush, QColor
-        brush = QBrush(QColor("#fff3bf")) if not o.label() else QBrush()
+        missing = not o.label()
+        brush = QBrush(QColor("#fff3bf")) if missing else QBrush()
+        fg = QBrush(QColor("#18212B")) if missing else QBrush()
         for c in (0, 4, 5):
             it = self.tbl_orient.item(r, c)
             if it is not None:
                 it.setBackground(brush)
+                it.setForeground(fg)
 
     def series_title(self) -> str:
         """Heading of the evaluated measurements, e.g. 'Temperature series R(H) - H ∥ b, j ∥ a'."""
@@ -782,6 +788,7 @@ class HarmonicsTab(QWidget):
         if self.cb_prev_file.currentText() != cur:
             self._on_prev_file()
         self.hall_fit.refresh()
+        self.mr_fit.refresh()
         self.induction.refresh()
 
     def _sweep_by_label(self, label):

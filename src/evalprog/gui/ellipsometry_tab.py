@@ -12,6 +12,7 @@ from evalprog.core.ellipsometry import (Setup, Substrate, find_fringes, fit_to_r
                                         fresnel_psi_delta, fringe_temperature, load_log,
                                         make_baseline, psi_delta, reference_correction)
 
+from .common import ComparisonPanel, pair
 from .widgets import (PlotWidget, combo, group, hbox, info_label, ispin, open_files, save_file,
                       scroll_panel, show_error, spin)
 
@@ -26,6 +27,7 @@ class EllipsometryTab(QWidget):
         self.cal = None        # EllipsometryLog
         self.film = None       # EllipsometryLog
         self.baseline = None
+        self.runs = []         # every loaded log (film and calibration runs), for the comparison
         self._build()
 
     def _build(self):
@@ -136,6 +138,19 @@ class EllipsometryTab(QWidget):
         self.views.addTab(self.plot, "Signals")
         self.views.addTab(self.plot_pd, "Ψ / Δ")
         self.views.addTab(self.plot_fr, "Fringes / temperature")
+        self.cb_c_what = combo(["Ψ", "Δ", "q / q_max (sin 2Ψ)", "I (DC intensity)"])
+        self.btn_c_add = QPushButton("Add run …")
+        self.btn_c_add.setToolTip("Load more runs for the comparison only")
+        self.btn_c_add.clicked.connect(self.on_add_runs)
+        self.cmp = ComparisonPanel(self._cmp_curves, lambda *_: None, lambda: 200, params={},
+                                   legend_fields={"file": "run"}, default_param="idx",
+                                   name="ellipsometry_comparison", legend_checked=("file",),
+                                   data_page=pair([("Show", self.cb_c_what)],
+                                                  [("", info_label("x axis, Ψ/Δ settings and 'relative to "
+                                                                   "start' as on the left."))]),
+                                   extra_buttons=(self.btn_c_add,))
+        self.cb_c_what.currentIndexChanged.connect(self.cmp.replot)
+        self.views.addTab(self.cmp, "Comparison")
         split = QSplitter(Qt.Horizontal)
         split.addWidget(panel)
         split.addWidget(self.views)
@@ -152,9 +167,50 @@ class EllipsometryTab(QWidget):
         for p in open_files(self, "Calibration run", FILTER, key="ellips_dir"):
             self.load_cal(p)
 
+    def _add_run(self, log):
+        self.runs = [r for r in self.runs if str(r.path) != str(log.path)] + [log]
+        self.cmp.set_items([(str(r.path), r.name) for r in self.runs])
+
+    def on_add_runs(self):
+        for p in open_files(self, "Runs to compare", FILTER, multi=True, key="ellips_dir"):
+            try:
+                self._add_run(load_log(p))
+            except Exception as e:  # noqa: BLE001
+                show_error(self, "Load run", e)
+
+    def _cmp_curves(self, keys, param, right_sig):
+        """One quantity of several runs against time or temperature."""
+        what = self.cb_c_what.currentText()
+        use_T = self.cb_x.currentText() == "temperature"
+        rel = self.chk_rel.isChecked()
+        curves, path = [], None
+        for d in self.runs:
+            if str(d.path) not in keys:
+                continue
+            x = (d.df["T"] if use_T else d.df["t"]).to_numpy(float)
+            if what.startswith("I"):
+                y = d.df["I"].to_numpy(float)
+            else:
+                psi, delta, s2p = psi_delta(d.df, self.setup())
+                if rel and not what.startswith("q"):
+                    psi, delta = reference_correction(psi, delta, self.sp_nref.value())
+                    delta = np.degrees(np.unwrap(np.radians(delta)))
+                y = np.asarray({"Ψ": psi, "Δ": delta}.get(what, s2p), float)
+            path = path or d.path
+            curves.append({"x": x, "y": y, "p": None, "err": None, "fit": None,
+                           "parts": {"file": d.name}, "name": d.name})
+        if not curves:
+            raise ValueError("No run marked.")
+        ylab = {"Ψ": "Ψ − Ψ0 (°)" if rel else "Ψ (°)", "Δ": "Δ − Δ0 (°)" if rel else "Δ (°)",
+                "I (DC intensity)": "I (V)"}.get(what, "q / q_max")
+        xlab = "Pyrometer temperature (°C)" if use_T else "Time (s)"
+        return {"curves": curves, "xlabel": xlab, "ylabel": ylab, "path": path,
+                "columns": ("T" if use_T else "t", "C" if use_T else "s", what.split()[0], "")}
+
     def load_film(self, path):
         try:
             self.film = load_log(path)
+            self._add_run(self.film)
         except Exception as e:  # noqa: BLE001
             return show_error(self, "Load film run", e)
         self.update_label()
@@ -163,6 +219,7 @@ class EllipsometryTab(QWidget):
     def load_cal(self, path):
         try:
             self.cal = load_log(path)
+            self._add_run(self.cal)
         except Exception as e:  # noqa: BLE001
             return show_error(self, "Load calibration", e)
         self.update_label()

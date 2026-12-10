@@ -102,6 +102,8 @@ def analysis_layout(owner: QWidget, panel, tabs: QTabWidget, log: "LogPanel", si
     right.addWidget(log)
     right.setSizes(list(sizes))
     main = QHBoxLayout(owner)
+    main.setContentsMargins(8, 8, 8, 8)
+    main.setSpacing(8)
     main.addWidget(panel)
     main.addWidget(right, 1)
     return right
@@ -132,6 +134,8 @@ class LogPanel(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setReadOnly(True)
+        self.setObjectName("logPanel")      # styled by gui/theme.py
+        self.setPlaceholderText("Messages, results and saved files appear here.")
 
     def log(self, text: str):
         self.appendPlainText(str(text))

@@ -15,7 +15,8 @@ from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import AFM_SIZE, now, save_canvas, write_frame, write_origin
 
-from .common import ExportGroup, FileListGroup, LogPanel, analysis_layout, remember, run_async, tab_page
+from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, pair, remember,
+                     run_async, tab_page)
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
                       open_files, scroll_panel, show_error, spin)
@@ -187,6 +188,16 @@ class AFMTab(QWidget):
                                         "Depth/height (nm)", "Volume (nm³)"],
                                        formats=[None, ".0f", ".0f", ".0f", ".1f", ".3f", ".0f"])
         self.tabs.addTab(self.feat_table, "Pits / islands")
+        self.cb_c_what = combo(["Height histogram", "PSD fast axis", "PSD slow axis"])
+        self.cmp = ComparisonPanel(self._cmp_curves, self.log, self.export.dpi, params={},
+                                   legend_fields={"file": "file", "channel": "channel"},
+                                   default_param="idx", name="afm_comparison", legend_checked=("file",),
+                                   data_page=pair([("Show", self.cb_c_what)],
+                                                  [("", info_label("Height channel of every image, with the "
+                                                                   "corrections set in 2."))]))
+        self.cb_c_what.currentIndexChanged.connect(self.cmp.replot)
+        self._cmp_cache = {}
+        self.tabs.addTab(self.cmp, "Comparison")
 
         top = QSplitter(Qt.Vertical)
         top.addWidget(self.tabs)
@@ -196,6 +207,44 @@ class AFMTab(QWidget):
         analysis_layout(self, panel, top, self.log_box)
         remember("afm", {"bg": self.cb_bg, "rows": self.cb_rows, "zero": self.cb_zero, "cmap": self.cb_cmap,
                          "ref": self.sp_ref})
+
+    # --------------------------------------------------------------- comparison
+    def _cmp_items(self):
+        self.cmp.set_items([(id(f), Path(f.path).name) for f in self.images])
+
+    def _cmp_curves(self, keys, param, right_sig):
+        """Histogram or PSD of the height channel of several images (corrections of group 2)."""
+        what = self.cb_c_what.currentText()
+        corr = self.corrections()
+        curves, unit, path = [], "nm", None
+        for f in self.images:
+            if id(f) not in keys:
+                continue
+            ch = f.height_channel()
+            ck = (id(f), repr(corr))
+            if ck not in self._cmp_cache:
+                self._cmp_cache = {k: v for k, v in self._cmp_cache.items() if k[1] == ck[1]}
+                self._cmp_cache[ck] = afm.correct(ch.data, corr, ch.dx, ch.dy).z
+            z = self._cmp_cache[ck]
+            unit, path = ch.unit, path or f.path
+            if what == "Height histogram":
+                h = afm.height_histogram(z, bins=self.sp_bins.value(), prominence=self.sp_prom.value() / 100)
+                x, y = h.centers, h.counts / max(h.counts.max(), 1)
+            else:
+                axis = 1 if "fast" in what else 0
+                fx, y = afm.psd_1d(z, ch.dx if axis else ch.dy, axis=axis)
+                x = fx * 1e3
+            name = Path(f.path).name
+            curves.append({"x": np.asarray(x, float), "y": np.asarray(y, float), "p": None, "err": None,
+                           "fit": None, "parts": {"file": name, "channel": ch.label}, "name": name})
+        if not curves:
+            raise ValueError("No image marked.")
+        if what == "Height histogram":
+            return {"curves": curves, "xlabel": f"height ({unit})", "ylabel": "counts (normalised)",
+                    "path": path, "columns": ("height", unit, "counts", "norm.")}
+        return {"curves": curves, "xlabel": "spatial frequency (µm⁻¹)", "ylabel": f"PSD ({unit}² nm)",
+                "xlog": True, "ylog": True, "path": path,
+                "columns": ("f", "1/um", "PSD", f"{unit}^2 nm")}
 
     def _current_figure(self):
         w = self.tabs.currentWidget()
@@ -218,6 +267,7 @@ class AFMTab(QWidget):
             return
         self.images.append(f)
         self.files_grp.add_item(Path(path).name)
+        self._cmp_items()
         self.log(f"Loaded {Path(path).name}: {len(f.channels)} channel(s)")
         n = len(self.images) - 1
         if self.list.currentRow() == n:
@@ -230,11 +280,13 @@ class AFMTab(QWidget):
             if 0 <= r < len(self.images):
                 del self.images[r]
                 self.files_grp.take(r)
+        self._cmp_items()
         self._on_current(self.list.currentRow())
 
     def on_clear(self):
         self.images.clear()
         self.files_grp.clear()
+        self._cmp_items()
         self._on_current(-1)
 
     def _on_current(self, row):

@@ -570,6 +570,7 @@ class PlanTab(QWidget):
                 c = STATUS_COLOR.get(task.status)
                 if c is not None:
                     it.setBackground(c)
+                    it.setForeground(QColor("#18212B"))
                 self.tbl.setItem(i, j, it)
             if task.n == select:
                 self.tbl.selectRow(i)
@@ -632,6 +633,7 @@ class PlanTab(QWidget):
                 c = STATUS_COLOR.get(task.status)
                 if c is not None:
                     it.setBackground(c)
+                    it.setForeground(QColor("#18212B"))
                 self.tbl_all.setItem(i, j, it)
         self.tbl_all.resizeColumnsToContents()
 

@@ -7,8 +7,9 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices
-from PySide6.QtWidgets import QApplication, QInputDialog, QMainWindow, QMessageBox, QTabWidget
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QMainWindow, QMessageBox,
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from evalprog import __version__, materials
 
@@ -23,13 +24,19 @@ from .harmonics_tab import HarmonicsTab
 from .mpms_tab import MPMSTab
 from .noise_tab import NoiseTab
 from .fsweep_tab import FreqSweepTab
+from .phase_tab import PhaseDiagramTab
 from .plan_tab import PlanTab
 from .relaxation_tab import RelaxationTab
 from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
+from .xrr_tab import XRRTab
 from . import session
+from . import theme
 from .common import PlotFontsDialog, load_plot_fonts
+from .home import HomePage, add_recent
+from .sidebar import LOGO, PageHeader, Sidebar
+from .widgets import OPENED_HOOKS
 from .widgets import settings
 from .xrd_tab import XRDTab
 
@@ -40,6 +47,8 @@ class MainWindow(QMainWindow):
         load_plot_fonts()
         self.setWindowTitle(f"Evaluation Program {__version__}")
         self.tabs = QTabWidget()
+        self.tabs.setObjectName("mainTabs")     # styled by gui/theme.py
+        self.tabs.setDocumentMode(True)
         self.xrd = XRDTab()
         self.rsm = RSMTab()
         self.rt = RTTab()
@@ -49,6 +58,8 @@ class MainWindow(QMainWindow):
         self.xrd_tabs.addTab(self.xrd, "2θ-ω scan")
         self.xrd_tabs.addTab(self.rocking, "Rocking curve")
         self.tabs.addTab(self.xrd_tabs, "XRD")
+        self.xrr = XRRTab()
+        self.tabs.addTab(self.xrr, "XRR")
         self.tabs.addTab(self.rsm, "RSM")
         self.tabs.addTab(self.rt, "R(T)")
         self.harmonics = HarmonicsTab()
@@ -63,6 +74,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.afm, "AFM")
         self.mpms = MPMSTab()
         self.tabs.addTab(self.mpms, "MPMS")
+        self.phase = PhaseDiagramTab()
+        self.tabs.addTab(self.phase, "Phase diagram")
         self.ellipsometry = EllipsometryTab()
         self.tabs.addTab(self.ellipsometry, "Ellipsometry")
         self.database = DatabaseTab()
@@ -73,7 +86,11 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.plan, "Planer")
         for title, text in PLANNED:
             self.tabs.addTab(PlaceholderTab(title, text), title)
-        self.setCentralWidget(self.tabs)
+        self.home = HomePage(go=lambda name: self.sidebar.select(name), reopen=self.reopen_recent,
+                             open_rows=self.open_measurements, db=current_db)
+        self.tabs.insertTab(0, self.home, "Start")
+        OPENED_HOOKS.append(self._remember_files)
+        self.setCentralWidget(self._frame())
         self._menus()
         session.install(self)
         s = settings()
@@ -82,7 +99,9 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geo)
         else:
             self.resize(1500, 950)
-        self.tabs.setCurrentIndex(int(s.value("tab", 0)))
+        self.tabs.setCurrentIndex(0)          # always open on the start page
+        if self.windowIcon().isNull() and LOGO.exists():
+            self.setWindowIcon(QIcon(str(LOGO)))
         # elabFTW: check on start and then every hour whether the daily sync is due
         self._sync_thread = None
         self.sync_timer = QTimer(self)
@@ -91,6 +110,78 @@ class MainWindow(QMainWindow):
         if not os.environ.get("EVALPROG_SMOKE") and not os.environ.get("EVALPROG_NO_SYNC"):
             QTimer.singleShot(5000, self.auto_sync)
             self.sync_timer.start()
+
+    def _frame(self):
+        """Sidebar | (page header over the tabs). The tab bar of self.tabs is hidden by the sidebar."""
+        self.sidebar = Sidebar(self.tabs, __version__)
+        self.header = PageHeader(self.tabs)
+        self.sidebar.page_changed.connect(self.header.update_page)
+        self.header.update_page(self.sidebar.current_name())
+        theme.listeners.append(self._restyle)
+        right = QWidget()
+        v = QVBoxLayout(right)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(self.header)
+        v.addWidget(self.tabs, 1)
+        frame = QWidget()
+        h = QHBoxLayout(frame)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        h.addWidget(self.sidebar)
+        h.addWidget(right, 1)
+        self.sidebar.set_folded(settings().value("sidebar_folded", "false") in (True, "true"))
+        self.sidebar.folded.connect(lambda f: settings().setValue("sidebar_folded", bool(f)))
+        return frame
+
+    def _restyle(self):
+        self.sidebar.restyle()
+        self.header.update_page()
+        self.home.restyle()
+
+    # -------------------------------------------------------------- start page: recent files
+    _NOT_RECENT = ("Reference measurement", "Import R(T) table")   # helper files, not measurements
+
+    def _analysis_widget(self, w):
+        """The analysis tab a widget belongs to (attribute name on the window) and its page name."""
+        tabs = {id(v): k for k, v in vars(self).items()
+                if isinstance(v, QWidget) and (self.tabs.indexOf(v) >= 0 or self.xrd_tabs.indexOf(v) >= 0)}
+        while w is not None and id(w) not in tabs:
+            w = w.parentWidget()
+        if w is None:
+            return None, None
+        if w is self.harmonics:
+            page = self.sidebar.current_name()
+            page = page if page in ("R(H)", "Higher harmonics") else "R(H)"
+        elif self.xrd_tabs.indexOf(w) >= 0:
+            page = "XRD"
+        else:
+            page = self.tabs.tabText(self.tabs.indexOf(w))
+        return tabs[id(w)], page
+
+    def _remember_files(self, parent, paths, title):
+        if any(title.startswith(t) for t in self._NOT_RECENT):
+            return
+        key, page = self._analysis_widget(parent)
+        if key and any(hasattr(getattr(self, key), m) for m in ("add_files", "add_file", "load")):
+            add_recent(page, key, paths)
+
+    def reopen_recent(self, entry: dict):
+        tab = getattr(self, entry.get("widget", ""), None)
+        if tab is None or not Path(entry["path"]).exists():
+            return
+        try:
+            if hasattr(tab, "add_files"):
+                tab.add_files([entry["path"]])
+            elif hasattr(tab, "add_file"):
+                tab.add_file(entry["path"])
+            else:
+                tab.load(entry["path"])
+        except Exception as exc:
+            QMessageBox.warning(self, "Open again", f"Could not open {entry['path']}:\n{exc}")
+            return
+        self.show_tab(tab)
+        self.sidebar.select(entry.get("page", ""))
 
     def open_measurements(self, rows):
         """Load the raw files of database rows into their analysis tabs."""
@@ -108,6 +199,9 @@ class MainWindow(QMainWindow):
             elif tech == "XRC":
                 self.rocking.add_files(paths)
                 tab = self.rocking
+            elif tech == "XRR":
+                self.xrr.add_files(paths)
+                tab = self.xrr
             elif tech == "RSM":
                 for p in paths:
                     self.rsm.load(p)
@@ -243,6 +337,14 @@ class MainWindow(QMainWindow):
         a = QAction("Plot font sizes …", self)
         a.triggered.connect(lambda: PlotFontsDialog.open_dialog(self))
         m.addAction(a)
+        tm = m.addMenu("Theme")
+        group = QActionGroup(self)
+        for key, name in (("light", "Light"), ("dark", "Dark"), ("system", "Like Windows")):
+            a = QAction(name, self, checkable=True)
+            a.setChecked(theme.mode() == key)
+            a.triggered.connect(lambda _=False, k=key: theme.set_mode(k))
+            group.addAction(a)
+            tm.addAction(a)
         m = self.menuBar().addMenu("&Plan")
         a = QAction("Plan follow-up measurement …", self)
         a.setShortcut("Ctrl+Shift+P")
@@ -321,6 +423,7 @@ def run(argv=None) -> int:
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setApplicationName("Evaluation Program")
     app.setOrganizationName("EvaluationProgram")
+    theme.apply(app, theme.saved_mode())
     w = MainWindow()
     w.show()
     if os.environ.get("EVALPROG_SMOKE"):

@@ -34,8 +34,12 @@ class PlotWidget(QWidget):
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.toolbar = NavigationToolbar2QT(self.canvas, self)
+        from .plotnav import HINT, PlotNavigator
+        self.nav = PlotNavigator(self.canvas, self.toolbar)    # wheel zoom, drag to move
+        self.toolbar.setToolTip(HINT)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)                   # toolbar and plot form one sheet
         lay.addWidget(self.toolbar)
         lay.addWidget(self.canvas)
 
@@ -150,10 +154,13 @@ def scroll_panel(width=380):
     inner = QWidget()
     lay = QVBoxLayout(inner)
     lay.setAlignment(Qt.AlignTop)
+    lay.setContentsMargins(4, 2, 4, 6)
+    lay.setSpacing(6)
     area = QScrollArea()
+    area.setObjectName("controlPanel")      # styled by gui/theme.py
     area.setWidget(inner)
     area.setWidgetResizable(True)
-    area.setMinimumWidth(width)
+    area.setMinimumWidth(width + 32)      # room for the theme's group padding
     area.setMaximumWidth(width + 140)
     return area, lay
 
@@ -163,6 +170,9 @@ def info_label(text=""):
     lab.setWordWrap(True)
     lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
     return lab
+
+
+OPENED_HOOKS = []     # f(parent, paths, title) after a file dialog; the start page remembers files
 
 
 def open_files(parent, title, filters, multi=False, key="last_dir"):
@@ -175,6 +185,11 @@ def open_files(parent, title, filters, multi=False, key="last_dir"):
         paths = [p] if p else []
     if paths:
         s.setValue(key, str(Path(paths[0]).parent))
+        for fn in OPENED_HOOKS:
+            try:
+                fn(parent, paths, title)
+            except Exception:
+                pass
     return paths
 
 

@@ -381,7 +381,7 @@ class RTTab(QWidget):
             self.ax1.legend(fontsize=7, loc="best")
 
     def _on_click(self, ev):
-        if self.fit_panel.picking():
+        if self.fit_panel.picking() or ev.button != 1:     # right / middle drag moves the view
             return
         if ev.inaxes in (self.ax1, self.ax2) and ev.xdata is not None and \
                 self.plot.toolbar.mode == "":

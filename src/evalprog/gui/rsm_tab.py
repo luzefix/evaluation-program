@@ -21,7 +21,8 @@ from evalprog.db.store import Measurement, Result
 
 from evalprog.core.export import MAP_SIZE, now, save_canvas, write_frame
 
-from .common import ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, remember, tab_page
+from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair,
+                     remember, tab_page)
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
                       open_files, scroll_panel, show_error, spin)
@@ -130,12 +131,72 @@ class RSMTab(QWidget):
         prev.setSizes([700, 180])
         self.tabs = QTabWidget()
         self.tabs.addTab(prev, "Map")
+        self.cb_c_what = combo(["Qz profile (summed over Qx)", "Qx profile (summed over Qz)",
+                                "Qz cut through 1st fitted peak", "Qx cut through 1st fitted peak"])
+        self.chk_c_log = QCheckBox("log intensity")
+        self.chk_c_log.setChecked(True)
+        self.chk_c_norm = QCheckBox("normalise to maximum")
+        self.cmp = ComparisonPanel(self._cmp_curves, self.log, self.export.dpi, params={},
+                                   legend_fields={"file": "file"}, default_param="idx", name="rsm_comparison",
+                                   legend_checked=("file",),
+                                   data_page=pair([("Show", self.cb_c_what)],
+                                                  [("", self.chk_c_log), ("", self.chk_c_norm)]))
+        self.cb_c_what.currentIndexChanged.connect(self.cmp.replot)
+        for w in (self.chk_c_log, self.chk_c_norm):
+            w.toggled.connect(self.cmp.replot)
+        self.tabs.addTab(self.cmp, "Comparison")
         analysis_layout(self, panel, self.tabs, self.log_box)
         remember("rsm", {"scale": self.cb_scale, "smooth": self.cb_smooth, "cmap": self.cb_cmap,
                          "sub": self.cb_sub, "orient": self.cb_orient, "phase": self.cb_phase,
                          "weight": self.cb_weight})
 
     # ------------------------------------------------------------- several maps
+    # ------------------------------------------------------------- comparison
+    def _cmp_items(self):
+        self.cmp.set_items([(id(e), e["path"].name) for e in self.entries])
+
+    def _cmp_curves(self, keys, param, right_sig):
+        """Q profiles or cuts of several maps (each with its own offset correction)."""
+        self._store()
+        what = self.cb_c_what.currentText()
+        along = "Qz" if what.startswith("Qz") else "Qx"
+        curves, skipped, path = [], [], None
+        for e in self.entries:
+            if id(e) not in keys:
+                continue
+            rsm, name = e["rsm"], e["path"].name
+            if "cut" in what:
+                if not e["peaks"]:
+                    skipped.append(f"{name}: no fitted peak")
+                    continue
+                (qx, yx, _), (qz, yz, _) = ra.line_cuts(rsm, e["peaks"][0]["peak"])
+                x, y = (qz, yz) if along == "Qz" else (qx, yx)
+            else:
+                qx, qz = rsm.q()
+                q = (qz if along == "Qz" else qx).ravel()
+                inten = np.asarray(rsm.intensity, float).ravel()
+                ok = np.isfinite(q) & np.isfinite(inten)
+                edges = np.linspace(q[ok].min(), q[ok].max(), 301)
+                s, _ = np.histogram(q[ok], edges, weights=inten[ok])
+                n, _ = np.histogram(q[ok], edges)
+                x = 0.5 * (edges[1:] + edges[:-1])
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    y = s / n
+                good = n > 0
+                x, y = x[good], y[good]
+            y = np.asarray(y, float)
+            if self.chk_c_norm.isChecked() and np.nanmax(y) > 0:
+                y = y / np.nanmax(y)
+            path = path or e["path"]
+            curves.append({"x": np.asarray(x, float), "y": np.clip(y, 1e-6, None) if self.chk_c_log.isChecked()
+                           else y, "p": None, "err": None, "fit": None, "parts": {"file": name}, "name": name})
+        if not curves:
+            raise ValueError("No map marked" + (" (" + "; ".join(skipped) + ")" if skipped else "."))
+        return {"curves": curves, "xlabel": f"{along} (1/Å)",
+                "ylabel": "intensity (norm.)" if self.chk_c_norm.isChecked() else "intensity (counts)",
+                "ylog": self.chk_c_log.isChecked(), "path": path, "skipped": skipped,
+                "columns": (along, "1/A", "I", "norm." if self.chk_c_norm.isChecked() else "counts")}
+
     def _store(self):
         if 0 <= self._cur < len(self.entries):
             self.entries[self._cur].update({k: getattr(self, k) for k in self.STATE})
@@ -175,12 +236,14 @@ class RSMTab(QWidget):
             if 0 <= r < len(self.entries):
                 del self.entries[r]
                 self.files.take(r)
+        self._cmp_items()
         self._cur = -1
         self._on_current(self.list.currentRow())
 
     def on_clear(self):
         self.entries.clear()
         self.files.clear()
+        self._cmp_items()
         self._cur = -1
         self._on_current(-1)
 
@@ -221,6 +284,7 @@ class RSMTab(QWidget):
         self.entries.append({"rsm": rsm, "path": Path(path), "offset": None, "peaks": [], "roi": None,
                              "area": area})
         self.files.add_item(Path(path).name)
+        self._cmp_items()
         self.log(f"Loaded {Path(path).name}: {area.intensity.shape[0]} × {area.intensity.shape[1]} points, "
                  f"λ = {area.wavelength:.5f} Å")
         self._cur = -1
