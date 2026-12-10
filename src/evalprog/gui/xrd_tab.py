@@ -10,7 +10,7 @@ from matplotlib.ticker import MaxNLocator
 from matplotlib.widgets import SpanSelector
 from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget,
                                QVBoxLayout, QWidget)
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, Signal
 
 from evalprog import materials
 from evalprog.core.xrd import io as xio
@@ -22,10 +22,16 @@ from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import now, write_frame, write_origin
 
-from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair, remember
+from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair,
+                     remember, run_async)
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
                       open_files, scroll_panel, show_error, spin)
+
+class _Progress(QObject):
+    """Thread-safe progress text (the signal is delivered queued in the GUI thread)."""
+    text = Signal(str)
+
 
 COLORS = ["tab:red", "tab:blue", "tab:green", "tab:purple", "tab:orange", "tab:brown"]
 
@@ -280,19 +286,35 @@ class XRDTab(QWidget):
             return
         try:
             sub = materials.get_substrate(self.cb_sub.currentText(), self.cb_orient.currentText())
-            self.sub_result = find_and_fit(
-                self.scan.two_theta, self.scan.intensity, sub, wavelength=self.scan.wavelength,
-                wavelength2=self.scan.wavelength2 or xio.CU_KA2, ka2_ratio=self.scan.ka2_ratio,
-                search=self.sp_search.value(), split=self.chk_split.isChecked(),
-                max_peaks=self.sp_npeaks.value(), extra_peaks=1 if self.chk_extra.isChecked() else 0)
         except Exception as exc:
             show_error(self, "Substrate fit failed", exc)
             return
-        if not self.sub_result.peaks:
-            self.lbl_corr.setText("No substrate peak found. Check substrate / orientation or the search window.")
-        self._recompute_correction()
-        self.log(f"Substrate {self.sub_result.substrate.label}: {len(self.sub_result.peaks)} peak(s); "
-                 f"{self.correction.describe()}")
+        # read all widgets / data here: the job itself only touches plain data
+        scan, entry_idx = self.scan, self._cur
+        kw = dict(wavelength=scan.wavelength, wavelength2=scan.wavelength2 or xio.CU_KA2,
+                  ka2_ratio=scan.ka2_ratio, search=self.sp_search.value(), split=self.chk_split.isChecked(),
+                  max_peaks=self.sp_npeaks.value(), extra_peaks=1 if self.chk_extra.isChecked() else 0)
+        prog = _Progress(self)
+        prog.text.connect(self.lbl_corr.setText)
+        self.lbl_corr.setText("Searching substrate peaks ...")
+
+        def fit_substrate():
+            def progress(k, n, label):
+                prog.text.emit(f"Fitting substrate peak {k + 1}/{n} ({label}) ...")
+            return find_and_fit(scan.two_theta, scan.intensity, sub, progress=progress, **kw)
+
+        def done(result):
+            prog.text.disconnect()
+            if self.scan is not scan or self._cur != entry_idx:
+                return                       # another scan was selected meanwhile
+            self.sub_result = result
+            if not self.sub_result.peaks:
+                self.lbl_corr.setText("No substrate peak found. Check substrate / orientation or the search window.")
+            self._recompute_correction()
+            self.log(f"Substrate {self.sub_result.substrate.label}: {len(self.sub_result.peaks)} peak(s); "
+                     f"{self.correction.describe()}")
+
+        run_async(self, fit_substrate, done, buttons=[self.btn_sub])
 
     def _recompute_correction(self):
         if self.sub_result is None:

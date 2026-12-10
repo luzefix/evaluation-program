@@ -100,13 +100,14 @@ def _smooth(y, n=3):
 
 def find_and_fit(two_theta, intensity, substrate: Substrate, *, wavelength=CU_KA1,
                  wavelength2=CU_KA2, ka2_ratio=KA2_RATIO, search=1.0, split=True,
-                 max_peaks=4, extra_peaks=1, min_prominence=5.0) -> SubstrateAnalysis:
+                 max_peaks=4, extra_peaks=1, min_prominence=5.0, progress=None) -> SubstrateAnalysis:
     """Locate the substrate reflections inside the scan range and fit each one.
 
     ``search``: +/- window (deg) around the calculated position in which the maximum is
     searched. ``extra_peaks``: allow up to n additional peaks (film/shoulders) in the fit
     window. ``min_prominence``: peak maximum must exceed this factor times the local
-    background, otherwise the reflection is skipped.
+    background, otherwise the reflection is skipped. ``progress(done, total, label)``: optional
+    callback (called from the calling thread) before each peak fit.
     """
     x = np.asarray(two_theta, float)
     y = np.asarray(intensity, float)
@@ -132,7 +133,9 @@ def find_and_fit(two_theta, intensity, substrate: Substrate, *, wavelength=CU_KA
     candidates.sort(key=lambda c: c[3])
 
     step = float(np.median(np.diff(x)))
-    for _, n, d, tt, label, x_peak in candidates:
+    for k, (_, n, d, tt, label, x_peak) in enumerate(candidates):
+        if progress is not None:
+            progress(k, len(candidates), label)
         i = int(np.argmin(np.abs(x - x_peak)))
         # half-maximum width estimate
         half = y[i] / 2

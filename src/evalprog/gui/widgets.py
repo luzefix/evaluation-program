@@ -103,6 +103,7 @@ def ispin(value=0, lo=-1000, hi=1000):
     s = QSpinBox()
     s.setRange(lo, hi)
     s.setValue(value)
+    s.setKeyboardTracking(False)    # recalculate on Enter / focus-out, not on every typed digit
     return s
 
 
