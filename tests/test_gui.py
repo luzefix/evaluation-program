@@ -380,9 +380,10 @@ def test_database(window, tmp_path):
     dlg.close()
     # one click: raw file back into its tab
     row = t[t["technique"] == "XRD"].to_dict("records")
-    window.xrd.scan = None
+    n = len(window.xrd.entries)          # the XRD tab keeps a list of scans: the row adds one
     window.open_measurements(row)
-    assert window.xrd.scan is not None and window.current_tab() is window.xrd
+    assert len(window.xrd.entries) == n + 1 and window.xrd.scan is not None
+    assert window.current_tab() is window.xrd
 
 
 def test_noise_tab(window, tmp_path):
@@ -419,8 +420,7 @@ def test_noise_tab(window, tmp_path):
     while tab._thread is not None and time.time() - t0 < 30:
         QApplication.processEvents()
         time.sleep(0.02)
-    assert tab._thread is None and tab.bar.value() == 100
-    tab.clear()
+    assert tab._thread is None and tab.bar.value() == 100   # cleared in test_noise_database
 
 
 def test_noise_database(window, tmp_path):
@@ -430,6 +430,7 @@ def test_noise_database(window, tmp_path):
     m = tab.db_record()
     assert m.technique == "Noise" and {r.key for r in m.results} >= {"alpha", "P_band"}
     assert m.curves and m.curves[0].x_label == "f (Hz)"
+    tab.clear()
 
 
 def test_comparison_panels(window, tmp_path):

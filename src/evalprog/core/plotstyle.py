@@ -92,14 +92,19 @@ def _set_size(t, size):
     """Font size of a Text; remembers the original size so that 'automatic' restores it."""
     if t is None:
         return
+    # _ep_fs_set = size set here last; a different current size means the plot has set a new
+    # size of its own since then (e.g. set_xlabel(..., fontsize=7)), which becomes the original
     if size:
-        if not hasattr(t, "_ep_fs0"):
+        if not hasattr(t, "_ep_fs0") or t.get_fontsize() != getattr(t, "_ep_fs_set", None):
             t._ep_fs0 = t.get_fontsize()
         if t.get_fontsize() != size:
             t.set_fontsize(size)
+        t._ep_fs_set = size
     elif hasattr(t, "_ep_fs0"):
-        t.set_fontsize(t._ep_fs0)
+        if t.get_fontsize() == getattr(t, "_ep_fs_set", None):
+            t.set_fontsize(t._ep_fs0)
         del t._ep_fs0
+        t.__dict__.pop("_ep_fs_set", None)
 
 
 def _axes_of(fig):
