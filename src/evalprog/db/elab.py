@@ -280,48 +280,26 @@ def download_url(upload: dict) -> str:
     return f"app/download.php?{q}"
 
 
-def results_html(title: str, rows, comment: str = "", image_url: str | None = None, source: str = "") -> str:
-    """HTML block for the lab book: heading, optional comment, figure and results table.
-    ``rows``: iterable of (quantity, value, error, unit)."""
-    esc = html.escape
-    out = [f"<h3>{esc(title)}</h3>"]
-    if comment:
-        out.append(f"<p>{esc(comment)}</p>")
-    if image_url:
-        out.append(f'<p><img src="{esc(image_url)}" alt="{esc(title)}" width="700" /></p>')
-    rows = list(rows)
-    # parameters and details only in a collapsed accordion, so the entry stays short
-    # (TinyMCE accordion = <details class="mce-accordion"><summary>)
-    det = []
-    if rows:
-        det.append("<table><tbody><tr><td><strong>Quantity</strong></td><td><strong>Value</strong></td>"
-                   "<td><strong>Unit</strong></td></tr>")
-        for q, v, e, u in rows:
-            if isinstance(v, float):
-                val = f"{v:.5g}" + (f" ± {e:.2g}" if isinstance(e, float) and e == e else "")
-            else:
-                val = str(v)
-            det.append(f"<tr><td>{esc(str(q))}</td><td>{esc(val)}</td><td>{esc(u or '')}</td></tr>")
-        det.append("</tbody></table>")
-    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    det.append(f"<p><em>Added by Evaluation Program, {stamp}" + (f", data: {esc(source)}" if source else "")
-               + "</em></p>")
-    out.append('<details class="mce-accordion"><summary>Parameters and details</summary>\n'
-               + "\n".join(det) + "\n</details>")
-    return "\n".join(out)
-
-
-def append_result(cfg: dict, kind: str, eid: int, title: str, rows, figure_path=None, comment: str = "",
-                  source: str = "", client: Client | None = None) -> str:
-    """Upload the figure (if any) and append a results block to the entry. Returns the entry link."""
-    client = client or Client(cfg)
-    url = None
-    if figure_path:
-        up = client.upload(kind, eid, figure_path, comment=title)
-        url = download_url(up)
-    client.append_body(kind, eid, results_html(title, rows, comment, url, source))
+def entry_link(cfg: dict, kind: str, eid: int) -> str:
     page = "experiments" if kind == "experiments" else "database"
     return f"{cfg['url']}/{page}.php?mode=view&id={int(eid)}"
+
+
+def append_row(cfg: dict, kind: str, eid: int, row, figure_paths=(), client: Client | None = None) -> str:
+    """Upload the figure(s), then put ``row`` (a :class:`labbook.Row`) into the day block and
+    section of the entry (LABBOOK_STYLE.md). Returns the entry link."""
+    from . import labbook
+    client = client or Client(cfg)
+    for p in figure_paths or ():
+        if p:
+            row.figures.append(download_url(client.upload(kind, eid, p, comment=row.title)))
+    # read the entry just before writing (figures are uploaded before), change only our row
+    body = client._get(f"{kind}/{int(eid)}").get("body") or ""
+    new = labbook.insert_row(body, row.day, row.section, labbook.row_html(row), row.ref)
+    if new != body:
+        client._request("PATCH", f"{kind}/{int(eid)}", json.dumps({"body": new}).encode("utf-8"),
+                        "application/json")
+    return entry_link(cfg, kind, eid)
 
 
 # ------------------------------------------------------------ HTML tables

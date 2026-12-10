@@ -358,8 +358,9 @@ def test_database(window, tmp_path):
     tab.db._timer.stop()
     # elabFTW dialog and the results that would be appended
     from evalprog.gui.elab_dialog import ElabTargetDialog
-    rows = tab.db.elab_rows([tab.db_record()])
-    assert rows and rows[0][0] == "c mean"
+    row = tab.db.labbook_row([tab.db_record()], "XRD: x.xy")
+    assert row.results and row.results[0][0].startswith("c")
+    assert row.section == "XRD 2θ-ω" and any(p[0] == "Substrat" for p in row.params)
     ents = [{"id": 3, "title": "CIO8_STO(001)", "category_title": "Thin Film Growth", "status_title": "Running",
              "date": "2026-11-01", "fullname": "A", "modified_at": "2026-11-02 10:00:00"},
             {"id": 12, "title": "CIO9_STO(001)", "category_title": "Thin Film Growth", "status_title": "Success",
