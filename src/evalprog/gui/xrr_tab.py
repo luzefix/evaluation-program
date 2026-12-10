@@ -36,7 +36,7 @@ def _fmt(v):
 
 
 # ------------------------------------------------------------------ drawing (screen and export)
-def draw_fit(fig, tt, y, model, lo, hi, xaxis="2θ", title="", fitted=True):
+def draw_fit(fig, tt, y, model, lo, hi, xaxis="2θ", title="", fitted=True, weighting=None):
     fig.clear()
     ax, axr = fig.subplots(2, 1, sharex=True, gridspec_kw={"height_ratios": [3, 1]})
     wl = model.wavelength
@@ -55,6 +55,13 @@ def draw_fit(fig, tt, y, model, lo, hi, xaxis="2θ", title="", fitted=True):
     ok = inr & pos
     axr.plot(x[ok], res[ok], ".", ms=2, color="C0")
     axr.axhline(0, color="0.5", lw=0.8)
+    if weighting and weighting.get("weight", "equal") != "equal" and ok.any():
+        w = xrr.weights(tt[ok], y[ok], weighting["weight"], weighting["edge"], weighting["factor"])
+        axw = axr.twinx()
+        axw.plot(x[ok], w, "-", color="C3", lw=1.0, alpha=0.7)
+        axw.set_ylabel("weight", color="C3")
+        axw.set_ylim(bottom=0)
+        axw.tick_params(axis="y", colors="C3")
     axr.set_ylabel("log₁₀(data/fit)")
     axr.set_xlabel("q (Å⁻¹)" if xaxis == "q" else "2θ (°)")
     ax.set_ylabel("Intensity (counts)")
@@ -170,6 +177,20 @@ class XRRTab(QWidget):
                                   "Global: searches inside min … max of every free parameter, then refines.")
         self.sp_gen = ispin(80, 5, 2000)
         self.sp_gen.setToolTip("Generations of the global search")
+        self.cb_weight = combo(xrr.WEIGHTS.values())
+        self.cb_weight.setToolTip(
+            "Equal: all points count the same on the log scale.\n"
+            "Counting statistics: weight ∝ √counts (correct for raw counts; critical edge and first fringes "
+            "dominate).\nEmphasise low angles: × factor below the chosen 2θ.\n"
+            "If the high angles fit badly, check first for a missing surface / interface layer or the background.")
+        self.sp_w_edge = spin(1.5, 0.05, 20, 2, 0.1, " °")
+        self.sp_w_fac = spin(5.0, 1, 100, 1, 1, " ×")
+        self.row_w = hbox("below", self.sp_w_edge, "weight", self.sp_w_fac)
+        self.cb_weight.currentIndexChanged.connect(lambda *_: (self.row_w.setEnabled(
+            self.cb_weight.currentIndex() == 2), self.redraw()))
+        for w_ in (self.sp_w_edge, self.sp_w_fac):
+            w_.valueChanged.connect(lambda *_: self.redraw())
+        self.row_w.setEnabled(False)
         self.cb_x = combo(["2θ", "q"])
         self.cb_x.currentIndexChanged.connect(lambda *_: self.redraw())
         b_fit = QPushButton("▶  Fit")
@@ -182,7 +203,8 @@ class XRRTab(QWidget):
         b_k.clicked.connect(self.on_kiessig)
         lay.addWidget(group("4  Fit", [
             ("Range 2θ", hbox(self.sp_lo, "…", self.sp_hi)), self.btn_pick,
-            ("Method", self.cb_method), ("Generations", self.sp_gen), ("x axis", self.cb_x),
+            ("Method", self.cb_method), ("Generations", self.sp_gen), ("Weighting", self.cb_weight),
+            ("", self.row_w), ("x axis", self.cb_x),
             hbox(b_fit, b_undo), b_k]))
 
         b_save = QPushButton("Save CSV + PNG")
@@ -219,7 +241,8 @@ class XRRTab(QWidget):
         self.tabs.currentChanged.connect(lambda *_: self.redraw())
         analysis_layout(self, panel, self.tabs, self.log_box)
         remember("xrr", {"lo": self.sp_lo, "hi": self.sp_hi, "sample": self.sp_sample, "beam": self.sp_beam,
-                         "method": self.cb_method, "gen": self.sp_gen})
+                         "method": self.cb_method, "gen": self.sp_gen, "weight": self.cb_weight,
+                         "w_edge": self.sp_w_edge, "w_fac": self.sp_w_fac})
         self._fill_layers()
         self._fill_params()
 
@@ -549,7 +572,7 @@ class XRRTab(QWidget):
                 return
             lo, hi = self._range()
             draw_fit(self.plot.figure, s.two_theta, s.intensity, self.model, lo, hi,
-                     "q" if self.cb_x.currentText() == "q" else "2θ", self._title(), self.fitted)
+                     "q" if self.cb_x.currentText() == "q" else "2θ", self._title(), self.fitted, self._weighting())
         except Exception as exc:  # noqa: BLE001
             self.log(f"Model: {exc}")
             return
@@ -619,7 +642,7 @@ class XRRTab(QWidget):
         self._busy = True
         try:
             res = xrr.fit(self.model, s.two_theta, s.intensity, free, lo, hi, "global" if glob else "local",
-                          maxiter=self.sp_gen.value(), callback=tick if glob else None)
+                          maxiter=self.sp_gen.value(), callback=tick if glob else None, **self._weighting())
         except Exception as exc:  # noqa: BLE001
             self.model = self._undo[0]
             self._busy = False
@@ -640,6 +663,10 @@ class XRRTab(QWidget):
         self._fill_results(res.chi2)
         self.redraw()
         self.db.auto()
+
+    def _weighting(self):
+        return {"weight": list(xrr.WEIGHTS)[self.cb_weight.currentIndex()], "edge": self.sp_w_edge.value(),
+                "factor": self.sp_w_fac.value()}
 
     def on_undo(self):
         if self._undo is None:
@@ -738,7 +765,10 @@ class XRRTab(QWidget):
                     "Footprint sample / beam [mm]": f"{self.sp_sample.value():g} / {self.sp_beam.value():g}",
                     "Lines": "Cu Ka1 + Ka2" if self.chk_ka2.isChecked() else "Cu Ka1",
                     "Scattering factors": "Henke f1, f2 (CXRO)",
-                    "Fitted": "yes" if self.fitted else "no (model only)"}
+                    "Fitted": "yes" if self.fitted else "no (model only)",
+                    "Weighting": self.cb_weight.currentText() + (f" (x {self.sp_w_fac.value():g} below 2theta = "
+                                                                  f"{self.sp_w_edge.value():g} deg)"
+                                                                  if self.cb_weight.currentIndex() == 2 else "")}
             for n in self.model.names():
                 e = self.errors.get(n)
                 meta[self._label(n)] = f"{self.model.get(n):.6g}" + (f" ± {e:.3g}" if e is not None else "") + \
@@ -754,7 +784,7 @@ class XRRTab(QWidget):
             ex.write_origin(csv, meta, cols)
             png = ex.img_dir(Path(s.path), "xrr") / f"{base}.png"
             ex.save_figure(png, self.export.dpi(), draw_fit, tt, s.intensity, copy.deepcopy(self.model), lo, hi,
-                           "q" if self.cb_x.currentText() == "q" else "2θ", self._title(), self.fitted)
+                           "q" if self.cb_x.currentText() == "q" else "2θ", self._title(), self.fitted, self._weighting())
             png2 = png.with_name(f"{base}_sld.png")
             ex.save_figure(png2, self.export.dpi(), draw_profile, copy.deepcopy(self.model), self._title())
         except Exception as exc:  # noqa: BLE001
@@ -792,7 +822,7 @@ class XRRTab(QWidget):
         settings = {"fit range 2theta": [lo, hi], "wavelength_A": self.model.wavelength,
                     "footprint_mm": [self.sp_sample.value(), self.sp_beam.value()],
                     "layers": [{"name": L.name, "formula": L.formula} for L in self.model.layers],
-                    "free": sorted(self.free), "method": self.cb_method.currentText()}
+                    "free": sorted(self.free), "method": self.cb_method.currentText(), **self._weighting()}
         q = xrr.q_of(s.two_theta, self.model.wavelength)
         curves = [Curve("data", q, s.intensity.astype(float), "q (1/A)", "I (counts)", single=True),
                   Curve("model", q, self.model.intensity(s.two_theta), "q (1/A)", "I (counts)", single=True)]

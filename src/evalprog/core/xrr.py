@@ -447,8 +447,33 @@ def _log_param(name):
     return name.rsplit(".", 1)[-1] in ("I0", "bkg")
 
 
+WEIGHTS = {
+    "equal": "Equal on log scale",
+    "counts": "Counting statistics (√N)",
+    "low": "Emphasise low angles",
+}
+
+
+def weights(two_theta, intensity, mode="equal", edge=1.5, factor=5.0, width=0.1):
+    """Relative weight of every point in the log₁₀ residual (mean 1 over the given points).
+
+    equal  – every point counts the same on the log scale (default, like genX 'log').
+    counts – Poisson: σ(log₁₀ I) = 1/(ln10 √N), weight ∝ √N; physically correct for raw
+             counts, strongly favours the critical edge and the first fringes.
+    low    – ``factor`` × weight below 2θ = ``edge`` (smooth step of ``width`` degrees)."""
+    tt = np.asarray(two_theta, float)
+    y = np.asarray(intensity, float)
+    if mode == "counts":
+        w = np.sqrt(np.clip(y, 1.0, None))
+    elif mode == "low":
+        w = 1 + (factor - 1) / (1 + np.exp((tt - edge) / max(width, 1e-3)))
+    else:
+        w = np.ones_like(tt)
+    return w / np.mean(w) if w.size else w
+
+
 def fit(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, method="local", seed=1,
-        maxiter=200, callback=None) -> FitResult:
+        maxiter=200, callback=None, weight="equal", edge=1.5, factor=5.0) -> FitResult:
     """Fit the free parameters ``free`` = {name: (min, max)} to log10(intensity) in the given
     points (already restricted to the fit range). ``method``: 'local' (trust-region least
     squares from the current values) or 'global' (differential evolution inside the bounds,
@@ -461,6 +486,7 @@ def fit(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, method
     if hi is not None:
         ok &= tt <= hi
     tt, ly = tt[ok], np.log10(y[ok])
+    w = weights(tt, y[ok], weight, edge, factor)
     if tt.size < 5:
         raise ValueError("Too few points in the fit range.")
     names = list(free)
@@ -480,7 +506,7 @@ def fit(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, method
     def resid(p):
         apply(p)
         m = model.intensity(tt)
-        return np.log10(np.clip(m, 1e-30, None)) - ly
+        return (np.log10(np.clip(m, 1e-30, None)) - ly) * w
 
     x0 = np.array([np.log10(max(model.get(n), 1e-12)) if t else model.get(n) for n, t in zip(names, tr)])
     x0 = np.clip(x0, blo + 1e-12 * (bhi - blo), bhi - 1e-12 * (bhi - blo))
@@ -505,6 +531,10 @@ def fit(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, method
     at_bound = [n for n, v, a, b in zip(names, r.x, blo, bhi) if min(v - a, b - v) < 1e-6 * (b - a)]
     if at_bound:
         log.append("at a bound (widen min/max): " + ", ".join(at_bound))
+    if weight != "equal":
+        log.append(f"weighting: {WEIGHTS.get(weight, weight)}"
+                   + (f" (× {factor:g} below 2θ = {edge:g}°)" if weight == "low" else "")
+                   + "; χ² is the weighted value")
     return FitResult(names, vals, errs, float(np.mean(r.fun ** 2)), int(r.fun.size), method, log)
 
 

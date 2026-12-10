@@ -36,3 +36,13 @@ def test_kiessig_and_fit_recover_thickness():
     free = {n: xrr.default_bounds(n, m.get(n)) for n in ("I0", "bkg", "f.rho", "f.d", "f.sigma", "s.sigma")}
     r = xrr.fit(m, tt, y, free, 0.35, 5.5)
     assert m.layers[0].d == pytest.approx(238, abs=0.5) and r.chi2 < 1e-6
+
+
+def test_weights():
+    tt = np.linspace(0.2, 5, 200)
+    y = 1e6 * np.exp(-tt)
+    for mode in xrr.WEIGHTS:
+        assert xrr.weights(tt, y, mode).mean() == pytest.approx(1.0)
+    w = xrr.weights(tt, y, "low", edge=1.5, factor=5)
+    assert w[0] / w[-1] == pytest.approx(5, rel=1e-3)
+    assert xrr.weights(tt, y, "counts")[0] > xrr.weights(tt, y, "counts")[-1]
