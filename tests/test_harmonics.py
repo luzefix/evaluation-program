@@ -183,12 +183,19 @@ def test_comparison_legend():
     for pos in ("upper left", "outside right", "off"):
         fig = Figure()
         hh.plot_comparison(fig, curves, "V", "S", "T", 0.0, "both", None, None, False, None, show_right=False,
-                           style={"legend": pos, "legend_size": 11, "legend_fields": ["param", "orientation"]})
+                           style={"legend": pos, "legend_size": 11, "legend_fields": ["param", "orientation"],
+                                  "legend_common": False})
         leg = fig.axes[0].get_legend()
         if pos == "off":
             assert leg is None
         else:
             assert leg.get_texts()[0].get_text() == "5 K, H ∥ b, j ∥ a" and leg.get_texts()[0].get_fontsize() == 11
+    # default: values common to all curves (here the orientation) go once into the legend title
+    fig = Figure()
+    hh.plot_comparison(fig, curves, "V", "S", "T", 0.0, "both", None, None, False, None, show_right=False,
+                       style={"legend": "upper left", "legend_fields": ["param", "orientation"]})
+    leg = fig.axes[0].get_legend()
+    assert leg.get_texts()[0].get_text() == "5 K" and "H ∥ b, j ∥ a" in leg.get_title().get_text()
     fig = Figure()
     hh.plot_comparison(fig, curves, "V", "S", "T", 0.0, "both", None, None, False, None, show_right=False,
                        style={"legend_note": "HoAgGe L12"})
