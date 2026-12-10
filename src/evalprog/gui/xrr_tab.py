@@ -56,7 +56,8 @@ def draw_fit(fig, tt, y, model, lo, hi, xaxis="2θ", title="", fitted=True, weig
     axr.plot(x[ok], res[ok], ".", ms=2, color="C0")
     axr.axhline(0, color="0.5", lw=0.8)
     if weighting and weighting.get("weight", "equal") != "equal" and ok.any():
-        w = xrr.weights(tt[ok], y[ok], weighting["weight"], weighting["edge"], weighting["factor"])
+        w = xrr.weights(tt[ok], y[ok], weighting["weight"], weighting["edge"], weighting["factor"],
+                         start=weighting.get("start", 0.0))
         axw = axr.twinx()
         axw.plot(x[ok], w, "-", color="C3", lw=1.0, alpha=0.7)
         axw.set_ylabel("weight", color="C3")
@@ -122,7 +123,12 @@ class XRRTab(QWidget):
         self.tbl_layers.setMinimumHeight(90)
         self.tbl_layers.setMaximumHeight(130)
         self.tbl_layers.itemChanged.connect(self._on_layer_edit)
-        self.cb_preset = combo(["Material …"] + list(xrr.PRESETS))
+        self.cb_preset = combo([])
+        self._fill_presets()
+        b_savemat = QPushButton("Save layer as material")
+        b_savemat.setToolTip(f"Adds formula and density of the selected layer to your own list "
+                             f"({xrr.user_materials_path()})")
+        b_savemat.clicked.connect(self.on_save_material)
         self.cb_preset.setToolTip("Fill formula and density of the selected layer")
         self.cb_preset.activated.connect(self._on_preset)
         b_add, b_del = QPushButton("Add film"), QPushButton("Remove")
@@ -137,7 +143,7 @@ class XRRTab(QWidget):
         b_up.clicked.connect(lambda: self._move_layer(-1))
         b_dn.clicked.connect(lambda: self._move_layer(1))
         lay.addWidget(group("2  Sample (top → substrate)", [
-            self.tbl_layers, hbox(b_add, b_del, b_up, b_dn), self.cb_preset, b_growth,
+            self.tbl_layers, hbox(b_add, b_del, b_up, b_dn), hbox(self.cb_preset, b_savemat), b_growth,
             info_label("Last row = substrate. σ is the roughness of the top interface of a layer.")]))
 
         # parameters
@@ -183,12 +189,14 @@ class XRRTab(QWidget):
             "Counting statistics: weight ∝ √counts (correct for raw counts; critical edge and first fringes "
             "dominate).\nEmphasise low angles: × factor below the chosen 2θ.\n"
             "If the high angles fit badly, check first for a missing surface / interface layer or the background.")
+        self.sp_w_from = spin(0.0, 0, 20, 2, 0.1, " °")
         self.sp_w_edge = spin(1.5, 0.05, 20, 2, 0.1, " °")
         self.sp_w_fac = spin(5.0, 1, 100, 1, 1, " ×")
-        self.row_w = hbox("below", self.sp_w_edge, "weight", self.sp_w_fac)
+        self.row_w = hbox("2θ", self.sp_w_from, "…", self.sp_w_edge, self.sp_w_fac)
+        self.row_w.setToolTip("Points in this 2θ range count 'factor' times more (0 … x = from the start)")
         self.cb_weight.currentIndexChanged.connect(lambda *_: (self.row_w.setEnabled(
             self.cb_weight.currentIndex() == 2), self.redraw()))
-        for w_ in (self.sp_w_edge, self.sp_w_fac):
+        for w_ in (self.sp_w_from, self.sp_w_edge, self.sp_w_fac):
             w_.valueChanged.connect(lambda *_: self.redraw())
         self.row_w.setEnabled(False)
         self.cb_x = combo(["2θ", "q"])
@@ -242,7 +250,7 @@ class XRRTab(QWidget):
         analysis_layout(self, panel, self.tabs, self.log_box)
         remember("xrr", {"lo": self.sp_lo, "hi": self.sp_hi, "sample": self.sp_sample, "beam": self.sp_beam,
                          "method": self.cb_method, "gen": self.sp_gen, "weight": self.cb_weight,
-                         "w_edge": self.sp_w_edge, "w_fac": self.sp_w_fac})
+                         "w_edge": self.sp_w_edge, "w_fac": self.sp_w_fac, "w_from": self.sp_w_from})
         self._fill_layers()
         self._fill_params()
 
@@ -387,14 +395,14 @@ class XRRTab(QWidget):
         return r if 0 <= r < len(self.model.layers) else None
 
     def _on_preset(self, idx):
-        name = self.cb_preset.currentText()
+        name = self.cb_preset.currentData()
         self.cb_preset.setCurrentIndex(0)
         r = self._sel_layer()
         if idx == 0 or r is None:
             if r is None:
                 self.log("Select a layer first.")
             return
-        formula, rho = xrr.PRESETS[name]
+        formula, rho = xrr.all_materials()[name]
         L = self.model.layers[r]
         L.formula, L.rho = formula, rho
         self._fill_layers()
@@ -415,10 +423,10 @@ class XRRTab(QWidget):
             return
         films = []
         for L in reversed(layers):                       # top layer = last deposited
-            formula, rho = xrr.PRESETS.get(L.formula, (L.formula or "SrTiO3", 6.0)) if L.formula else ("SrTiO3", 6.0)
+            formula, rho = xrr.all_materials().get(L.formula, (L.formula or "SrTiO3", 6.0)) if L.formula else ("SrTiO3", 6.0)
             d = L.d_nm * 10 if L.d_nm else 100.0
             films.append(xrr.Layer(self._unique_in([f.name for f in films], L.material or "film"), formula, rho, d, 3.0))
-        sub_formula, sub_rho = xrr.PRESETS.get(sub, self.model.layers[-1] and (self.model.layers[-1].formula,
+        sub_formula, sub_rho = xrr.all_materials().get(sub, self.model.layers[-1] and (self.model.layers[-1].formula,
                                                                                  self.model.layers[-1].rho))
         self.model.layers = films + [xrr.Layer("substrate", sub_formula, sub_rho, 0.0, 2.0)]
         self.free = {"I0", "bkg", "substrate.sigma"} | {f"{f.name}.{p}" for f in films for p in ("d", "rho", "sigma")}
@@ -666,7 +674,34 @@ class XRRTab(QWidget):
 
     def _weighting(self):
         return {"weight": list(xrr.WEIGHTS)[self.cb_weight.currentIndex()], "edge": self.sp_w_edge.value(),
-                "factor": self.sp_w_fac.value()}
+                "factor": self.sp_w_fac.value(), "start": self.sp_w_from.value()}
+
+    def _fill_presets(self):
+        self.cb_preset.blockSignals(True)
+        self.cb_preset.clear()
+        own = xrr.load_user_materials()
+        self.cb_preset.addItem("Material …")
+        for k in sorted(xrr.all_materials(), key=str.lower):
+            self.cb_preset.addItem(k + ("  (own)" if k in own else ""), k)
+        self.cb_preset.blockSignals(False)
+
+    def on_save_material(self):
+        from PySide6.QtWidgets import QInputDialog
+        r = self._sel_layer()
+        if r is None:
+            self.log("Select a layer first.")
+            return
+        L = self.model.layers[r]
+        name, ok = QInputDialog.getText(self, "Save material", "Name in the material list:", text=L.formula)
+        if not ok or not name.strip():
+            return
+        try:
+            xrr.save_user_material(name.strip(), L.formula, L.rho)
+        except Exception as exc:  # noqa: BLE001
+            show_error(self, "Save material", exc)
+            return
+        self._fill_presets()
+        self.log(f"Material '{name.strip()}' = {L.formula}, {L.rho:.4g} g/cm³ saved to {xrr.user_materials_path()}")
 
     def on_undo(self):
         if self._undo is None:
@@ -766,8 +801,8 @@ class XRRTab(QWidget):
                     "Lines": "Cu Ka1 + Ka2" if self.chk_ka2.isChecked() else "Cu Ka1",
                     "Scattering factors": "Henke f1, f2 (CXRO)",
                     "Fitted": "yes" if self.fitted else "no (model only)",
-                    "Weighting": self.cb_weight.currentText() + (f" (x {self.sp_w_fac.value():g} below 2theta = "
-                                                                  f"{self.sp_w_edge.value():g} deg)"
+                    "Weighting": self.cb_weight.currentText() + (f" (x {self.sp_w_fac.value():g} for 2theta = "
+                                                                  f"{self.sp_w_from.value():g} - {self.sp_w_edge.value():g} deg)"
                                                                   if self.cb_weight.currentIndex() == 2 else "")}
             for n in self.model.names():
                 e = self.errors.get(n)

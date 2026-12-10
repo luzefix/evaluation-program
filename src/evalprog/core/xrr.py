@@ -47,6 +47,57 @@ ELEMENTS = {
     "Pb": (82, 207.2), "Bi": (83, 208.98),
 }
 
+USER_MATERIALS = "xrr_materials.json"     # in ~/.evaluation_program: {"name": ["formula", density]}
+
+
+def user_materials_path():
+    from pathlib import Path
+    return Path.home() / ".evaluation_program" / USER_MATERIALS
+
+
+def load_user_materials() -> dict:
+    """Own materials (override the built-in ones with the same name)."""
+    import json
+    p = user_materials_path()
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for k, v in data.items():
+        if k.startswith("_"):
+            continue
+        try:
+            formula, rho = (v["formula"], float(v["density"])) if isinstance(v, dict) else (v[0], float(v[1]))
+            parse_formula(formula)
+            out[k] = (formula, rho)
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+    return out
+
+
+def save_user_material(name: str, formula: str, density: float):
+    import json
+    parse_formula(formula)
+    p = user_materials_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data = {}
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError:
+            data = {}
+    data.setdefault("_comment", "Own XRR materials: name -> [formula, density in g/cm3]. Edit freely.")
+    data[name] = [formula, round(float(density), 4)]
+    p.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+
+
+def all_materials() -> dict:
+    return {**PRESETS, **load_user_materials()}
+
+
 # f1, f2 (electrons) at Cu Kα1 (8047.8 eV) and Cu Kα2 (8027.8 eV), Henke tables (CXRO),
 # linearly interpolated: (f1 Kα1, f2 Kα1, f1 Kα2, f2 Kα2)
 HENKE_CU = {
@@ -521,30 +572,34 @@ def _log_param(name):
 WEIGHTS = {
     "equal": "Equal on log scale",
     "counts": "Counting statistics (√N)",
-    "low": "Emphasise low angles",
+    "low": "Emphasise a 2θ range",
 }
 
 
-def weights(two_theta, intensity, mode="equal", edge=1.5, factor=5.0, width=0.1):
+def weights(two_theta, intensity, mode="equal", edge=1.5, factor=5.0, width=0.05, start=0.0):
     """Relative weight of every point in the log₁₀ residual (mean 1 over the given points).
 
     equal  – every point counts the same on the log scale (default, like genX 'log').
     counts – Poisson: σ(log₁₀ I) = 1/(ln10 √N), weight ∝ √N; physically correct for raw
              counts, strongly favours the critical edge and the first fringes.
-    low    – ``factor`` × weight below 2θ = ``edge`` (smooth step of ``width`` degrees)."""
+    low    – ``factor`` × weight for ``start`` ≤ 2θ ≤ ``edge`` (smooth steps of ``width`` degrees)."""
     tt = np.asarray(two_theta, float)
     y = np.asarray(intensity, float)
     if mode == "counts":
         w = np.sqrt(np.clip(y, 1.0, None))
     elif mode == "low":
-        w = 1 + (factor - 1) / (1 + np.exp((tt - edge) / max(width, 1e-3)))
+        wd = max(width, 1e-3)
+        inside = 1 / (1 + np.exp(np.clip((tt - edge) / wd, -50, 50)))
+        if start > 0:
+            inside = inside / (1 + np.exp(np.clip((start - tt) / wd, -50, 50)))
+        w = 1 + (factor - 1) * inside
     else:
         w = np.ones_like(tt)
     return w / np.mean(w) if w.size else w
 
 
 def fit(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, method="local", seed=1,
-        maxiter=200, callback=None, weight="equal", edge=1.5, factor=5.0) -> FitResult:
+        maxiter=200, callback=None, weight="equal", edge=1.5, factor=5.0, start=0.0) -> FitResult:
     """Fit the free parameters ``free`` = {name: (min, max)} to log10(intensity) in the given
     points (already restricted to the fit range). ``method``: 'local' (trust-region least
     squares from the current values) or 'global' (differential evolution inside the bounds,
@@ -557,7 +612,7 @@ def fit(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, method
     if hi is not None:
         ok &= tt <= hi
     tt, ly = tt[ok], np.log10(y[ok])
-    w = weights(tt, y[ok], weight, edge, factor)
+    w = weights(tt, y[ok], weight, edge, factor, start=start)
     if tt.size < 5:
         raise ValueError("Too few points in the fit range.")
     names = list(free)
@@ -627,7 +682,7 @@ def fit(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, method
         log.append("at a bound (widen min/max): " + ", ".join(at_bound))
     if weight != "equal":
         log.append(f"weighting: {WEIGHTS.get(weight, weight)}"
-                   + (f" (× {factor:g} below 2θ = {edge:g}°)" if weight == "low" else "")
+                   + (f" (× {factor:g} for 2θ = {start:g} … {edge:g}°)" if weight == "low" else "")
                    + "; χ² is the weighted value")
     return FitResult(names, vals, errs, float(np.mean(r.fun ** 2)), int(r.fun.size), method, log)
 

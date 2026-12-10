@@ -46,3 +46,13 @@ def test_weights():
     w = xrr.weights(tt, y, "low", edge=1.5, factor=5)
     assert w[0] / w[-1] == pytest.approx(5, rel=1e-3)
     assert xrr.weights(tt, y, "counts")[0] > xrr.weights(tt, y, "counts")[-1]
+
+
+def test_weight_range_and_user_materials(tmp_path, monkeypatch):
+    tt = np.linspace(0.2, 5, 481)
+    w = xrr.weights(tt, np.ones_like(tt), "low", edge=2.0, factor=4, start=1.0)
+    assert w[np.argmin(abs(tt - 1.5))] / w[0] == pytest.approx(4, rel=1e-3)
+    assert w[0] == pytest.approx(w[-1])
+    monkeypatch.setattr(xrr, "user_materials_path", lambda: tmp_path / "m.json")
+    xrr.save_user_material("CSIO", "Ca0.5Sr0.5IrO3", 8.4)
+    assert xrr.all_materials()["CSIO"] == ("Ca0.5Sr0.5IrO3", 8.4)
