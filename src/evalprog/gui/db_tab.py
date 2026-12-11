@@ -376,8 +376,22 @@ class DatabaseTab(QWidget):
         self.filters: list[FilterRow] = []
         self._sync_thread = None
         self._build()
-        BUS.changed.connect(self.reload)
+        self._stale = False
+        BUS.changed.connect(self._on_db_changed)
         self.reload()
+
+    def _on_db_changed(self):
+        """After every save: reload the (large) table only if the tab is visible, otherwise
+        when it is opened – saving in another tab must not wait for it."""
+        if self.isVisible():
+            self.reload()
+        else:
+            self._stale = True
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        if self._stale:
+            self.reload()
 
     # ------------------------------------------------------------------ UI
     def _build(self):
@@ -503,6 +517,7 @@ class DatabaseTab(QWidget):
 
     # ---------------------------------------------------------------- data
     def reload(self):
+        self._stale = False
         try:
             db = current_db()
             self.full = db.table()

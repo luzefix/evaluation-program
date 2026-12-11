@@ -22,6 +22,26 @@ class _Bus(QObject):
 
 BUS = _Bus()
 _EMIT = None
+_NAMES = None            # sample names, shared by all tabs (one query per database change)
+
+
+def _invalidate_names():
+    global _NAMES
+    _NAMES = None
+
+
+BUS.changed.connect(_invalidate_names)
+
+
+def sample_names() -> list:
+    """Sample names of the current database (cached until the next change)."""
+    global _NAMES
+    if _NAMES is None:
+        try:
+            _NAMES = list(current_db().sample_names())
+        except Exception:
+            return []
+    return _NAMES
 
 
 def changed_soon():
@@ -47,6 +67,14 @@ def current_db() -> Database:
 
 
 DEFAULT_ARCHIVE = "G:\\LUS"
+_DEFAULT_OK = None       # is DEFAULT_ARCHIVE reachable? (checked once: a network drive can take seconds)
+
+
+def _default_archive_ok() -> bool:
+    global _DEFAULT_OK
+    if _DEFAULT_OK is None:
+        _DEFAULT_OK = Path(DEFAULT_ARCHIVE).is_dir()
+    return _DEFAULT_OK
 
 
 def archive_root(parent=None, ask: bool = True) -> str | None:
@@ -56,7 +84,7 @@ def archive_root(parent=None, ask: bool = True) -> str | None:
     p = os.environ.get("EVALPROG_ARCHIVE_ROOT") or settings().value("archive_root", "")
     if p:
         return str(p)
-    if Path(DEFAULT_ARCHIVE).is_dir():                  # chair drive folder 'LUS' (default for now)
+    if _default_archive_ok():                  # chair drive folder 'LUS' (default for now)
         return DEFAULT_ARCHIVE
     if not ask:
         return None
@@ -126,10 +154,7 @@ class SaveToDB:
         self._refresh_completer()
 
     def _refresh_completer(self):
-        try:
-            names = current_db().sample_names()
-        except Exception:
-            names = []
+        names = sample_names()
         c = QCompleter(names, self.ed_sample)
         c.setCaseSensitivity(Qt.CaseInsensitive)
         self.ed_sample.setCompleter(c)
@@ -153,11 +178,7 @@ class SaveToDB:
     def set_source(self, path):
         if not path:
             return
-        try:
-            known = current_db().sample_names()
-        except Exception:
-            known = []
-        name = guess_sample(path, known)
+        name = guess_sample(path, sample_names())
         if name:
             self.ed_sample.setText(name)
         self._on_name()
