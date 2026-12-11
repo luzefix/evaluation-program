@@ -12,7 +12,8 @@ from evalprog.core import noise as nz
 from evalprog.core.export import EXPORT_SIZE, save_canvas
 from evalprog.db.store import Curve, Measurement, Result
 
-from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, pair, remember, tab_page
+from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced,
+                     flush_debounced, pair, remember, tab_page)
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin, open_files,
                       scroll_panel, show_error, spin)
@@ -104,8 +105,9 @@ class NoiseTab(QWidget):
         self.sp_line = spin(10.0, 2, 1e6, 1, 1, " ×")
         for w in (self.chk_norm, self.chk_filter, self.chk_white):
             w.toggled.connect(self.update_results)
+        later = debounced(self, self.update_results)     # power-law fits of all spectra
         for w in (self.sp_bins, self.sp_f1, self.sp_f2, self.sp_line):
-            w.valueChanged.connect(self.update_results)
+            w.valueChanged.connect(later)
         self.cb_ref.currentIndexChanged.connect(self.update_results)
         lay.addWidget(group("3  Evaluation", [
             self.chk_norm, self.chk_filter, ("Log bins", self.sp_bins),
@@ -451,6 +453,7 @@ class NoiseTab(QWidget):
                            measured_at=file_date(sp0.path), settings=settings, results=res, curves=curves)
 
     def save(self) -> list:
+        flush_debounced(self)
         from evalprog.core.export import write_origin
         norm, filt = self.chk_norm.isChecked(), self.chk_filter.isChecked()
         out = Path(self.spectra[0].path).parent / "output"

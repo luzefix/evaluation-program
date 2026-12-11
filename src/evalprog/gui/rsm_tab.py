@@ -21,8 +21,8 @@ from evalprog.db.store import Measurement, Result
 
 from evalprog.core.export import MAP_SIZE, now, save_canvas, write_frame
 
-from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair,
-                     remember, tab_page)
+from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced,
+                     output_dir, pair, remember, tab_page)
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
                       open_files, scroll_panel, show_error, spin)
@@ -66,10 +66,16 @@ class RSMTab(QWidget):
         self.sp_vmax.setSpecialValueText("auto")
         self.sp_vmin.setMinimum(0)
         self.sp_vmax.setMinimum(0)
-        for w in (self.cb_scale, self.cb_smooth, self.cb_cmap):
+        for w in (self.cb_scale, self.cb_smooth):
             w.currentIndexChanged.connect(self.redraw)
+        # contrast / colour map: only the colour scale of the existing map changes (no
+        # smoothing, no new mesh); spin boxes debounced
+        self.cb_cmap.currentIndexChanged.connect(self._restyle)
+        restyle = debounced(self, self._restyle, 120)
         for w in (self.sp_vmin, self.sp_vmax):
-            w.valueChanged.connect(self.redraw)
+            w.valueChanged.connect(restyle)
+        self._mesh = None
+        self._disp_cache = (None, None, None)   # (rsm, display options, z)
 
         self.cb_sub = combo(materials.substrate_names(), "SrTiO3")
         self.cb_orient = combo([])
@@ -295,6 +301,29 @@ class RSMTab(QWidget):
 
     # ------------------------------------------------------------- drawing
     def _display(self):
+        opts = (self.cb_scale.currentText(), self.cb_smooth.currentText())
+        rsm, o, z = self._disp_cache
+        if rsm is self.rsm and o == opts:
+            return z
+        z = self._display_uncached()
+        self._disp_cache = (self.rsm, opts, z)
+        return z
+
+    def _clim(self, z):
+        fin = z[np.isfinite(z)]
+        return (self.sp_vmin.value() or float(np.percentile(fin, 1)),
+                self.sp_vmax.value() or float(np.percentile(fin, 99.7)))
+
+    def _restyle(self, *_):
+        if self.rsm is None or self._mesh is None:
+            return self.redraw()
+        self._mesh.set_clim(*self._clim(self._display()))
+        self._mesh.set_cmap(self.cb_cmap.currentText())
+        if self._cbar is not None:
+            self._cbar.update_normal(self._mesh)
+        self.plot.draw()
+
+    def _display_uncached(self):
         z = np.array(self.rsm.intensity, float)
         if self.cb_scale.currentText() == "log10":
             z = np.log10(np.clip(z, 0, None) + 1)
@@ -312,9 +341,7 @@ class RSMTab(QWidget):
             return
         qx, qz = self.rsm.q()
         z = self._display()
-        fin = z[np.isfinite(z)]
-        vmin = self.sp_vmin.value() or float(np.percentile(fin, 1))
-        vmax = self.sp_vmax.value() or float(np.percentile(fin, 99.7))
+        vmin, vmax = self._clim(z)
         cmap = self.cb_cmap.currentText()
         try:
             mesh = ax.pcolormesh(qx, qz, z, shading="auto", cmap=cmap, vmin=vmin, vmax=vmax,
@@ -322,6 +349,7 @@ class RSMTab(QWidget):
         except Exception:
             tri = mtri.Triangulation(qx.ravel(), qz.ravel())
             mesh = ax.tripcolor(tri, z.ravel(), cmap=cmap, vmin=vmin, vmax=vmax)
+        self._mesh = mesh
         if self._cbar is None:
             self._cbar = self.plot.figure.colorbar(mesh, ax=ax)
         else:

@@ -692,6 +692,33 @@ def remember(name: str, widgets: dict):
             w.editingFinished.connect(cb)
 
 
+# ------------------------------------------------------------------ debouncing
+def debounced(owner, slot, ms=250):
+    """Callable for ``signal.connect``: ``slot()`` runs once, ``ms`` after the *last* call.
+
+    Scrolling a spin box or typing "125" otherwise recomputes and redraws for every
+    intermediate value and the window lags behind. ``flush_debounced(owner)`` runs a
+    pending call at once (before exports, in tests)."""
+    timer = QTimer(owner)
+    timer.setSingleShot(True)
+    timer.setInterval(ms)
+    timer.timeout.connect(lambda: slot())
+
+    def trigger(*_):
+        timer.start()
+
+    owner.__dict__.setdefault("_debounce_timers", []).append((timer, slot))
+    return trigger
+
+
+def flush_debounced(owner):
+    """Run every pending debounced call of ``owner`` now."""
+    for timer, slot in owner.__dict__.get("_debounce_timers", []):
+        if timer.isActive():
+            timer.stop()
+            slot()
+
+
 # ------------------------------------------------------------------ background jobs
 class _Job(QObject):
     done = Signal(object, object)           # result, exception
