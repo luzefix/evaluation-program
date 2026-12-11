@@ -24,7 +24,8 @@ from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import now, save_canvas, write_frame
 
-from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair, remember, tab_page
+from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced, output_dir,
+                     pair, remember, tab_page)
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, open_files,
                       scroll_panel, show_error, spin)
@@ -70,7 +71,7 @@ class MPMSTab(QWidget):
         self.sp_fu = spin(1.0, 0.01, 1000, 2, 1)
         for w in (self.sp_t, self.sp_area, self.sp_vol, self.sp_mass, self.sp_molar, self.sp_cell,
                   self.sp_fu):
-            w.valueChanged.connect(self.redraw)
+            w.valueChanged.connect(debounced(self, self.redraw))
         self.btn_hdr = QPushButton("Mass / volume from file header")
         self.btn_hdr.clicked.connect(self.on_from_header)
         lay.addWidget(group("2  Sample geometry", [
@@ -89,8 +90,8 @@ class MPMSTab(QWidget):
         self.sp_bg_scale = spin(1.0, -1e3, 1e3, 4, 0.01)
         self.ref = None          # (x, m_emu, kind, name)
         self.cb_bg.currentIndexChanged.connect(self.redraw)
-        self.sp_bg_h.valueChanged.connect(self.redraw)
-        self.sp_bg_scale.valueChanged.connect(self.redraw)
+        self.sp_bg_h.valueChanged.connect(debounced(self, self.redraw))      # background of every curve
+        self.sp_bg_scale.valueChanged.connect(debounced(self, self.redraw))
         lay.addWidget(group("3  Background (substrate / holder)", [
             ("Method", self.cb_bg), ("|H| ≥ (linear)", self.sp_bg_h), self.btn_bg_ref, self.lbl_ref,
             ("Scale of reference", self.sp_bg_scale),

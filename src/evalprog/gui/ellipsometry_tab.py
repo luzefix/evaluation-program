@@ -12,7 +12,7 @@ from evalprog.core.ellipsometry import (Setup, Substrate, find_fringes, fit_to_r
                                         fresnel_psi_delta, fringe_temperature, load_log,
                                         make_baseline, psi_delta, reference_correction)
 
-from .common import ComparisonPanel, pair
+from .common import ComparisonPanel, debounced, flush_debounced, pair
 from .widgets import (PlotWidget, combo, group, hbox, info_label, ispin, open_files, save_file,
                       scroll_panel, show_error, spin)
 
@@ -52,7 +52,7 @@ class EllipsometryTab(QWidget):
         for w in (self.chk_base, self.chk_status):
             w.toggled.connect(self.redraw)
         for w in (self.sp_bin, self.sp_tmin):
-            w.valueChanged.connect(self.make_baseline)
+            w.valueChanged.connect(debounced(self, self.make_baseline))   # baseline + all plots
         lay.addWidget(group("Display", [("x axis", self.cb_x), ("Signals", self.cb_norm),
                                         self.chk_base, self.chk_status]))
         lay.addWidget(group("Calibration baseline", [("Temperature bin", self.sp_bin),
@@ -87,7 +87,7 @@ class EllipsometryTab(QWidget):
         self.chk_rel.setChecked(True)
         for w in (self.sp_wl, self.sp_ang, self.sp_d0, self.sp_pf, self.sp_p2, self.sp_gain,
                   self.sp_gr, self.sp_nref, self.sp_perr, self.sp_aerr, self.sp_doff):
-            w.valueChanged.connect(self.redraw_pd)
+            w.valueChanged.connect(debounced(self, self.redraw_pd))
         for w in (self.chk_rms, self.chk_rel):
             w.toggled.connect(self.redraw_pd)
         lay.addWidget(group("Ψ / Δ (PMSA, polariser and analyser 45°)", [
@@ -122,7 +122,7 @@ class EllipsometryTab(QWidget):
         self.sp_pr = spin(0.01, 0.0001, 1, 4, 0.005, " V")
         for w in (self.sp_th, self.sp_n, self.sp_al, self.sp_dn, self.sp_T0, self.sp_sm,
                   self.sp_pr):
-            w.valueChanged.connect(self.redraw_fr)
+            w.valueChanged.connect(debounced(self, self.redraw_fr))
         lay.addWidget(group("Temperature from fringes (calibration run)", [
             ("Substrate thickness", self.sp_th), ("n (Al2O3)", self.sp_n),
             ("Expansion α", self.sp_al), ("dn/dT", self.sp_dn), ("T at first fringe", self.sp_T0),
@@ -414,6 +414,7 @@ class EllipsometryTab(QWidget):
         self.plot.draw()
 
     def on_export(self):
+        flush_debounced(self)
         d = self.film or self.cal
         if d is None:
             return

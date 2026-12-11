@@ -17,7 +17,9 @@ from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import now, save_canvas, write_frame, write_origin
 
-from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair, remember, tab_page
+from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced,
+                     flush_debounced, output_dir,
+                     pair, remember, tab_page)
 from .db_widgets import SaveToDB, current_db, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, open_files,
                       scroll_panel, settings, show_error, spin)
@@ -73,8 +75,8 @@ class RockingTab(QWidget):
         self.cb_weights.setToolTip("Poisson weights give the tails and the diffuse component more weight")
         self.sp_lo = spin(0.0, -360, 360, 4, 0.01, " °")
         self.sp_hi = spin(0.0, -360, 360, 4, 0.01, " °")
-        self.sp_lo.valueChanged.connect(self._on_range_spin)
-        self.sp_hi.valueChanged.connect(self._on_range_spin)
+        self.sp_lo.valueChanged.connect(debounced(self, self._on_range_spin))
+        self.sp_hi.valueChanged.connect(debounced(self, self._on_range_spin))
         self.btn_full = QPushButton("Full range")
         self.btn_full.clicked.connect(self.on_full_range)
         self.btn_fit = QPushButton("▶  Fit highlighted scan")
@@ -383,6 +385,7 @@ class RockingTab(QWidget):
         e["fit"] = rk.fit_rocking(s.omega, s.intensity, x_range=e["range"], **kw)
 
     def on_fit(self):
+        flush_debounced(self)               # range typed just before 'Fit'
         e = self.current()
         if e is None:
             show_error(self, "No scan", ValueError("Add a rocking curve first."))

@@ -406,6 +406,8 @@ def test_noise_tab(window, tmp_path):
     assert len(tab.spectra) == 2
     tab.sp_f1.setValue(1.0)
     tab.sp_f2.setValue(30.0)
+    from evalprog.gui.common import flush_debounced
+    flush_debounced(tab)                    # spin boxes are debounced
     cmp = dict(tab.comparisons)
     cr = next(iter(cmp.values()))
     assert cr["mean_ratio"] == pytest.approx(2.0, rel=0.1)

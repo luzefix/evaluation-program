@@ -16,7 +16,8 @@ from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import now, save_canvas, safe_name, write_frame, write_origin
 
-from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair, remember, tab_page
+from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced, output_dir,
+                     pair, remember, tab_page)
 from .db_widgets import SaveToDB, file_date
 from .rt_fit_panel import RTFitPanel
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, open_files,
@@ -55,8 +56,9 @@ class RTTab(QWidget):
         self.sp_w = spin(100.0, 0, 1e6, 1, 10, " µm")
         self.sp_f = spin(1.0, 0.01, 1.0, 4, 0.01)
         self.cb_unit = combo(list(rta.RHO_UNITS), "uOhm cm")
+        later = debounced(self, self.redraw)    # redraw = all curves + derivatives
         for w in (self.sp_t, self.sp_L, self.sp_w, self.sp_f):
-            w.valueChanged.connect(self.redraw)
+            w.valueChanged.connect(later)
         self.cb_geom.currentIndexChanged.connect(self.redraw)
         self.cb_unit.currentIndexChanged.connect(self.redraw)
         lay.addWidget(group("2  Sample && geometry", [

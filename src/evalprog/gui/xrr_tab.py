@@ -21,7 +21,7 @@ from evalprog.core import xrr
 from evalprog.core.xrd import io as xio
 from evalprog.db.store import Curve, Measurement, Result
 
-from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, pair, remember
+from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced, pair, remember
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin, open_files, scroll_panel,
                       show_error, spin)
@@ -158,7 +158,7 @@ class XRRTab(QWidget):
         self.sp_sample = spin(5.0, 0, 100, 2, 1, " mm")
         self.sp_beam = spin(0.1, 0, 10, 3, 0.01, " mm")
         for w in (self.sp_sample, self.sp_beam):
-            w.valueChanged.connect(self._on_instrument)
+            w.valueChanged.connect(debounced(self, self._on_instrument))   # model curve recomputed
         self.chk_ka2 = QCheckBox("Kα2 in the beam (W/Si mirror, no hybrid monochromator)")
         self.chk_ka2.setChecked(True)
         self.chk_ka2.toggled.connect(self._on_instrument)
@@ -174,7 +174,7 @@ class XRRTab(QWidget):
         self.sp_lo = spin(0.3, 0, 20, 3, 0.05, " °")
         self.sp_hi = spin(6.0, 0, 20, 3, 0.1, " °")
         for w in (self.sp_lo, self.sp_hi):
-            w.valueChanged.connect(lambda *_: self.redraw())
+            w.valueChanged.connect(debounced(self, self.redraw))
         self.btn_pick = QPushButton("Drag range in plot")
         self.btn_pick.setCheckable(True)
         self.btn_pick.toggled.connect(lambda *_: self.redraw())
@@ -197,7 +197,7 @@ class XRRTab(QWidget):
         self.cb_weight.currentIndexChanged.connect(lambda *_: (self.row_w.setEnabled(
             self.cb_weight.currentIndex() == 2), self.redraw()))
         for w_ in (self.sp_w_from, self.sp_w_edge, self.sp_w_fac):
-            w_.valueChanged.connect(lambda *_: self.redraw())
+            w_.valueChanged.connect(debounced(self, self.redraw))
         self.row_w.setEnabled(False)
         self.cb_x = combo(["2θ", "q"])
         self.cb_x.currentIndexChanged.connect(lambda *_: self.redraw())
