@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -15,8 +16,8 @@ from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import AFM_SIZE, now, save_canvas, write_frame, write_origin
 
-from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, pair, remember,
-                     run_async, tab_page)
+from .common import (ComparisonPanel, ExportGroup, FileListGroup, LatestRunner, LogPanel, analysis_layout, pair,
+                     remember, run_async, tab_page)
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
                       open_files, scroll_panel, show_error, spin)
@@ -24,6 +25,45 @@ from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, 
 CMAPS = ["afmhot", "viridis", "gray", "cividis", "inferno", "RdBu_r"]
 ROWS = ["none"] + list(afm.ROW_METHODS)
 ZERO = ["median", "minimum", "mean", "none"]
+CACHE_BYTES = 400e6     # corrected images kept (switching images / undoing a setting is instant)
+
+
+# ------------------------------------------------------------------ background work (plain data only)
+def image_stats(res: afm.Corrected, dx, dy) -> dict:
+    """Quantities that depend only on the corrected image (computed once per correction)."""
+    z = res.z
+    st = {"rough": afm.roughness(z), "rough_masked": afm.roughness(z, res.mask) if res.mask.any() else None,
+          "corr_len": None}
+    try:
+        st["corr_len"] = afm.correlation_length(z, dx)
+    except Exception:
+        pass
+    st["psd_fast"] = afm.psd_1d(z, dx, axis=1)
+    st["psd_slow"] = afm.psd_1d(z, dy, axis=0)
+    return st
+
+
+def analyse_image(z, dx, dy, a: dict) -> dict:
+    """Histogram / level fit (whole image or region) and profile staircase fit."""
+    out = {"profile": None, "prof_steps": None}
+    za, region = z, False
+    if a["roi"] is not None:
+        sub = afm.crop(z, dx, dy, a["roi"])
+        if sub.size >= 16:
+            za, region = (afm.level_terraces(sub) if a["relevel"] else sub), True
+    out["region"] = region
+    hist = afm.height_histogram(za, bins=a["bins"], prominence=a["prom"])
+    out["hist"] = hist
+    out["levelfit"] = afm.fit_levels(hist, a["ref"]) if len(hist.levels) else None
+    if a["line"] is not None:
+        p0, p1 = a["line"]
+        s, h = afm.line_profile(z, dx, dy, p0, p1, width=a["width"])
+        out["profile"] = (s, h, p0, p1)
+        try:
+            out["prof_steps"] = afm.profile_steps(s, h, a["minstep"], a["edge"], reference_step=a["ref"])
+        except Exception:
+            pass
+    return out
 
 
 class AFMTab(QWidget):
@@ -39,9 +79,17 @@ class AFMTab(QWidget):
         self.levelfit = None        # afm.LevelFit
         self.auto = None            # afm.AutoProfile
         self.roi = None             # (x0, x1, y0, y1) in nm
+        self.prof_line = None       # (p0, p1) in nm: profile requested by the user
+        self.stats = None           # image_stats() of self.result
+        self.region = False         # histogram of a region (True) or the whole image
         self.results = []
+        self._key = None            # cache key of self.result
+        self._cache = OrderedDict() # (id(channel), repr(corrections)) -> [Corrected, stats or None]
+        self._dirty = set()         # plots that are out of date but not visible
+        self._im = None
         self._drag = None
         self._line = None
+        self._blit_bg = None
         self._build()
 
     # --------------------------------------------------------------- layout
@@ -85,6 +133,16 @@ class AFMTab(QWidget):
             w.valueChanged.connect(self.apply)
         for w in (self.cb_bg, self.cb_bow, self.cb_rows, self.cb_zero, self.cb_smooth):
             w.currentIndexChanged.connect(self.apply)
+        # evaluation runs in a background thread, debounced: typing "12" or scrolling a spin box
+        # starts one evaluation with the final value, the window never freezes
+        self.chk_auto = QCheckBox("Evaluate automatically after every change")
+        self.chk_auto.setChecked(True)
+        self.chk_auto.setToolTip("Off: changes are collected and evaluated only with 'Evaluate'")
+        self.btn_eval = QPushButton("Evaluate")
+        self.btn_eval.clicked.connect(lambda: self.runner.request(0))
+        self.lbl_state = info_label("")
+        self.runner = LatestRunner(self, self._make_job, delay_ms=400, title="AFM evaluation")
+        self.runner.busy.connect(self._on_busy)
         lay.addWidget(group("2  Corrections (applied in this order)", [
             self.chk_scars, ("Scar threshold / min. length", hbox(self.sp_scar, self.sp_scar_len)),
             ("Background", self.cb_bg), ("Terrace bow order", self.cb_bow),
@@ -92,7 +150,8 @@ class AFMTab(QWidget):
             self.chk_mask, ("Mask threshold", self.sp_mask),
             self.chk_outl, ("Spike threshold", self.sp_outl),
             ("Smoothing (σ / window)", hbox(self.cb_smooth, self.sp_smooth)),
-            ("Zero level", self.cb_zero)]))
+            ("Zero level", self.cb_zero),
+            hbox(self.btn_eval, self.chk_auto), self.lbl_state]))
         lay.addWidget(info_label(
             "Terraces / step edges: use 'terraces (facet level)' and 'median of differences'. "
             "Rough films and particles: 'plane' or 'polynomial 2' and 'median'. "
@@ -103,9 +162,9 @@ class AFMTab(QWidget):
         self.sp_hi = spin(99.5, 51, 100, 1, 0.5, " %")
         self.chk_showmask = QCheckBox("Show excluded area")
         for w in (self.sp_lo, self.sp_hi):
-            w.valueChanged.connect(self.redraw)
-        self.cb_cmap.currentIndexChanged.connect(self.redraw)
-        self.chk_showmask.toggled.connect(self.redraw)
+            w.valueChanged.connect(self._restyle_image)     # contrast only: no re-evaluation
+        self.cb_cmap.currentIndexChanged.connect(self._restyle_image)
+        self.chk_showmask.toggled.connect(lambda *_: self._refresh("img"))
 
         self.cb_mouse = combo(["profile line", "region (rectangle)"])
         self.btn_clear_roi = QPushButton("Clear region")
@@ -176,14 +235,14 @@ class AFMTab(QWidget):
         self.plot.canvas.mpl_connect("button_press_event", self._press)
         self.plot.canvas.mpl_connect("motion_notify_event", self._motion)
         self.plot.canvas.mpl_connect("button_release_event", self._release)
-        self.tabs.addTab(tab_page([hbox("Colour map", self.cb_cmap, "Contrast (percentiles)", self.sp_lo,
+        self._tab_img = self.tabs.addTab(tab_page([hbox("Colour map", self.cb_cmap, "Contrast (percentiles)", self.sp_lo,
                                         self.sp_hi, self.chk_showmask)], self.plot), "Image && profile")
         self.plot_hist = PlotWidget()
         self.ax_hist = self.plot_hist.figure.add_subplot(111)
-        self.tabs.addTab(self.plot_hist, "Histogram")
+        self._tab_hist = self.tabs.addTab(self.plot_hist, "Histogram")
         self.plot_psd = PlotWidget()
         self.ax_psd = self.plot_psd.figure.add_subplot(111)
-        self.tabs.addTab(self.plot_psd, "PSD")
+        self._tab_psd = self.tabs.addTab(self.plot_psd, "PSD")
         self.feat_table = ResultsTable(["#", "x (nm)", "y (nm)", "Area (nm²)", "d_eq (nm)",
                                         "Depth/height (nm)", "Volume (nm³)"],
                                        formats=[None, ".0f", ".0f", ".0f", ".1f", ".3f", ".0f"])
@@ -196,8 +255,8 @@ class AFMTab(QWidget):
                                                   [("", info_label("Height channel of every image, with the "
                                                                    "corrections set in 2."))]))
         self.cb_c_what.currentIndexChanged.connect(self.cmp.replot)
-        self._cmp_cache = {}
         self.tabs.addTab(self.cmp, "Comparison")
+        self.tabs.currentChanged.connect(self._on_tab)
 
         top = QSplitter(Qt.Vertical)
         top.addWidget(self.tabs)
@@ -212,6 +271,22 @@ class AFMTab(QWidget):
     def _cmp_items(self):
         self.cmp.set_items([(id(f), Path(f.path).name) for f in self.images])
 
+    def _corrected(self, ch, corr):
+        """Corrected image from the cache (computed and stored if missing)."""
+        key = (id(ch), repr(corr))
+        hit = self._cache.get(key)
+        if hit is None:
+            hit = [afm.correct(ch.data, corr, ch.dx, ch.dy), None]
+            self._store(key, hit)
+        return hit[0]
+
+    def _store(self, key, entry):
+        self._cache[key] = entry
+        self._cache.move_to_end(key)
+        size = lambda e: e[0].z.nbytes + e[0].mask.nbytes + e[0].scars.nbytes + e[0].outliers.nbytes
+        while len(self._cache) > 1 and sum(size(e) for e in self._cache.values()) > CACHE_BYTES:
+            self._cache.popitem(last=False)
+
     def _cmp_curves(self, keys, param, right_sig):
         """Histogram or PSD of the height channel of several images (corrections of group 2)."""
         what = self.cb_c_what.currentText()
@@ -221,11 +296,7 @@ class AFMTab(QWidget):
             if id(f) not in keys:
                 continue
             ch = f.height_channel()
-            ck = (id(f), repr(corr))
-            if ck not in self._cmp_cache:
-                self._cmp_cache = {k: v for k, v in self._cmp_cache.items() if k[1] == ck[1]}
-                self._cmp_cache[ck] = afm.correct(ch.data, corr, ch.dx, ch.dy).z
-            z = self._cmp_cache[ck]
+            z = self._corrected(ch, corr).z
             unit, path = ch.unit, path or f.path
             if what == "Height histogram":
                 h = afm.height_histogram(z, bins=self.sp_bins.value(), prominence=self.sp_prom.value() / 100)
@@ -290,13 +361,15 @@ class AFMTab(QWidget):
         self._on_current(-1)
 
     def _on_current(self, row):
+        self.prof_line = self.profile = self.prof_steps = self.roi = self.auto = None
         if not (0 <= row < len(self.images)):
-            self.file = self.channel = self.result = self.features = None
-            self.profile = self.prof_steps = self.roi = None
+            self.file = self.channel = self.result = self.features = self.stats = self.hist = None
+            self.levelfit = self._key = self._im = None
             self.cb_channel.blockSignals(True)
             self.cb_channel.clear()
             self.cb_channel.blockSignals(False)
             self.lbl_file.setText("")
+            self.lbl_state.setText("")
             self.table.set_rows([])
             for ax in (self.ax_img, self.ax_prof, self.ax_hist, self.ax_psd):
                 ax.clear()
@@ -314,9 +387,6 @@ class AFMTab(QWidget):
         hdr = self.file.header
         info = ", ".join(f"{k}: {v}" for k, v in hdr.items() if k in ("Date", "Microscope", "Scan Rate"))
         self.lbl_file.setText(f"{Path(path).name}\n{info}")
-        self.profile = None
-        self.prof_steps = None
-        self.roi = None
         self.db.set_source(path)
         self.on_channel()
 
@@ -325,7 +395,7 @@ class AFMTab(QWidget):
             return
         self.channel = self.file.channels[self.cb_channel.currentIndex()]
         self.features = None
-        self.apply()
+        self.runner.request(0)          # a new image is always evaluated, also in manual mode
 
     def corrections(self) -> afm.Corrections:
         return afm.Corrections(
@@ -337,69 +407,100 @@ class AFMTab(QWidget):
             smooth_nm=self.sp_smooth.value(), zero=self.cb_zero.currentText(),
             terrace_bow=int(self.cb_bow.currentText()))
 
-    def apply(self, *_):
+    # --------------------------------------------------------------- evaluation (background)
+    def _changed(self, delay=None):
+        """A setting changed: evaluate (debounced) or, in manual mode, only flag it."""
         if self.channel is None:
             return
-        try:
-            self.result = afm.correct(self.channel.data, self.corrections(), self.channel.dx,
-                                      self.channel.dy)
-        except Exception as exc:
-            show_error(self, "AFM corrections", exc)
-            return
-        self.lbl_log.setText("\n".join(self.result.log))
-        self.log(f"Corrections {self.file.path.name} / {self.channel.label}: " + "; ".join(self.result.log))
-        self.features = None
-        if self.profile is not None:
-            self._compute_profile(self.profile[2], self.profile[3])
-        self.analyse()
+        if self.chk_auto.isChecked():
+            self.runner.request(delay)
+        else:
+            self.lbl_state.setText("Settings changed – press 'Evaluate'.")
 
-    # --------------------------------------------------------------- analysis
-    def analysis_image(self):
-        """Corrected image, or the selected region of it."""
-        z = self.result.z
-        if self.roi is None:
-            return z
-        sub = afm.crop(z, self.channel.dx, self.channel.dy, self.roi)
-        if sub.size < 16:
-            return z
-        if self.chk_relevel.isChecked():
-            sub = afm.level_terraces(sub)
-        return sub
+    def apply(self, *_):
+        """Corrections changed (the expensive part: debounced)."""
+        self._changed()
 
     def analyse(self, *_):
-        if self.result is None:
-            return
-        ch, z = self.channel, self.result.z
-        u = ch.unit
+        """Only histogram / profile settings changed (fast: shorter delay)."""
+        self._changed(150)
+
+    def _on_busy(self, busy):
+        if busy:
+            self.lbl_state.setText("Evaluating …")
+        elif self.lbl_state.text().startswith("Evaluating"):
+            self.lbl_state.setText("")
+
+    def wait(self, timeout=60.0):
+        """Block (processing events) until the evaluation is up to date."""
+        return self.runner.wait(timeout)
+
+    def _make_job(self):
+        """Runs in the GUI thread: snapshot of all settings, then the work in the background."""
+        if self.channel is None:
+            return None
+        ch, corr = self.channel, self.corrections()
+        key = (id(ch), repr(corr))
+        hit = self._cache.get(key)
+        res0, st0 = (hit if hit is not None else (None, None))
+        data, dx, dy = ch.data, ch.dx, ch.dy
+        a = {"roi": self.roi, "relevel": self.chk_relevel.isChecked(), "bins": self.sp_bins.value(),
+             "prom": self.sp_prom.value() / 100, "ref": self.sp_ref.value(), "line": self.prof_line,
+             "width": self.sp_width.value(), "minstep": self.sp_minstep.value(), "edge": self.sp_edge.value()}
+
+        def evaluate():                      # background thread: no widget access
+            res = res0 if res0 is not None else afm.correct(data, corr, dx, dy)
+            st = st0 if st0 is not None else image_stats(res, dx, dy)
+            return key, res, st, analyse_image(res.z, dx, dy, a), res0 is None
+
+        return evaluate, self._evaluated
+
+    def _evaluated(self, out):
+        key, res, st, an, fresh = out
+        if self.channel is None or key[0] != id(self.channel):
+            return                           # image closed meanwhile
+        self._store(key, [res, st])
+        if key != self._key:
+            self.features = None             # pits / islands belong to the old image
+            if fresh or self._key is None or key[0] != self._key[0]:
+                self.log(f"Corrections {self.file.path.name} / {self.channel.label}: " + "; ".join(res.log))
+        self._key, self.result, self.stats = key, res, st
+        self.lbl_log.setText("\n".join(res.log))
+        self.hist, self.levelfit, self.region = an["hist"], an["levelfit"], an["region"]
+        self.profile, self.prof_steps = an["profile"], an["prof_steps"]
+        self._show()
+
+    def _show(self):
+        """Results table + plots from the evaluated state (no calculation)."""
+        self.results = self._rows()
+        self.table.set_rows(self.results)
+        self.redraw()
+        self.db.auto()
+
+    def _rows(self):
+        ch, u, st = self.channel, self.channel.unit, self.stats
         rows = []
-        r = afm.roughness(z)
-        rm = afm.roughness(z, self.result.mask) if self.result.mask.any() else None
+        r, rm = st["rough"], st["rough_masked"]
         for k, note in (("Sq", "RMS roughness"), ("Sa", "mean abs. deviation"), ("Sz", "peak to valley"),
                         ("Ssk", "skewness (<0: pits dominate)"), ("Sku", "kurtosis (3 = Gaussian)")):
             rows.append((k, r[k], "", "" if k in ("Ssk", "Sku") else u, note))
         if rm is not None:
             rows.append(("Sq (without excluded features)", rm["Sq"], "", u, "terrace / matrix roughness"))
-        try:
-            rows.append(("Correlation length (fast axis)", afm.correlation_length(z, ch.dx), "", "nm",
-                         "ACF = 1/e"))
-        except Exception:
-            pass
+        if st["corr_len"] is not None:
+            rows.append(("Correlation length (fast axis)", st["corr_len"], "", "nm", "ACF = 1/e"))
         ref = self.sp_ref.value()
-        za = self.analysis_image()
-        where = "region" if za is not z else "whole image"
-        self.hist = afm.height_histogram(za, bins=self.sp_bins.value(), prominence=self.sp_prom.value() / 100)
-        self.levelfit = afm.fit_levels(self.hist, ref) if len(self.hist.levels) else None
+        where = "region" if self.region else "whole image"
         lf = self.levelfit
         if lf is not None:
             for i, (c, e, w) in enumerate(zip(lf.centers, lf.errors, lf.widths)):
                 rows.append((f"Level {i + 1}", c, e, u, f"{where}, Gaussian fit, σ = {w:.3f} {u}"))
-            for i, (st, e) in enumerate(zip(lf.steps, lf.step_errors)):
-                rows.append((f"Step {i + 1}→{i + 2} (histogram)", st, e, u, f"= {st / ref:.2f} × reference"))
+            for i, (st_, e) in enumerate(zip(lf.steps, lf.step_errors)):
+                rows.append((f"Step {i + 1}→{i + 2} (histogram)", st_, e, u, f"= {st_ / ref:.2f} × reference"))
             if lf.ladder:
                 d, e = lf.ladder["step"], lf.ladder["error"]
                 rows.append(("Step height, all levels (histogram)", d, e, u,
                              f"= {d / ref:.3f} × reference; linear fit L = L0 + n·d"))
-        else:
+        elif self.hist is not None:
             for i, lv in enumerate(self.hist.levels):
                 rows.append((f"Level {i + 1}", lv, "", u, where))
         if self.profile is not None:
@@ -442,15 +543,13 @@ class AFMTab(QWidget):
                 rows.append((f"{k}: mean diameter", s["mean_d_eq_nm"], "", "nm", "equivalent disc"))
                 rows.append((f"{k}: mean depth/height", s["mean_extreme_nm"], "", u, "vs. reference level"))
                 rows.append((f"{k}: max depth/height", s["max_extreme_nm"], "", u, ""))
-        self.results = rows
-        self.table.set_rows(rows)
-        self.redraw()
-        self.db.auto()
+        return rows
 
     def on_features(self):
         if self.result is None:
             return
         z, dx, dy = self.result.z, self.channel.dx, self.channel.dy
+        key = self._key
         args = (self.sp_thr.value(), self.cb_kind.currentText())
         kw = {"min_pixels": self.sp_minpx.value(), "window_nm": self.sp_win.value()}
 
@@ -458,10 +557,12 @@ class AFMTab(QWidget):
             return afm.find_features(z, dx, dy, *args, **kw)
 
         def done(feat):
+            if key != self._key:
+                return                       # image / corrections changed meanwhile
             self.features = feat
             self.feat_table.set_rows([(r["#"], r["x_nm"], r["y_nm"], r["area_nm2"], r["d_eq_nm"],
                                        r["extreme_nm"], r["volume_nm3"]) for r in feat.table])
-            self.analyse()
+            self._show()
 
         run_async(self, find_features, done, buttons=[self.btn_feat])
 
@@ -475,28 +576,49 @@ class AFMTab(QWidget):
     def _press(self, ev):
         if ev.inaxes is self.ax_img and ev.button == 1 and self._toolbar_idle() and self.result is not None:
             self._drag = (ev.xdata, ev.ydata)
+            # rubber band with blitting: only the line is redrawn while dragging, not the image
+            (self._line,) = self.ax_img.plot([], [], "c-", lw=1.5, animated=True)
+            try:
+                self._blit_bg = self.plot.canvas.copy_from_bbox(self.ax_img.bbox)
+            except Exception:
+                self._blit_bg = None
 
     def _motion(self, ev):
-        if self._drag is None or ev.inaxes is not self.ax_img:
+        if self._drag is None or ev.inaxes is not self.ax_img or self._line is None:
             return
         x0, y0 = self._drag
         x1, y1 = ev.xdata, ev.ydata
         xs, ys = ([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0]) if self._region_mode() else ([x0, x1], [y0, y1])
-        if self._line is None:
-            (self._line,) = self.ax_img.plot(xs, ys, "c-", lw=1.5)
+        self._line.set_data(xs, ys)
+        canvas = self.plot.canvas
+        if self._blit_bg is not None:
+            canvas.restore_region(self._blit_bg)
+            self.ax_img.draw_artist(self._line)
+            canvas.blit(self.ax_img.bbox)
         else:
-            self._line.set_data(xs, ys)
-        self.plot.draw()
+            self._line.set_animated(False)
+            self.plot.draw()
+
+    def _end_drag(self):
+        if self._line is not None:
+            try:
+                self._line.remove()
+            except (ValueError, NotImplementedError):
+                pass
+        self._line = self._blit_bg = None
 
     def _release(self, ev):
         if self._drag is None:
             return
         p0 = self._drag
         self._drag = None
+        self._end_drag()
         if ev.inaxes is not self.ax_img or ev.xdata is None:
+            self.plot.draw()
             return
         p1 = (ev.xdata, ev.ydata)
         if np.hypot(p1[0] - p0[0], p1[1] - p0[1]) < 1e-3 * self.channel.width_nm / 1e3:
+            self.plot.draw()
             return
         # axes are in µm
         if self._region_mode():
@@ -508,57 +630,89 @@ class AFMTab(QWidget):
         x0, x1 = sorted(roi_nm[:2])
         y0, y1 = sorted(roi_nm[2:])
         self.roi = (x0, x1, y0, y1)
-        self.analyse()
+        self.runner.request(0)              # explicit user action: always evaluated
 
     def clear_roi(self):
         self.roi = None
-        self.analyse()
+        self.runner.request(0)
 
     def on_auto_profile(self):
         if self.result is None:
             return
-        try:
-            ap = afm.auto_profile(self.result.z, self.channel.dx, self.channel.dy)
-        except Exception as exc:
-            show_error(self, "Automatic profile", exc)
-            return
-        self.auto = ap
-        self.sp_width.blockSignals(True)
-        self.sp_width.setValue(ap.width_px)
-        self.sp_width.blockSignals(False)
-        self.set_profile(ap.p0, ap.p1)
+        z, dx, dy = self.result.z, self.channel.dx, self.channel.dy
+
+        def auto_profile():                  # background thread
+            return afm.auto_profile(z, dx, dy)
+
+        def done(ap):
+            self.auto = ap
+            self.sp_width.blockSignals(True)
+            self.sp_width.setValue(ap.width_px)
+            self.sp_width.blockSignals(False)
+            self.set_profile(ap.p0, ap.p1)
+
+        run_async(self, auto_profile, done, buttons=[self.btn_auto])
 
     def set_profile(self, p0_nm, p1_nm):
-        self._compute_profile(p0_nm, p1_nm)
-        self.analyse()
+        self.prof_line = (tuple(p0_nm), tuple(p1_nm))
+        self.runner.request(0)
 
     def _width_changed(self, *_):
-        if self.profile is not None and self.result is not None:
-            self._compute_profile(self.profile[2], self.profile[3])
-            self.analyse()
-
-    def _compute_profile(self, p0, p1):
-        s, h = afm.line_profile(self.result.z, self.channel.dx, self.channel.dy, p0, p1,
-                                width=self.sp_width.value())
-        self.profile = (s, h, p0, p1)
-        try:
-            self.prof_steps = afm.profile_steps(s, h, self.sp_minstep.value(), self.sp_edge.value(),
-                                                reference_step=self.sp_ref.value())
-        except Exception:
-            self.prof_steps = None
+        if self.prof_line is not None:
+            self._changed(150)
 
     # --------------------------------------------------------------- drawing
-    def redraw(self, *_):
+    def _on_tab(self, idx):
+        for name, i in (("img", self._tab_img), ("hist", self._tab_hist), ("psd", self._tab_psd)):
+            if i == idx and name in self._dirty:
+                self._refresh(name)
+
+    def _refresh(self, name, force=False):
+        """Redraw one plot – only if it is visible (or ``force``); otherwise it is marked and
+        drawn when its sub-tab is opened."""
         if self.result is None:
             return
+        idx = {"img": self._tab_img, "hist": self._tab_hist, "psd": self._tab_psd}[name]
+        if not force and self.tabs.currentIndex() != idx:
+            self._dirty.add(name)
+            return
+        self._dirty.discard(name)
+        {"img": self._draw_image, "hist": self._draw_hist, "psd": self._draw_psd}[name]()
+
+    def redraw(self, *_):
+        for name in ("img", "hist", "psd"):
+            self._refresh(name)
+
+    def flush_plots(self):
+        """Bring every plot up to date (before saving figures)."""
+        self.runner.wait()
+        for name in list(self._dirty):
+            self._refresh(name, force=True)
+
+    def _clim(self):
+        return np.nanpercentile(self.result.z, [self.sp_lo.value(), self.sp_hi.value()])
+
+    def _restyle_image(self, *_):
+        """Colour map / contrast: only the colour scaling of the existing image changes."""
+        if self.result is None or self._im is None:
+            return self._refresh("img")
+        lo, hi = self._clim()
+        self._im.set_clim(lo, hi)
+        self._im.set_cmap(self.cb_cmap.currentText())
+        if self.cbar is not None:
+            self.cbar.update_normal(self._im)
+        self.plot.draw()
+
+    def _draw_image(self):
         ch, z = self.channel, self.result.z
         fig = self.plot.figure
         self.ax_img.clear()
         self._line = None
-        lo, hi = np.nanpercentile(z, [self.sp_lo.value(), self.sp_hi.value()])
+        lo, hi = self._clim()
         ext = (0, ch.width_nm / 1e3, ch.height_nm / 1e3, 0)
         im = self.ax_img.imshow(z, cmap=self.cb_cmap.currentText(), vmin=lo, vmax=hi, extent=ext,
                                 interpolation="nearest")
+        self._im = im
         if self.cbar is None:
             self.cbar = fig.colorbar(im, ax=self.ax_img, shrink=0.9)
         else:
@@ -606,6 +760,8 @@ class AFMTab(QWidget):
             self.ax_prof.set_axis_off()
         self.plot.draw()
 
+    def _draw_hist(self):
+        ch = self.channel
         a = self.ax_hist
         a.clear()
         if self.hist is not None:
@@ -624,7 +780,7 @@ class AFMTab(QWidget):
             a.set_xlabel(f"height ({ch.unit})")
             a.set_ylabel("counts")
             ref = self.sp_ref.value()
-            where = "region" if self.roi is not None else "whole image"
+            where = "region" if self.region else "whole image"
             if lf is not None and lf.ladder:
                 a.set_title(f"{where}: step = {lf.ladder['step']:.4f} ± {lf.ladder['error']:.4f} {ch.unit} "
                             f"({lf.ladder['step'] / ref:.3f} u.c.)")
@@ -633,11 +789,13 @@ class AFMTab(QWidget):
             a.legend(loc="best")
         self.plot_hist.draw()
 
+    def _draw_psd(self):
+        ch = self.channel
         a = self.ax_psd
         a.clear()
-        f, p = afm.psd_1d(z, ch.dx, axis=1)
+        f, p = self.stats["psd_fast"]
         a.loglog(f * 1e3, p, "k-", lw=1, label="fast axis")
-        f2, p2 = afm.psd_1d(z, ch.dy, axis=0)
+        f2, p2 = self.stats["psd_slow"]
         a.loglog(f2 * 1e3, p2, "-", color="tab:blue", lw=1, alpha=0.7, label="slow axis")
         a.set_xlabel("spatial frequency (µm⁻¹)")
         a.set_ylabel(f"PSD ({ch.unit}² nm)")
@@ -654,6 +812,7 @@ class AFMTab(QWidget):
         return f"{self.file.path.stem}_{self.channel.name.replace(' ', '')}"
 
     def on_save_image(self):
+        self.runner.wait()               # results of the newest settings
         if self.result is None:
             return
         p = self._out_dir() / f"{self._stem()}_corrected.txt"
@@ -663,6 +822,7 @@ class AFMTab(QWidget):
         self.db.attach(p, "corrected image")
 
     def on_save_profile(self):
+        self.runner.wait()               # results of the newest settings
         if self.profile is None:
             return
         p = self._out_dir() / f"{self._stem()}_profile.csv"
@@ -690,12 +850,13 @@ class AFMTab(QWidget):
         if self.profile is not None:
             curves.append(Curve("profile", self.profile[0], self.profile[1], "distance (nm)",
                                 f"height ({self.channel.unit})"))
-        settings = {"channel": self.channel.label, "corrections": str(self.corrections()),
+        settings = {"channel": self.channel.label, "corrections": self._key[1],
                     "width_nm": self.channel.width_nm, "height_nm": self.channel.height_nm}
         return Measurement(sample="", technique="AFM", raw_path=str(self.file.path), label=self.channel.label,
                            measured_at=file_date(self.file.path), settings=settings, results=res, curves=curves)
 
     def on_save_results(self):
+        self.runner.wait()               # results of the newest settings
         if self.result is None:
             return
         p = self._out_dir() / f"{self._stem()}_results.csv"
@@ -703,7 +864,7 @@ class AFMTab(QWidget):
             self.log(f"Results saved: {p}")
             df = pd.DataFrame(self.results, columns=["Quantity", "Value", "Error", "Unit", "Note"])
             meta = {"Content": "AFM results", "Evaluated": now(), "File": self.file.path.name,
-                    "Channel": self.channel.label, "Corrections": str(self.corrections())}
+                    "Channel": self.channel.label, "Corrections": self._key[1]}
             if self.roi is not None:
                 meta["Histogram region (nm)"] = "x %.0f-%.0f, y %.0f-%.0f" % self.roi
             if self.profile is not None:
@@ -722,6 +883,7 @@ class AFMTab(QWidget):
     def on_save_figs(self):
         if self.result is None:
             return
+        self.flush_plots()
         p = self._out_dir() / f"{self._stem()}.png"
         dpi = self.export.dpi()
         save_canvas(self.plot.figure, p, dpi)

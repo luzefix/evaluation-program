@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
@@ -755,3 +755,88 @@ def run_async(owner, fn, on_done, buttons=()):
     QApplication.setOverrideCursor(Qt.BusyCursor)
     thread.start()
     return True
+
+
+class LatestRunner(QObject):
+    """Debounced background evaluation that always ends with the *newest* settings.
+
+    ``request(delay_ms)`` (re)starts a single-shot timer; when it fires, ``make_job()`` runs
+    in the GUI thread, reads the widgets and returns ``(fn, on_done)`` (or None to skip).
+    ``fn()`` runs in a background thread (plain data only), ``on_done(result)`` in the GUI
+    thread. While a job is running, new requests are queued (only the newest is kept);
+    the result of a job that has been superseded meanwhile is discarded, so slider
+    changes never pile up and never freeze the window. ``busy(bool)`` signals start / end."""
+
+    busy = Signal(bool)
+
+    def __init__(self, owner, make_job, delay_ms=300, title="Calculation"):
+        super().__init__(owner)
+        self.owner, self.make_job, self.delay_ms, self.title = owner, make_job, delay_ms, title
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._start)
+        self._running = None            # (thread, job, receiver)
+        self._pending = False
+        self._gen = 0
+
+    def request(self, delay_ms=None):
+        """Evaluate soon (debounced); a running job is superseded."""
+        self._gen += 1
+        self._timer.start(self.delay_ms if delay_ms is None else max(0, int(delay_ms)))
+
+    def is_idle(self) -> bool:
+        return self._running is None and not self._timer.isActive() and not self._pending
+
+    def wait(self, timeout=60.0) -> bool:
+        """Process events until idle (tests, export of up-to-date figures)."""
+        import time
+        t0 = time.time()
+        while not self.is_idle() and time.time() - t0 < timeout:
+            if self._timer.isActive() and self._running is None:
+                self._timer.stop()
+                self._start()
+            QApplication.processEvents()
+            time.sleep(0.005)
+        return self.is_idle()
+
+    def _start(self):
+        if self._running is not None:
+            self._pending = True
+            return
+        self._pending = False
+        try:
+            spec = self.make_job()
+        except Exception as exc:
+            show_error(self.owner, self.title, exc)
+            return
+        if spec is None:
+            return
+        fn, on_done = spec
+        gen = self._gen
+        thread, job = QThread(self), _Job(fn)
+        job.moveToThread(thread)
+
+        def finish(result, exc):
+            thread.quit()
+            thread.wait()
+            self._running = None
+            stale = self._pending or gen != self._gen
+            if not stale:
+                if exc is not None:
+                    show_error(self.owner, self.title, exc)
+                else:
+                    try:
+                        on_done(result)
+                    except Exception as e:
+                        show_error(self.owner, self.title, e)
+            if self._pending or (gen != self._gen and not self._timer.isActive()):
+                self._start()
+            else:
+                self.busy.emit(False)
+
+        recv = _Receiver(self, finish)
+        self._running = (thread, job, recv)
+        job.done.connect(recv.receive, Qt.QueuedConnection)
+        thread.started.connect(job.run)
+        self.busy.emit(True)
+        thread.start()
