@@ -385,7 +385,28 @@ def install(window):
 
     m.aboutToShow.connect(rebuild)
     rebuild()
+    _install_provenance(window)
     return m
+
+
+def _install_provenance(window):
+    """Exports carry the settings of the visible tab (evalprog.provenance). Widgets are read
+    only in the GUI thread; exports from background threads get the last values read."""
+    from PySide6.QtCore import QThread
+
+    from evalprog import provenance
+    last = {}
+
+    def provider():
+        app = QApplication.instance()
+        if app is not None and QThread.currentThread() is app.thread():
+            tab = window.current_tab()
+            last.clear()
+            if tab is not None:
+                last.update(current_values(tab))
+        return dict(last)
+
+    provenance.SETTINGS_PROVIDER = provider
 
 
 def _ask_save(window, tab):

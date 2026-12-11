@@ -89,6 +89,8 @@ def write_origin(path: Path, meta: dict, columns: list):
     """CSV with a metadata block (# key: value) and three header lines (long name,
     unit, comment). ``columns``: list of (name, unit, comment, values); columns of
     different length are padded with empty cells."""
+    from evalprog import provenance
+    meta = {**meta, **{k: v for k, v in provenance.meta().items() if k not in meta}}
     lines = [f"# {_clean(k)}: {_clean(v)}" for k, v in meta.items() if v not in (None, "")]
     lines.append(f"# {ORIGIN_NOTE}")
     for row in range(3):
@@ -140,6 +142,18 @@ def export_size(fig) -> tuple[float, float]:
     return round(w, 2), round(h, 2)
 
 
+def _png_meta(path, kw: dict) -> dict:
+    """PNG files carry program version and settings as text chunks (Software, Comment)."""
+    if Path(path).suffix.lower() != ".png" or "metadata" in kw:
+        return kw
+    from evalprog import provenance
+    md = {"Software": provenance.program()}
+    s = provenance.settings_json()
+    if s:
+        md["Comment"] = "Settings: " + s
+    return {**kw, "metadata": md}
+
+
 def save_canvas(fig, path, dpi: int, size=None, **kw) -> Path:
     """Save a figure shown in the GUI with a fixed export size (``size`` in inches; default:
     the figure attribute ``evalprog_export_size`` if set, else :func:`export_size`) instead of the current window size; the on-screen figure is
@@ -150,7 +164,7 @@ def save_canvas(fig, path, dpi: int, size=None, **kw) -> Path:
     fig.set_size_inches(*size, forward=False)
     try:
         apply_fonts(fig)
-        fig.savefig(path, dpi=dpi, **kw)
+        fig.savefig(path, dpi=dpi, **_png_meta(path, kw))
     finally:
         fig.set_size_inches(*old, forward=False)
         if fig.canvas is not None:
@@ -167,7 +181,8 @@ def save_figure(path: Path, dpi: int, draw, *args, figsize=None, **kw):
         draw(fig, *args, **kw)
         if figsize is None:
             fig.set_size_inches(*export_size(fig), forward=False)
-        fig.savefig(fit_path(path), dpi=dpi, bbox_inches="tight")
+        path = fit_path(path)
+        fig.savefig(path, dpi=dpi, bbox_inches="tight", **_png_meta(path, kw={}))
 
 
 

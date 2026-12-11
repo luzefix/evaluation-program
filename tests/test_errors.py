@@ -34,3 +34,21 @@ def test_errlog_writes_file(tmp_path):
             if h not in handlers:
                 h.close()
         errlog.log.handlers = handlers
+
+
+def test_exports_carry_program_and_settings(tmp_path, monkeypatch):
+    import numpy as np
+    from matplotlib.figure import Figure
+    from PIL import Image
+
+    from evalprog import provenance
+    from evalprog.core.export import save_canvas, write_origin
+    monkeypatch.setattr(provenance, "SETTINGS_PROVIDER", lambda: {"sp_search": 0.5, "cb_model": "auto"})
+    write_origin(tmp_path / "a.csv", {"Content": "test"}, [("x", "K", "", np.arange(3.0))])
+    text = (tmp_path / "a.csv").read_text(encoding="utf-8-sig")
+    assert "# Program: Evaluation Program" in text and "sp_search=0.5" in text
+    fig = Figure()
+    fig.add_subplot().plot([0, 1])
+    save_canvas(fig, tmp_path / "a.png", dpi=50)
+    info = Image.open(tmp_path / "a.png").text
+    assert info["Software"].startswith("Evaluation Program") and "cb_model" in info["Comment"]
