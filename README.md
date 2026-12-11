@@ -13,7 +13,14 @@ notebooks without the GUI.
 | R(H) / Harmonics | Zurich lock-in field sweeps (LabVIEW or Python lock-in program .h5/.csv) with 1f/2f/3f: symmetrisation, R(T), heating from 3f, normal Hall subtraction, R_H and n, multi-channel AHE/THE tanh decomposition, emergent inductance (phase / capacitance correction), series comparisons with power-law fits |
 | Noise | lock-in noise time series (HDF5/CSV, any size, streamed): Welch PSD with errors, lock-in filter correction, 1/f^α fit, integrated noise, lines, drift, spectrogram, comparison with references (ratio, χ² test) |
 | AFM | Bruker NanoScope `.spm` / ASCII matrices: scar removal, plane / polynomial / terrace levelling, line alignment, roughness, terrace levels and step heights, profiles, PSD, pits / islands |
-| MPMS, Ellipsometry, TEM | planned |
+| Rocking curve (XRD sub-tab) | ω scans (`.xrdml`, two-column): Gauss / Lorentz / pseudo-Voigt / split pseudo-Voigt, optional broad diffuse component, FWHM in arcsec |
+| XRR | Parratt + Névot–Croce, layer model from formula + density, local / global fit, Kiessig thickness, SLD profile |
+| Relaxation, f-Sweep | lock-in signal vs. time after a step / vs. frequency, fits (exponentials, power laws, RC, Debye, Cole–Cole, resonator …) |
+| MPMS | M(T), M(H) |
+| Phase diagram | H–T diagram from the transitions saved in the database |
+| Ellipsometry | in-situ polarisation-modulation log, calibration baseline, Ψ/Δ |
+| Database, Planer | sample database, chair-drive archive, elabFTW labbook, measurement plan per sample |
+| TEM | planned |
 
 ## Installation
 
@@ -31,6 +38,16 @@ evalprog            # or: python -m evalprog   or: python run.py
 In Spyder run `run.py` with "Execute in an external system terminal" (or set the
 graphics backend to Qt).
 
+### Installer for colleagues
+
+Download `EvaluationProgram-<version>-setup.exe` from the
+[releases](https://github.com/luzefix/evaluation-program/releases) and run it (no admin rights
+needed). On the first start the program asks where the database and the archive folder are
+(*File → Setup*). *Help → Check for updates* tells you when a newer version is out.
+
+To publish a release: set `__version__` in `src/evalprog/__init__.py`, commit, then
+`git tag v<version>` and `git push --tags`; the *Release* workflow builds the installer.
+
 ### Stand-alone app
 
 ```bash
@@ -40,6 +57,28 @@ pyinstaller evaluation_program.spec
 
 The app is created in `dist/EvaluationProgram/` (Windows `EvaluationProgram.exe`,
 macOS `EvaluationProgram.app`). Build on the operating system you want to run it on.
+
+## Everyday workflow
+
+* **Drag & drop** files onto the window: they go into the visible page. *File → Save / Open
+  session* stores the file lists of all pages.
+* **Evaluation menu** (acts on the visible page):
+  * *Save settings as preset … / Apply preset*: all controls of the page under a name
+    (e.g. "STO (001) Empyrean", "Hall 2 K"). Presets are JSON files in
+    `~/.evaluation_program/presets/` and can be copied to colleagues.
+  * *Batch evaluation …*: choose files or a folder and a preset; every file is loaded and
+    evaluated, the results of all files end up in one table (CSV export) and, if ticked, in
+    the database. XRD fits the substrate peaks of every scan.
+  * *Watch folder for new files …*: files that the measurement program writes into a folder
+    are loaded as soon as they stop growing.
+* **Exports** (CSV and PNG) contain the program version, the git commit and the settings of
+  the page (`# Program:` / `# Settings:` lines, PNG text chunks), so a figure can be traced
+  back to how it was made.
+* **Problems**: a file that cannot be read gives a message with the file name and the likely
+  cause; details go to the error log (*Help → Open error log*,
+  `~/.evaluation_program/evalprog.log`). Freezes are in the performance log, crashes in
+  `crash.log`.
+* **F1** shows the help section of the visible page.
 
 ## XRD
 
@@ -136,6 +175,25 @@ Files are classified automatically as field sweeps or R(T) curves.
 All results go to `<measurement folder>/output/` (CSV with Origin header lines) and
 `output/figures/`.
 
+## Rocking curve
+
+Sub-tab of XRD. Reads ω scans from `.xrdml` (one curve per scan line) or two-column files
+(ω, intensity). Profiles: Gaussian, Lorentzian, pseudo-Voigt (η free) and split pseudo-Voigt
+(left / right FWHM); optionally a second broad component (sharp coherent peak on a diffuse
+background, typical for epitaxial films) with common or free centre; background none /
+constant / linear. Errors from the covariance (scaled with χ²_red), derived quantities
+(integrated intensity, intensity ratio, FWHM in arcsec) by error propagation. *Fit all*
+fits every loaded curve with the same model.
+
+## XRR
+
+Parratt recursion with Névot–Croce roughness. Layers are given by chemical formula and mass
+density (f1, f2 from the Henke tables, so anomalous dispersion and absorption are included);
+Kα1 and Kα2 are summed. Every parameter has a *fit* tick and min / max; the fit range is set
+with the spin boxes or by dragging in the plot; local or global (differential evolution)
+fit. *Kiessig* estimates the thickness from the fringe spacing as a start value. The SLD
+profile and a comparison of several scans are in the sub-tabs.
+
 ## AFM
 
 * **Files**: Bruker / Veeco NanoScope (`.spm`, `.000` …, all channels; height in nm
@@ -206,6 +264,22 @@ read as before.
   and averaging (3) rows are used.
 * R(T): the computed `R1…R3` (Ω) and `rho1…rho3` (Ω m) of every lock-in are channels.
 
+## Relaxation and f-Sweep
+
+Both pages read the files of the Python lock-in program (and LabVIEW harmonics files) in the
+background, one entry per lock-in / segment. Choose harmonic, V or Z = V/I and X / Y / R / θ,
+then a model:
+
+* **Relaxation** (signal vs. time after a field / temperature step): exponential, stretched
+  exponential, double exponential, power laws, logarithmic.
+* **f-Sweep** (signal vs. reference frequency; sweeper scans `*_Fscan_*.csv`, stepwise R(f)):
+  RC low / high pass, Debye, Cole–Cole, Havriliak–Negami, resonator, Lorentz, power law.
+  Complex models are fitted to the shown quantity or to X and Y together.
+
+Parameters can be fixed; errors are 1σ from the covariance, derived quantities (⟨τ⟩, Q …)
+by error propagation; quality χ²_red, R², AIC, BIC. Ticked entries are fitted together
+(*Fit all*); *Fit results* plots each parameter against T, H or f.
+
 ## Noise
 
 Noise spectra of lock-in time series (tab *Noise*), e.g. a measurement at a fixed field
@@ -239,6 +313,22 @@ compared with references (high field, excitation off).
 * **Export** to `<data folder>/output/`: PSD (FFT bins and log-binned), drift,
   results table and ratios as CSV with Origin header lines; PNG of the spectra and
   spectrograms.
+
+## Phase diagram
+
+H–T diagram of one or several samples from the results saved in the database; nothing is
+evaluated on this page. A temperature result (Tc, T_MI, T_C …) is drawn at the field of its
+measurement (R(T) without a stored field at 0 T), a field result (Hall-fit Hc, coercive field
+…) at its temperature. Series are grouped as *technique · key*; tick the ones that belong to
+the diagram. Manual points can be added for features without a stored result. *Save* writes
+CSV + PNG.
+
+## Ellipsometry
+
+In-situ polarisation-modulation log of the growth chamber (tab-separated, decimal comma
+allowed): DC intensity, 1f / 2f lock-in signals, pyrometer temperature, status. Load the
+film run and a calibration run (baseline); several runs can be compared against time or
+temperature, optionally relative to the start (Ψ − Ψ0, Δ − Δ0).
 
 ## Materials database
 
@@ -274,20 +364,28 @@ pip install -e .[dev]
 pytest
 ```
 
-Tests use synthetic data (`tests/synth.py`). Real example files for each instrument
-should be added to `tests/data/` as they become available.
+Tests use synthetic data (`tests/synth.py`) and run in CI on every push.
+
+Real measurement files are not put into the (public) repository. To check that real files
+still load, keep a local folder with one sub-folder per page (`xrd`, `rsm`, `xrr`, `rocking`,
+`rt`, `harmonics`, `lockin`, `noise`, `afm`, `ellipsometry`) and run
+
+```powershell
+$env:EVALPROG_REALDATA = "C:\path\to\realdata"; python -m pytest tests/test_realdata.py -v
+```
+
+A file named `bad_*` must fail with a readable error instead.
 
 ## Roadmap
 
-* MPMS M(T), M(H)
-* Ellipsometry
+* TEM
 * GenX integration for XRR (run GenX fits / read `.hgx` results)
 * eLabFTW: upload results and figures to experiments via the REST API
 * Python control of the Zurich Instruments lock-ins (zhinst)
 
 ## Database
 
-Every analysis tab (XRD, RSM, R(T), AFM) has a **Database** box: the sample name is
+Every analysis page has a **Database** box: the sample name is
 guessed from the file name (element initials + number, e.g. `CIO9`; known sample names
 are preferred) and can be corrected before *Save to database*. Results, the raw-file
 path, the settings and the curves (scan, R(T), profile) are stored in a local SQLite file

@@ -31,6 +31,7 @@ from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
 from .xrr_tab import XRRTab
+from . import help as page_help
 from . import session
 from . import setup_dialog
 from . import workflow
@@ -365,6 +366,11 @@ class MainWindow(QMainWindow):
         a.triggered.connect(materials.reload)
         m.addAction(a)
         m = self.menuBar().addMenu("&Help")
+        a = QAction("Help for this page", self)
+        a.setShortcut("F1")
+        a.setShortcutVisibleInContextMenu(True)
+        a.triggered.connect(lambda: page_help.show_help(self))
+        m.addAction(a)
         a = QAction("Open performance log (freezes)", self)
         a.setToolTip("Every freeze of the window > 0.25 s with the code that caused it")
         a.triggered.connect(self.open_perf_log)

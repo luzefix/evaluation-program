@@ -635,3 +635,15 @@ def test_phase_and_plan_tabs(window):
     window.phase.reload()
     window.phase.reload_points()
     window.plan.on_load(quiet=True)
+
+
+def test_help_for_every_page(window):
+    from evalprog.gui import help as page_help
+    text = page_help.readme_path().read_text(encoding="utf-8")
+    for title, heading in page_help.SECTIONS.items():
+        assert page_help.section(text, heading), f"README has no section '## {heading}' for page {title}"
+    window.tabs.setCurrentIndex(1)
+    dlg = page_help.show_help(window)
+    assert "Help" in dlg.windowTitle()
+    dlg.close()
+    window.tabs.setCurrentIndex(0)
