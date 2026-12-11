@@ -43,13 +43,22 @@ def window(tmp_path_factory):
     w.close()
 
 
+def _wait_jobs(tab, name, timeout=30):
+    import time
+    t0 = time.time()
+    while name in tab.__dict__.get("_async_jobs", {}) and time.time() - t0 < timeout:
+        QApplication.processEvents()
+        time.sleep(0.02)
+
+
 def test_xrd_tab(window, tmp_path):
     tab = window.xrd
     x, y = xrd_scan(get_substrate("SrTiO3", "(001)"))
     p = tmp_path / "s.xy"
     write_xy(p, x, y)
     tab.load(str(p))
-    tab.on_fit_substrate()
+    tab.on_fit_substrate()                  # background thread
+    _wait_jobs(tab, "fit_substrate")
     assert len(tab.sub_result.peaks) == 4
     assert tab.correction.zero_shift == pytest.approx(0.05, abs=0.01)
     tab._on_span(45.0, 47.0)  # SRO (002) at ~46.2 deg, STO (002) at 46.47
@@ -216,14 +225,6 @@ def test_harmonics_tab(window, tmp_path):
     rh = t[t["technique"] == "R(H)"]
     assert len(rh) == 2 and rh["R(H) T (K)"].notna().all()
     assert current_db().curves(int(rh["id"].iloc[0]))
-
-
-def _wait_jobs(tab, name, timeout=30):
-    import time
-    t0 = time.time()
-    while name in tab.__dict__.get("_async_jobs", {}) and time.time() - t0 < timeout:
-        QApplication.processEvents()
-        time.sleep(0.02)
 
 
 def test_afm_tab(window, tmp_path):

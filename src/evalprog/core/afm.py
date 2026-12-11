@@ -963,7 +963,7 @@ def fit_levels(hist: Histogram, reference_step=None) -> LevelFit | None:
     p0, lo, hi = [], [], []
     for lv in hist.levels:
         a0 = float(np.interp(lv, x, hist.smooth))
-        p0 += [a0, lv, max(sep / 4, 2 * bw)]
+        p0 += [a0, lv, _level_width(x, hist.smooth, lv, a0, sep, bw)]
         lo += [0, lv - sep / 2, bw / 2]
         hi += [np.inf, lv + sep / 2, sep * 2]
     p0.append(0.0)
@@ -991,16 +991,36 @@ def fit_levels(hist: Histogram, reference_step=None) -> LevelFit | None:
             err += list(ek[:3])
         p = np.array(p + [0.0])
         err = np.array(err + [0.0])
-    centers = p[1:-1:3]
+    # a Gaussian that collapsed (amplitude ~0) or ran into its position bound did not find a
+    # level: it would give a wrong step height, so it is dropped
+    a_fit, c_fit = p[0:-1:3], p[1:-1:3]
+    lv = np.asarray(hist.levels, float)
+    ok = (a_fit > 0.1 * np.maximum(p0[0:-1:3], 1e-12)) & (np.abs(c_fit - lv) < 0.45 * sep)
+    if not ok.any():
+        return None
+    keep = np.flatnonzero(ok)
+    centers = c_fit[keep]
     order = np.argsort(centers)
     centers = centers[order]
-    cerr = err[1:-1:3][order]
-    widths = np.abs(p[2:-1:3][order])
-    amps = p[0:-1:3][order]
+    cerr = err[1:-1:3][keep][order]
+    widths = np.abs(p[2:-1:3][keep][order])
+    amps = a_fit[keep][order]
     steps = np.diff(centers)
     serr = np.hypot(cerr[1:], cerr[:-1])
     ladder = _ladder_fit(centers, cerr, reference_step, floor=bw / 10)
     return LevelFit(centers, cerr, widths, amps, steps, serr, _gauss_sum(x, *p), ladder)
+
+
+def _level_width(x, smooth, lv, a0, sep, bw) -> float:
+    """Start value for the Gaussian σ of one level: half width at half maximum of the
+    smoothed histogram around ``lv`` (within ± half the level spacing)."""
+    sel = np.abs(x - lv) < sep / 2
+    if a0 > 0 and sel.sum() > 2:
+        above = x[sel][smooth[sel] >= a0 / 2]
+        if above.size:
+            fwhm = above.max() - above.min() + bw
+            return float(np.clip(fwhm / 2.355, bw / 2 * 1.01, sep))
+    return max(sep / 4, 2 * bw)
 
 
 def _ladder_fit(centers, cerr, reference_step, floor=1e-6) -> dict:
