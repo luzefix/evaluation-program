@@ -32,6 +32,7 @@ from .rocking_tab import RockingTab
 from .rt_tab import RTTab
 from .xrr_tab import XRRTab
 from . import session
+from . import setup_dialog
 from . import workflow
 from . import theme
 from .common import PlotFontsDialog, load_plot_fonts
@@ -331,6 +332,10 @@ class MainWindow(QMainWindow):
 
     def _menus(self):
         m = self.menuBar().addMenu("&File")
+        a = QAction("Setup (database, archive folder) …", self)
+        a.triggered.connect(lambda: setup_dialog.run_setup(self))
+        m.addAction(a)
+        m.addSeparator()
         quit_ = QAction("Quit", self)
         quit_.setShortcut("Ctrl+Q")
         quit_.triggered.connect(self.close)
@@ -367,6 +372,9 @@ class MainWindow(QMainWindow):
         a = QAction("Open error log", self)
         a.setToolTip("Files that could not be read and calculations that failed, with details")
         a.triggered.connect(self.open_error_log)
+        m.addAction(a)
+        a = QAction("Check for updates …", self)
+        a.triggered.connect(lambda: setup_dialog.check_updates(self))
         m.addAction(a)
         a = QAction("About", self)
         a.triggered.connect(lambda: QMessageBox.about(
@@ -452,6 +460,8 @@ def run(argv=None) -> int:
     theme.apply(app, theme.saved_mode())
     w = MainWindow()
     w.show()
+    if setup_dialog.needed():
+        QTimer.singleShot(0, lambda: setup_dialog.run_setup(w))
     from . import stallwatch
     w._stallwatch = stallwatch.install(w)     # ~/.evaluation_program/perf.log
     if os.environ.get("EVALPROG_SMOKE"):

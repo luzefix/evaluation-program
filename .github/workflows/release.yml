@@ -1,0 +1,51 @@
+name: Release
+
+# Push a tag "v0.2.0" (same as evalprog.__version__) to build the Windows installer and
+# publish it as a GitHub release; colleagues get it via Help > Check for updates.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .[dev,excel]
+      - name: Version must match the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          v=$(python -c "import evalprog; print(evalprog.__version__)")
+          test "v$v" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != version $v"; exit 1; }
+      - name: Bake commit into the app
+        shell: bash
+        run: git rev-parse --short HEAD > src/evalprog/_build.txt
+      - run: pyinstaller --noconfirm evaluation_program.spec
+      - name: Installer
+        shell: bash
+        run: |
+          choco install innosetup -y --no-progress
+          v=$(python -c "import evalprog; print(evalprog.__version__)")
+          "/c/Program Files (x86)/Inno Setup 6/iscc.exe" //DAppVersion=$v installer/evalprog.iss
+          cd dist && 7z a ../EvaluationProgram-$v-windows.zip EvaluationProgram
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EvaluationProgram-installer
+          path: |
+            installer/Output/*.exe
+            EvaluationProgram-*-windows.zip
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: |
+            installer/Output/*.exe
+            EvaluationProgram-*-windows.zip
+          generate_release_notes: true

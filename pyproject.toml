@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "evaluation-program"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Evaluation of thin-film growth, characterisation and low-temperature transport data (XRD, RSM, R(T), ...)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,6 +24,9 @@ excel = ["openpyxl>=3.1"]
 
 [project.scripts]
 evalprog = "evalprog.__main__:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "evalprog.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
