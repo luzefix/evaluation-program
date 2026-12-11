@@ -8,11 +8,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QThread, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
+                               QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton,
                                QSplitter, QTableView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from evalprog.db import elab
@@ -26,6 +26,11 @@ OPS = ["=", "≠", "<", "≤", ">", "≥", "contains", "is set", "is empty"]
 NORMALISE = ["none", "max = 1", "min-max", "at x (value below)"]
 COLORS = ["tab:blue", "tab:red", "tab:green", "tab:purple", "tab:orange", "tab:brown", "tab:pink",
           "tab:gray", "tab:olive", "tab:cyan"]
+
+
+def datetime_now() -> str:
+    from datetime import datetime
+    return f"{datetime.now():%H:%M:%S}"
 
 
 # ------------------------------------------------------------------ model
@@ -374,6 +379,69 @@ def start_sync(owner, force=False, on_done=None):
     return True
 
 
+# -------------------------------------------------------------- push thread
+class PushWorker(QObject):
+    """Pushes samples to the chair drive in a background thread (see evalprog.db.push)."""
+    progress = Signal(int, int, str)        # done, total, current item
+    finished = Signal(list, str)            # reports, error message ('' if ok)
+
+    def __init__(self, path, samples, root):
+        super().__init__()
+        self.path, self.samples, self.root = path, list(samples), root
+        self.cancel = False
+
+    def run(self):
+        from evalprog.db import archive as ar, push
+        from .widgets import settings as _settings
+        db = None
+        reports, err = [], ""
+        try:
+            db = Database(self.path)      # own connection: sqlite objects are per thread
+            t = push.FolderTransport(self.root)
+            write_loc = str(_settings().value("archive_write_location", "true")).lower() == "true"
+            for k, name in enumerate(self.samples):
+                if self.cancel:
+                    break
+                pre = f"{name} ({k + 1}/{len(self.samples)}): " if len(self.samples) > 1 else f"{name}: "
+                rep = push.push_sample(db, name, t, progress=lambda i, n, f: self.progress.emit(i, n, pre + f),
+                                       cancelled=lambda: self.cancel)
+                s = db.get_sample(name) or {}
+                if write_loc and s.get("elab_id") and elab.is_configured() and not rep.cancelled:
+                    try:
+                        folder = ar.sample_folder(self.root, name, s.get("series") or None)
+                        para = elab.location_html(ar.unc_path(folder), rep.overview or None, drive_path=folder)
+                        changed = elab.Client(elab.load_config()).update_location(
+                            s.get("elab_kind") or "experiments", int(s["elab_id"]), para)
+                        rep.elab = "data location " + ("written to the top of the entry" if changed
+                                                       else "already up to date")
+                    except Exception as exc:
+                        rep.elab = f"data location not written: {exc}"
+                reports.append(rep)
+        except Exception as exc:
+            err = str(exc)
+        finally:
+            if db is not None:
+                db.close()
+        self.finished.emit(reports, err)
+
+
+class _MainThreadRelay(QObject):
+    """Receives worker signals in the GUI thread. Connecting a worker signal straight to a
+    Python closure runs the closure in the worker thread (crashes when it touches widgets)."""
+
+    def __init__(self, on_progress, on_done, parent=None):
+        super().__init__(parent)
+        self._p, self._d = on_progress, on_done
+
+    @Slot(int, int, str)
+    def progress(self, i, n, text):
+        self._p(i, n, text)
+
+    @Slot(list, str)
+    def done(self, reports, err):
+        self._d(reports, err)
+
+
 # --------------------------------------------------------------------- tab
 class DatabaseTab(QWidget):
     def __init__(self, parent=None):
@@ -381,6 +449,7 @@ class DatabaseTab(QWidget):
         self.full = pd.DataFrame()
         self.filters: list[FilterRow] = []
         self._sync_thread = None
+        self._push_thread = None
         self._build()
         self._stale = False
         BUS.changed.connect(self._on_db_changed)
@@ -414,7 +483,15 @@ class DatabaseTab(QWidget):
         b_arch = QPushButton("Change archive folder …")
         b_arch.clicked.connect(self.on_archive_root)
         lay.addWidget(group("Database", [self.lbl_db, hbox(b_db, b_reload), b_move]))
-        lay.addWidget(group("Archive of evaluated data", [self.lbl_arch, b_arch]))
+        self.b_push = QPushButton("Push sample to chair drive")
+        self.b_push.setToolTip("Copies all measurements of the selected sample(s) to "
+                               "<archive>/<series>/<sample>/<method>/: raw files (raw/), every evaluated or "
+                               "exported file (evaluated/), results and curves from the database, sample info "
+                               "and synthesis parameters. Pushing again only copies what is new or changed; "
+                               "nothing on the drive is deleted or overwritten by a different file.")
+        self.b_push.clicked.connect(self.on_push)
+        self.lbl_push = info_label("")
+        lay.addWidget(group("Archive of evaluated data", [self.lbl_arch, b_arch, self.b_push, self.lbl_push]))
 
         self.cb_view = combo(["per measurement", "per sample"])
         self.cb_view.setToolTip("per sample: one row per sample, results as '<technique>: <quantity>' "
@@ -858,6 +935,89 @@ class DatabaseTab(QWidget):
         p, _ = QFileDialog.getSaveFileName(self, "Export table", str(Path.home() / "database.csv"), "CSV (*.csv)")
         if p:
             self.model.df.drop(columns=["ids"], errors="ignore").to_csv(p, index=False)
+
+    def on_push(self):
+        """Push everything of the selected sample(s) to the chair drive, in the background."""
+        if self._push_thread is not None:
+            return
+        sel = self.selected_rows()
+        names = list(dict.fromkeys(str(n) for n in sel["sample"])) if "sample" in sel else []
+        db = current_db()
+        if not names:
+            all_names = db.sample_names()
+            if not all_names:
+                QMessageBox.information(self, "Push to chair drive", "The database has no samples yet.")
+                return
+            name, ok = QInputDialog.getItem(self, "Push to chair drive", "Sample:", all_names, editable=False)
+            if not ok:
+                return
+            names = [name]
+        root = archive_root(self)
+        if not root:
+            return
+        from evalprog.db import archive as ar
+        first = db.get_sample(names[0]) or {}
+        dest = ar.unc_path(ar.sample_folder(root, names[0], first.get("series") or None))
+        what = names[0] if len(names) == 1 else f"{len(names)} samples ({', '.join(names[:6])}" + \
+            (" ..." if len(names) > 6 else "") + ")"
+        if QMessageBox.question(
+                self, "Push to chair drive",
+                f"Copy all measurements and evaluations of {what} to the chair drive?\n\n"
+                f"{dest if len(names) == 1 else root}\n\n"
+                "Raw files, evaluated/exported files, results and curves, sample info. "
+                "Only new or changed files are copied; nothing is deleted.") != QMessageBox.Yes:
+            return
+        dlg = QProgressDialog("Collecting files …", "Cancel", 0, 0, self)
+        dlg.setWindowTitle("Push to chair drive")
+        dlg.setMinimumDuration(300)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        th = QThread(self)
+        w = PushWorker(db.path, names, root)
+        w.moveToThread(th)
+        th.started.connect(w.run)
+
+        def prog(i, n, text):
+            dlg.setMaximum(max(n, 1))
+            dlg.setValue(i)
+            dlg.setLabelText(f"{text}  ({i}/{n})" if text else f"{i}/{n}")
+
+        def done(reports, err):
+            th.quit()
+            th.wait()
+            self._push_thread = self._push_worker = None
+            relay.deleteLater()
+            self.b_push.setEnabled(True)
+            dlg.close()
+            if err:
+                self.lbl_push.setText(f"Push failed: {err}")
+                QMessageBox.warning(self, "Push to chair drive", f"Push failed:\n{err}")
+                return
+            ncopied = sum(len(r.copied) for r in reports)
+            self.lbl_push.setText(f"{datetime_now()} pushed {', '.join(r.sample for r in reports)}: "
+                                  f"{ncopied} file(s) copied")
+            box = QMessageBox(QMessageBox.Information, "Push to chair drive",
+                              "\n\n".join(r.summary() for r in reports) or "Cancelled.", parent=self)
+            b_open = box.addButton("Open folder", QMessageBox.ActionRole) if reports else None
+            box.addButton(QMessageBox.Ok)
+            box.exec()
+            if b_open is not None and box.clickedButton() is b_open:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(
+                    str(ar.sample_folder(root, reports[0].sample,
+                                         (current_db().get_sample(reports[0].sample) or {}).get("series") or None))))
+
+        def cancel():
+            w.cancel = True
+            dlg.setLabelText("Cancelling after the current file …")
+
+        relay = _MainThreadRelay(prog, done, self)          # GUI updates in the main thread
+        w.progress.connect(relay.progress)
+        w.finished.connect(relay.done)
+        dlg.canceled.connect(cancel)
+        self._push_thread, self._push_worker = th, w
+        self.b_push.setEnabled(False)
+        th.start()
+        dlg.show()
 
     def on_archive_root(self):
         cur = archive_root(self, ask=False) or ("G:\\" if Path("G:\\").exists() else str(Path.home()))
