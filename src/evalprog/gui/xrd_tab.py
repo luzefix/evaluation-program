@@ -316,6 +316,10 @@ class XRDTab(QWidget):
 
         run_async(self, fit_substrate, done, buttons=[self.btn_sub])
 
+    def batch_evaluate(self):
+        """Batch evaluation (Evaluation menu): substrate peaks and correction after loading."""
+        self.on_fit_substrate()
+
     def _recompute_correction(self):
         if self.sub_result is None:
             return

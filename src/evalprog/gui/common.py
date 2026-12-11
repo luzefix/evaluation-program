@@ -641,9 +641,48 @@ class ComparisonPanel(QWidget):
 
 
 # ------------------------------------------------------------------ settings memory
+REMEMBERED: dict[str, dict] = {}     # settings group -> widgets (used by gui/workflow.py presets)
+
+
+def widget_value(w):
+    if isinstance(w, QCheckBox):
+        return w.isChecked()
+    if isinstance(w, (QDoubleSpinBox, QSpinBox)):
+        return w.value()
+    if isinstance(w, QComboBox):
+        return w.currentText()
+    if isinstance(w, QLineEdit):
+        return w.text()
+    return None
+
+
+def set_widget_value(w, v) -> bool:
+    """Set a remembered widget from a stored value; False if the value does not fit."""
+    try:
+        if isinstance(w, QCheckBox):
+            w.setChecked(v is True or str(v).lower() == "true")
+        elif isinstance(w, QDoubleSpinBox):
+            w.setValue(float(v))
+        elif isinstance(w, QSpinBox):
+            w.setValue(int(float(v)))
+        elif isinstance(w, QComboBox):
+            i = w.findText(str(v))
+            if i < 0:
+                return False
+            w.setCurrentIndex(i)
+        elif isinstance(w, QLineEdit):
+            w.setText(str(v))
+        else:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def remember(name: str, widgets: dict):
     """Restore the values of ``widgets`` (key -> widget) from the settings group ``name`` and
     store them again whenever one changes (as R(H) remembers L, w, t, ...)."""
+    REMEMBERED[name] = widgets
     s = settings()
     s.beginGroup(name)
     try:

@@ -26,7 +26,7 @@ def window(tmp_path_factory):
     from evalprog.gui import app as app_mod, rsm_tab, rt_tab, xrd_tab
     MainWindow = app_mod.MainWindow
 
-    def raiser(parent, title, exc):
+    def raiser(parent, title, exc, **_kw):
         raise AssertionError(f"{title}: {exc}")
 
     from evalprog.gui import afm_tab, fsweep_tab, harmonics_tab, lockin_fit_tab, mpms_tab, noise_tab, relaxation_tab, rocking_tab
@@ -516,3 +516,46 @@ def test_plot_font_dialog(window, tmp_path, monkeypatch):
         dlg.close()
         common.PlotFontsDialog._instance = None
         ps.set_fonts(label=0, tick=0, legend=0, title=0)
+
+
+def test_presets_batch_watch(window, tmp_path, monkeypatch):
+    from evalprog.gui import workflow
+    monkeypatch.setattr(workflow, "PRESET_DIR", tmp_path / "presets")
+    tab = window.xrd
+    assert workflow.preset_group(tab) == "xrd"
+    tab.sp_npeaks.setValue(3)
+    workflow.save_preset(tab, "STO test")
+    tab.sp_npeaks.setValue(1)
+    assert workflow.apply_preset(tab, "STO test") == []
+    assert tab.sp_npeaks.value() == 3
+    # batch: two scans, results of both collected
+    load = workflow.tab_loaders(window)[tab]
+    rows = []
+    for i in range(2):
+        x, y = xrd_scan(get_substrate("SrTiO3", "(001)"))
+        p = tmp_path / f"b{i}.xy"
+        write_xy(p, x, y)
+        rows.append(workflow.results_rows(p, workflow.evaluate_file(tab, load, p, "STO test")))
+    assert [r["file"] for r in rows] == ["b0.xy", "b1.xy"]
+    assert all(len(r) > 2 for r in rows)
+    # watch folder: a new file is loaded once its size is stable
+    d = tmp_path / "watch"
+    d.mkdir()
+    n0 = len(tab.entries)
+    w = workflow.FolderWatcher(window, tab, load, d, exts=["xy"], settle_s=0.0)
+    write_xy(d / "new.xy", x, y)
+    (d / "ignore.txt").write_text("x")
+    w.check()
+    w.check()
+    w.stop()
+    assert len(tab.entries) == n0 + 1
+
+
+def test_evaluation_menu_every_page(window):
+    """The Evaluation menu builds for every page (start page, database, sub-tabs ...)."""
+    menu = next(a.menu() for a in window.menuBar().actions() if a.text() == "&Evaluation")
+    for i in range(window.tabs.count()):
+        window.tabs.setCurrentIndex(i)
+        menu.aboutToShow.emit()
+        assert menu.actions()
+    window.tabs.setCurrentIndex(0)

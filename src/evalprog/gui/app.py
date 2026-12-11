@@ -32,6 +32,7 @@ from .rocking_tab import RockingTab
 from .rt_tab import RTTab
 from .xrr_tab import XRRTab
 from . import session
+from . import workflow
 from . import theme
 from .common import PlotFontsDialog, load_plot_fonts
 from .home import HomePage, add_recent
@@ -93,6 +94,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self._frame())
         self._menus()
         session.install(self)
+        workflow.install(self)
         s = settings()
         geo = s.value("geometry")
         if geo is not None:
