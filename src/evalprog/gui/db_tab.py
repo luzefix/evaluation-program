@@ -34,11 +34,17 @@ class FrameModel(QAbstractTableModel):
 
     def __init__(self, df=None):
         super().__init__()
-        self.df = df if df is not None else pd.DataFrame()
+        self._set(df if df is not None else pd.DataFrame())
+
+    def _set(self, df):
+        # cell values as a plain object array: df.iat per cell copies df.attrs (the column
+        # groups) every time – 120 000 cells took 30 s in resizeColumnsToContents
+        self.df = df
+        self._vals = df.to_numpy(dtype=object)
 
     def set_frame(self, df):
         self.beginResetModel()
-        self.df = df.reset_index(drop=True)
+        self._set(df.reset_index(drop=True))
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
@@ -50,7 +56,7 @@ class FrameModel(QAbstractTableModel):
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid():
             return None
-        v = self.df.iat[index.row(), index.column()]
+        v = self._vals[index.row(), index.column()]
         if role == Qt.DisplayRole:
             if v is None or (isinstance(v, float) and np.isnan(v)):
                 return ""
@@ -79,7 +85,7 @@ class FrameModel(QAbstractTableModel):
         if key.notna().sum() < self.df[col].notna().sum():
             key = self.df[col].astype(str).str.lower()
         idx = key.sort_values(ascending=order == Qt.AscendingOrder, na_position="last", kind="stable").index
-        self.df = self.df.loc[idx].reset_index(drop=True)
+        self._set(self.df.loc[idx].reset_index(drop=True))
         self.layoutChanged.emit()
 
 
@@ -491,6 +497,7 @@ class DatabaseTab(QWidget):
 
         self.model = FrameModel()
         self.view = QTableView()
+        self.view.horizontalHeader().setResizeContentsPrecision(60)   # widths from 60 rows, not all
         self.view.setModel(self.model)
         self.view.setSortingEnabled(True)
         self.view.setSelectionBehavior(QAbstractItemView.SelectRows)
