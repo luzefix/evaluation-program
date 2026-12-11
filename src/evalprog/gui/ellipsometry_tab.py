@@ -176,7 +176,7 @@ class EllipsometryTab(QWidget):
             try:
                 self._add_run(load_log(p))
             except Exception as e:  # noqa: BLE001
-                show_error(self, "Load run", e)
+                show_error(self, "Load run", e, path=p)
 
     def _cmp_curves(self, keys, param, right_sig):
         """One quantity of several runs against time or temperature."""
@@ -212,7 +212,7 @@ class EllipsometryTab(QWidget):
             self.film = load_log(path)
             self._add_run(self.film)
         except Exception as e:  # noqa: BLE001
-            return show_error(self, "Load film run", e)
+            return show_error(self, "Load film run", e, path=path)
         self.update_label()
         self.redraw()
 
@@ -221,7 +221,7 @@ class EllipsometryTab(QWidget):
             self.cal = load_log(path)
             self._add_run(self.cal)
         except Exception as e:  # noqa: BLE001
-            return show_error(self, "Load calibration", e)
+            return show_error(self, "Load calibration", e, path=path)
         self.update_label()
         self.make_baseline()
 

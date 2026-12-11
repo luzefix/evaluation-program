@@ -14,6 +14,8 @@ with ``widget.setProperty("role", "primary" | "accent" | "subtle")``.
 
 from __future__ import annotations
 
+from evalprog import errlog
+
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QObject, Qt
@@ -412,7 +414,7 @@ def apply(app: QApplication | None = None, mode_: str = "light"):
         try:
             fn()
         except Exception:
-            pass
+            errlog.log.info("theme listener %r failed", fn, exc_info=True)
     # matplotlib toolbars pick their icon colour from the palette when they are built: rebuild icons
     for w in app.allWidgets():
         if type(w).__name__ == "NavigationToolbar2QT":

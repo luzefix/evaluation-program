@@ -235,7 +235,7 @@ class RTTab(QWidget):
         try:
             d = load_rt(path)
         except Exception as exc:
-            show_error(self, f"Could not read {Path(path).name}", exc)
+            show_error(self, "Could not read file", exc, path=path)
             return
         self.datasets.append(d)
         di = len(self.datasets) - 1

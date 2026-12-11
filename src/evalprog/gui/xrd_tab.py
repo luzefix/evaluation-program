@@ -264,7 +264,7 @@ class XRDTab(QWidget):
                 raise ValueError("This file is a 2D map: open it in the RSM tab")
         except Exception as exc:
             self.log(f"  ✗ {Path(path).name}: {exc}")
-            show_error(self, "Could not read file", exc)
+            show_error(self, "Could not read file", exc, path=path)
             return
         self._store()
         self.entries.append({"scan": scan, "sub_result": None, "correction": Correction(), "film_peaks": [],

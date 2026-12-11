@@ -362,6 +362,10 @@ class MainWindow(QMainWindow):
         a.setToolTip("Every freeze of the window > 0.25 s with the code that caused it")
         a.triggered.connect(self.open_perf_log)
         m.addAction(a)
+        a = QAction("Open error log", self)
+        a.setToolTip("Files that could not be read and calculations that failed, with details")
+        a.triggered.connect(self.open_error_log)
+        m.addAction(a)
         a = QAction("About", self)
         a.triggered.connect(lambda: QMessageBox.about(
             self, "Evaluation Program",
@@ -374,6 +378,13 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Performance log", f"No freeze logged yet.\n{PERF_LOG}")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(PERF_LOG)))
+
+    def open_error_log(self):
+        from evalprog.errlog import LOG_FILE
+        if not LOG_FILE.exists():
+            QMessageBox.information(self, "Error log", f"No error logged yet.\n{LOG_FILE}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(LOG_FILE)))
 
     def open_materials(self):
         materials.USER_DIR.mkdir(parents=True, exist_ok=True)
@@ -431,6 +442,8 @@ def install_crash_log():
 
 def run(argv=None) -> int:
     _crash_fh = install_crash_log()      # keep the file object alive
+    from evalprog import errlog
+    errlog.install()                     # ~/.evaluation_program/evalprog.log
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setApplicationName("Evaluation Program")
     app.setOrganizationName("EvaluationProgram")
