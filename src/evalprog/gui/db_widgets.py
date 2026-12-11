@@ -357,8 +357,9 @@ class SaveToDB:
         s = current_db().get_sample(sample) if sample else None
         src = next((Path(m.raw_path).name for m in ms if m.raw_path), "")
         default_title = (self.title() if self.title else "") or (f"{self.technique}: {src}" if src else self.technique)
-        dlg = ElabTargetDialog(client, default_title, sample,
-                               (s or {}).get("elab_id"), self.parent)
+        from evalprog.db import labbook_config as lcfg
+        dlg = ElabTargetDialog(client, default_title, sample, (s or {}).get("elab_id"), self.parent,
+                               template=lcfg.THIN_FILM["template"] if lcfg.thin_film_slot(self.technique) else "")
         if not dlg.exec():
             return
         import tempfile
@@ -393,7 +394,7 @@ class SaveToDB:
                 except OSError:
                     pass
         QApplication.restoreOverrideCursor()
-        self.lbl.setText(f'Added to elabFTW (Messtag {row.day}, {row.section}): <a href="{link}">{link}</a>')
+        self.lbl.setText(f'Added to elabFTW ({row.placed}): <a href="{link}">{link}</a>')
         self.lbl.setOpenExternalLinks(True)
         if dlg.chk_attach.isChecked():
             self.attach(link, "elabFTW entry")

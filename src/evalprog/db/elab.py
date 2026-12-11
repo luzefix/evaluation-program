@@ -285,17 +285,47 @@ def entry_link(cfg: dict, kind: str, eid: int) -> str:
     return f"{cfg['url']}/{page}.php?mode=view&id={int(eid)}"
 
 
+def template_body(client: Client, title: str) -> str:
+    """Main text of the experiment template ``title`` ('' if not found)."""
+    for t in client._get("experiments_templates") or []:
+        if (t.get("title") or "").strip().lower() == title.strip().lower():
+            return t.get("body") or client._get(f"experiments_templates/{int(t['id'])}").get("body") or ""
+    return ""
+
+
 def append_row(cfg: dict, kind: str, eid: int, row, figure_paths=(), client: Client | None = None) -> str:
-    """Upload the figure(s), then put ``row`` (a :class:`labbook.Row`) into the day block and
-    section of the entry (LABBOOK_STYLE.md). Returns the entry link."""
-    from . import labbook
+    """Upload the figure(s), then put ``row`` (a :class:`labbook.Row`) into the entry
+    (LABBOOK_STYLE.md, layout per :mod:`labbook_config`):
+
+    * thin-film sample entry and a method with a fixed place (XRD, RSM, AFM, R(T), ...): into
+      that place of the template's characterisation table (added from the template if missing);
+      main values also into the empty cells of the template's summary table;
+    * otherwise: into the 'Messtag' block of the measurement day, under the section of the method.
+
+    ``row.placed`` tells where it went. Returns the entry link."""
+    from . import labbook, labbook_config as lcfg
     client = client or Client(cfg)
     for p in figure_paths or ():
         if p:
             row.figures.append(download_url(client.upload(kind, eid, p, comment=row.title)))
-    # read the entry just before writing (figures are uploaded before), change only our row
-    body = client._get(f"{kind}/{int(eid)}").get("body") or ""
-    new = labbook.insert_row(body, row.day, row.section, labbook.row_html(row), row.ref)
+    # read the entry just before writing (figures are uploaded before), change only our part
+    ent = client._get(f"{kind}/{int(eid)}")
+    body = ent.get("body") or ""
+    slot = lcfg.thin_film_slot(row.technique)
+    if slot and lcfg.is_thin_film(ent.get("category_title")):
+        tmpl = None
+        if labbook.find_char_table(body) is None:
+            try:
+                tmpl = labbook.characterisation_table(template_body(client, lcfg.THIN_FILM["template"]))
+            except Exception:
+                tmpl = None
+        new = labbook.insert_thin_film(body, slot, row, tmpl)
+        new, filled, _ = labbook.fill_summary(new, row.summary)
+        row.placed = f"thin-film entry, place '{slot}'" + (f"; summary table: {', '.join(filled)}"
+                                                            if filled else "")
+    else:
+        new = labbook.insert_row(body, row.day, row.section, labbook.row_html(row), row.ref)
+        row.placed = f"Messtag {row.day}, {row.section}"
     if new != body:
         client._request("PATCH", f"{kind}/{int(eid)}", json.dumps({"body": new}).encode("utf-8"),
                         "application/json")

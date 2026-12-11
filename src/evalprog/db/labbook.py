@@ -126,6 +126,8 @@ class Row:
     ref: str = ""
     when: datetime | None = None
     day: str = ""                                   # JJJJ-MM-TT of the measurement
+    summary: dict = field(default_factory=dict)     # column of the thin-film summary table -> [(label, text)]
+    placed: str = ""                                # where the row went (set when written)
 
     @property
     def section(self) -> str:
@@ -274,7 +276,23 @@ def build_row(technique: str, ms, title: str, note: str = "", user: str = "", da
     return Row(title=title, technique=technique, params=params_of(technique, tech_ms),
                results=results_of(technique, ms) if with_results else [], note=note, user=user,
                data=list(dict.fromkeys(str(d) for d in data if d)), figures=list(figures),
-               ref=ref or new_ref(when), when=when, day=day_of(ms, when.date()))
+               ref=ref or new_ref(when), when=when, day=day_of(ms, when.date()),
+               summary=summary_of(technique, tech_ms))
+
+
+def summary_of(technique: str, ms) -> dict:
+    """Values for the summary table of the thin-film template: column -> [(label, text)]."""
+    out: dict = {}
+    for pat, col in cfg.THIN_FILM["summary"].get(technique, []):
+        for m in ms:
+            have = {(r.key, r.label) for r in m.results}
+            for r in m.results:
+                if not _match(r.key, pat) or not _is_num(r.value):
+                    continue
+                if r.label and "(" in r.label and (r.key, r.label.split(" (")[0]) in have:
+                    continue                    # single reflection; the mean is used
+                out.setdefault(col, []).append((r.label, value_error(r.value, r.error)))
+    return out
 
 
 # ------------------------------------------------------------------ HTML
@@ -300,6 +318,14 @@ def _results_table(rows) -> str:
 
 def row_html(row: Row) -> str:
     """``<tr>`` for the section table (LABBOOK_STYLE.md 2.4)."""
+    right = "".join(f'<p><img src="{_esc(u)}" alt="{_esc(row.title)}" width="{IMG_WIDTH}" /></p>'
+                    for u in row.figures)
+    return (f'<tr><td style="vertical-align: top; width: {ROW_WIDTH};">' + _left_html(row)
+            + f'</td><td style="vertical-align: top;">{right}</td></tr>')
+
+
+def _left_html(row: Row) -> str:
+    """Title, stamp, note, Messparameter, Ergebnisse, footer: the text part of every export."""
     when = row.when or datetime.now()
     left = [f"<p><strong>{_esc(row.title)}</strong><br /><em>{when:%Y-%m-%d %H:%M}, "
             + (f"{_esc(row.user)}, " if row.user else "") + f"{PROGRAM}</em></p>"]
@@ -324,10 +350,7 @@ def row_html(row: Row) -> str:
         foot.append(f"Ref: {_esc(row.ref)}")
     if foot:
         left.append("<p><em>" + " · ".join(foot) + "</em></p>")
-    right = "".join(f'<p><img src="{_esc(u)}" alt="{_esc(row.title)}" width="{IMG_WIDTH}" /></p>'
-                    for u in row.figures)
-    return (f'<tr><td style="vertical-align: top; width: {ROW_WIDTH};">' + "".join(left)
-            + f'</td><td style="vertical-align: top;">{right}</td></tr>')
+    return "".join(left)
 
 
 # ------------------------------------------------------------------ placing a row in the body
@@ -412,6 +435,205 @@ def insert_row(body: str, day: str, section: str, tr: str, ref: str = "") -> str
     close = body.rfind("</tbody>", s, e)
     pos = close if close >= 0 else e - len("</table>")
     return body[:pos] + tr + "\n" + body[pos:]
+
+
+# ------------------------------------------------------------------ thin films: fixed places
+def _text(fragment: str) -> str:
+    t = re.sub(r"<[^>]+>", " ", fragment or "")
+    return re.sub(r"\s+", " ", html.unescape(t).replace("\xa0", " ")).strip()
+
+
+def _top_cells(body: str, s: int, e: int) -> list:
+    """(start, end) of the cells of the row body[s:e] (not those of nested tables)."""
+    return [(cs, ce) for cs, ce, d in _pairs(body, "td", s, e) if d == 0]
+
+
+def _top_rows(body: str, s: int, e: int) -> list:
+    return [(rs, re_) for rs, re_, d in _pairs(body, "tr", s, e) if d == 0]
+
+
+def find_char_table(body: str):
+    """(start, end) of the characterisation table of a thin-film entry: the table whose rows
+    have 'Overview:' / 'Detailed Information' in their right cell."""
+    tables = sorted(_pairs(body, "table"), key=lambda x: x[0])
+    for s, e, d in tables:
+        for rs, re_ in _top_rows(body, s, e):
+            cells = _top_cells(body, rs, re_)
+            if len(cells) >= 2:
+                t = _text(body[cells[1][0]:cells[1][1]])
+                if t.startswith("Overview") or "Detailed Information" in t:
+                    return s, e
+    # older entries with empty right cells: the table whose rows name at least two methods
+    labels = [_slot_re(x) for x in set(cfg.THIN_FILM["slots"].values())]
+    for s, e, d in tables:
+        n = 0
+        for rs, re_ in _top_rows(body, s, e):
+            cells = _top_cells(body, rs, re_)
+            if len(cells) >= 2:
+                left = _text(body[cells[0][0]:cells[0][1]])
+                n += (len(left) < 200 and "programm" not in left.lower()     # not a lab book row
+                      and any(p.search(left) for p in labels))
+        if n >= 2:
+            return s, e
+    return None
+
+
+def characterisation_table(template_body: str) -> str | None:
+    """HTML of the characterisation table of a template (to add it to an entry that lacks it)."""
+    t = find_char_table(template_body or "")
+    return template_body[t[0]:t[1]] if t else None
+
+
+def _slot_re(label: str):
+    return re.compile(rf"(?<![\w(]){re.escape(label)}(?![\w)])", re.I)
+
+
+def find_slot(body: str, label: str):
+    """(start, end) of the right cell of the row of method ``label`` in the characterisation table."""
+    t = find_char_table(body)
+    if t is None:
+        return None
+    pat = _slot_re(label)
+    for rs, re_ in _top_rows(body, *t):
+        cells = _top_cells(body, rs, re_)
+        if len(cells) >= 2 and pat.search(_text(body[cells[0][0]:cells[0][1]])):
+            return cells[1]
+    return None
+
+
+def _empty_slot_row(label: str) -> str:
+    return (f"<tr><td>{_esc(label)}</td><td><p>Overview:</p>"
+            '<details class="mce-accordion"><summary>Detailed Information</summary></details></td></tr>')
+
+
+def ensure_slot(body: str, label: str, template_table: str | None = None) -> str:
+    """Body in which the characterisation table (from the template) and the row of ``label`` exist."""
+    if find_slot(body, label):
+        return body
+    t = find_char_table(body)
+    if t is None:
+        table = template_table or f'<table border="1"><tbody>{_empty_slot_row(label)}</tbody></table>'
+        sep = "\n" if body and not body.endswith("\n") else ""
+        body = body + sep + table
+        if find_slot(body, label):
+            return body
+        t = find_char_table(body)
+    s, e = t
+    # end of the table's own rows (a nested results table has its own </tbody>)
+    tb = [x for x in _pairs(body, "tbody", s, e) if x[2] == 0 and not any(
+        a < x[0] < b for a, b, d in _pairs(body, "table", s + 1, e) if d == 0)]
+    pos = tb[-1][1] - len("</tbody>") if tb else e - len("</table>")
+    return body[:pos] + _empty_slot_row(label) + "\n" + body[pos:]
+
+
+def _innermost(body: str, tag: str, i: int):
+    hits = [(s, e) for s, e, _ in _pairs(body, tag) if s < i < e]
+    return max(hits, key=lambda x: x[0]) if hits else None
+
+
+def remove_ref(body: str, ref: str) -> str:
+    """Remove an earlier thin-film export with this Ref (overview paragraph and detail accordion)."""
+    for _ in range(10):
+        i = body.find(f"Ref: {ref}")
+        if i < 0:
+            break
+        p = _innermost(body, "p", i)
+        d = _innermost(body, "details", i)
+        if p and "<img" in body[p[0]:p[1]]:
+            hit = p
+        elif d and not ("Detailed Information" in _text(body[d[0]:body.find("</summary>", d[0]) + 10])):
+            hit = d
+        elif p:
+            hit = p
+        else:
+            break
+        body = body[:hit[0]] + body[hit[1]:]
+    return body
+
+
+def thin_film_html(row: Row) -> tuple[str, str]:
+    """(overview, detail) of an export into a thin-film entry: figure + caption under 'Overview:',
+    parameters and results as an accordion inside 'Detailed Information'."""
+    when = row.when or datetime.now()
+    imgs = "<br />".join(f'<img src="{_esc(u)}" alt="{_esc(row.title)}" width="{IMG_WIDTH}" />'
+                         for u in row.figures)
+    cap = f"<em>{_esc(row.title)}, {when:%Y-%m-%d} · Ref: {_esc(row.ref)}</em>"
+    overview = f"<p>{imgs}<br />{cap}</p>" if imgs else f"<p>{cap}</p>"
+    detail = _accordion(f"{row.title} ({when:%Y-%m-%d})", _left_html(row))
+    return overview, detail
+
+
+def insert_thin_film(body: str, label: str, row: Row, template_table: str | None = None) -> str:
+    """Body with the export ``row`` in the fixed place of method ``label`` (thin-film entry).
+    An export with the same Ref is replaced; text written by hand stays as it is."""
+    body = remove_ref(body or "", row.ref) if row.ref else (body or "")
+    body = ensure_slot(body, label, template_table)
+    cs, ce = find_slot(body, label)
+    overview, detail = thin_film_html(row)
+    det = None
+    for s, e, d in _pairs(body, "details", cs, ce):
+        if d == 0 and "Detailed Information" in _text(body[s:body.find("</summary>", s) + 10]):
+            det = (s, e)
+            break
+    if det is None:
+        end = ce - len("</td>")
+        add = overview + '<details class="mce-accordion"><summary>Detailed Information</summary>' + detail + "</details>"
+        return body[:end] + add + body[end:]
+    ds, de = det
+    inner_end = de - len("</details>")
+    body = body[:inner_end] + detail + body[inner_end:]
+    return body[:ds] + overview + body[ds:]
+
+
+def fill_summary(body: str, summary: dict) -> tuple[str, list, list]:
+    """Write results into the empty cells of the template's summary table
+    ('Parameter | $d$ in nm | … | $RRR$'). Returns (body, filled, skipped) with column names."""
+    filled, skipped = [], []
+    if not summary:
+        return body, filled, skipped
+    table = None
+    for s, e, d in sorted(_pairs(body, "table"), key=lambda x: x[0]):
+        rows = _top_rows(body, s, e)
+        if rows:
+            cells = _top_cells(body, *rows[0])
+            if cells and _text(body[cells[0][0]:cells[0][1]]).lower() == "parameter":
+                table = rows
+                break
+    if table is None:
+        return body, filled, list(summary)
+
+    def colname(t):
+        return t.replace("$", "").split(" in ")[0].strip()
+
+    head = [colname(_text(body[a:b])) for a, b in _top_cells(body, *table[0])]
+    edits = []                                       # (cell start, cell end, text)
+    for col, entries in summary.items():
+        if col not in head:
+            skipped.append(col)
+            continue
+        j = head.index(col)
+        data = table[1:]
+        for label, text in entries:
+            if len(data) == 1:
+                rows = data
+            else:
+                rows = [r for r in data if label and label.lower() in
+                        _text(body[_top_cells(body, *r)[0][0]:_top_cells(body, *r)[0][1]]).lower()]
+            if len(rows) != 1:
+                skipped.append(f"{col} [{label}]" if label else col)
+                continue
+            cells = _top_cells(body, *rows[0])
+            if j >= len(cells) or _text(body[cells[j][0]:cells[j][1]]):
+                skipped.append(f"{col} [{label}]" if label else col)   # not empty: written by hand
+                continue
+            if any(c[0] == cells[j][0] for c in edits):
+                continue
+            edits.append((cells[j][0], cells[j][1], text))
+            filled.append(col)
+    for a, b, text in sorted(edits, reverse=True):
+        open_end = body.find(">", a) + 1
+        body = body[:open_end] + _esc(text) + body[b - len("</td>"):]
+    return body, filled, skipped
 
 
 def figure_name(sample: str, technique: str, when: datetime | None = None) -> str:
