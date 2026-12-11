@@ -218,29 +218,38 @@ def test_harmonics_tab(window, tmp_path):
     assert current_db().curves(int(rh["id"].iloc[0]))
 
 
+def _wait_jobs(tab, name, timeout=30):
+    import time
+    t0 = time.time()
+    while name in tab.__dict__.get("_async_jobs", {}) and time.time() - t0 < timeout:
+        QApplication.processEvents()
+        time.sleep(0.02)
+
+
 def test_afm_tab(window, tmp_path):
     tab = window.afm
     z, _ = afm_terraces()
     p = tmp_path / "img.spm"
     write_nanoscope(p, [("Height", z), ("Phase", z * 0)])
     tab.load(str(p))
+    assert tab.wait()
     assert tab.cb_channel.count() == 2
+    assert tab.result is not None
     tab.cb_bg.setCurrentText("terraces (facet level)")
     tab.cb_rows.setCurrentText("median of differences")
+    assert tab.wait()
     steps = tab.hist.steps[tab.hist.steps > 0.2]
     assert np.median(steps) == pytest.approx(0.3905, abs=0.03)
     tab.set_profile((100.0, 1000.0), (1900.0, 1000.0))
+    assert tab.wait()
     assert tab.profile is not None
     tab.cb_kind.setCurrentText("pits")
     tab.sp_thr.setValue(1.0)
     tab.on_features()                       # background thread
-    import time
-    t0 = time.time()
-    while "find_features" in tab.__dict__.get("_async_jobs", {}) and time.time() - t0 < 30:
-        QApplication.processEvents()
-        time.sleep(0.02)
+    _wait_jobs(tab, "find_features")
     assert tab.features.summary["count"] >= 5
     tab.chk_showmask.setChecked(True)
+    tab.flush_plots()
     tab.plot.figure.savefig(tmp_path / "afm.png")
     # step analysis: wide profile across the steps, then a region
     tab.cb_smooth.setCurrentText("gaussian")
@@ -248,19 +257,49 @@ def test_afm_tab(window, tmp_path):
     tab.sp_width.setValue(10)
     tab.sp_edge.setValue(60.0)
     tab.set_profile((20.0, 300.0), (1980.0, 300.0))
+    assert tab.wait()
     ps = tab.prof_steps
     assert len(ps.heights) >= 5
     assert np.median(np.abs(ps.heights)) == pytest.approx(0.3905, abs=0.03)
     tab.set_roi((300.0, 1000.0, 1100.0, 1900.0))
+    assert tab.wait()
     assert tab.levelfit is not None and len(tab.levelfit.centers) >= 2
     assert tab.levelfit.ladder["step"] == pytest.approx(0.3905, abs=0.04)
+    tab.flush_plots()
     tab.plot_hist.figure.savefig(tmp_path / "afm_hist.png")
     tab.clear_roi()
     tab.cb_bow.setCurrentText("3")
+    assert tab.wait()
     tab.on_auto_profile()
+    _wait_jobs(tab, "auto_profile")
+    assert tab.wait()
     assert tab.profile is not None and tab.auto is not None
     assert tab.sp_width.value() == tab.auto.width_px
     assert abs(tab.auto.steps.direction[0]) > 0.9   # synthetic steps run along y
+
+
+def test_afm_manual_and_stale(window, tmp_path):
+    """Manual mode only flags changes; a burst of changes ends with the newest settings."""
+    tab = window.afm
+    z, _ = afm_terraces()
+    p = tmp_path / "img2.spm"
+    write_nanoscope(p, [("Height", z)])
+    tab.load(str(p))
+    assert tab.wait()
+    key = tab._key
+    tab.chk_auto.setChecked(False)
+    tab.sp_mask.setValue(3.0)
+    assert tab.runner.is_idle() and tab._key == key
+    assert "Evaluate" in tab.lbl_state.text()
+    tab.btn_eval.click()
+    assert tab.wait()
+    assert tab._key != key and "mask_sigma=3.0" in tab._key[1]
+    tab.chk_auto.setChecked(True)
+    for v in (3.5, 4.0, 4.5, 5.0):          # burst: only the last one counts
+        tab.sp_mask.setValue(v)
+    assert tab.wait()
+    assert "mask_sigma=5.0" in tab._key[1]
+    assert "mask_sigma=5.0" in tab.db_record().settings["corrections"]
 
 
 def test_database(window, tmp_path):
