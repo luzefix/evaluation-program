@@ -462,10 +462,12 @@ class ComparisonPanel(QWidget):
         self.dpi = dpi
         self.name = name
         self.last = None
+        self._dirty = False
         self.list = QListWidget()
         self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.list.setMinimumHeight(140)
-        self.list.itemSelectionChanged.connect(self.replot)
+        # shift-click / dragging over the list fires many selection changes: plot once at the end
+        self.list.itemSelectionChanged.connect(debounced(self, self.replot, 120))
         b_all, b_none = QPushButton("All"), QPushButton("None")
         b_all.clicked.connect(self.list.selectAll)
         b_none.clicked.connect(self.list.clearSelection)
@@ -543,8 +545,18 @@ class ComparisonPanel(QWidget):
         return [it.data(Qt.UserRole) for it in self.list.selectedItems()]
 
     def replot(self, *_):
-        if self.last is not None and self.selected():
-            self.plot(quiet=True)
+        if self.last is None or not self.selected():
+            return
+        if not self.isVisible():          # hidden sub-tab: redraw when it is shown again
+            self._dirty = True
+            return
+        self.plot(quiet=True)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        if self._dirty:
+            self._dirty = False
+            QTimer.singleShot(0, self.replot)
 
     def plot(self, quiet=False):
         keys = self.selected()
