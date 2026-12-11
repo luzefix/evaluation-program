@@ -358,11 +358,22 @@ class MainWindow(QMainWindow):
         a.triggered.connect(materials.reload)
         m.addAction(a)
         m = self.menuBar().addMenu("&Help")
+        a = QAction("Open performance log (freezes)", self)
+        a.setToolTip("Every freeze of the window > 0.25 s with the code that caused it")
+        a.triggered.connect(self.open_perf_log)
+        m.addAction(a)
         a = QAction("About", self)
         a.triggered.connect(lambda: QMessageBox.about(
             self, "Evaluation Program",
             f"Evaluation Program {__version__}<br>Thin-film XRD, RSM, transport and AFM analysis."))
         m.addAction(a)
+
+    def open_perf_log(self):
+        from .stallwatch import PERF_LOG
+        if not PERF_LOG.exists():
+            QMessageBox.information(self, "Performance log", f"No freeze logged yet.\n{PERF_LOG}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(PERF_LOG)))
 
     def open_materials(self):
         materials.USER_DIR.mkdir(parents=True, exist_ok=True)
@@ -426,6 +437,8 @@ def run(argv=None) -> int:
     theme.apply(app, theme.saved_mode())
     w = MainWindow()
     w.show()
+    from . import stallwatch
+    w._stallwatch = stallwatch.install(w)     # ~/.evaluation_program/perf.log
     if os.environ.get("EVALPROG_SMOKE"):
         return 0
     return app.exec()

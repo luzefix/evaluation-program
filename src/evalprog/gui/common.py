@@ -728,10 +728,18 @@ class _Job(QObject):
         self.fn = fn
 
     def run(self):
+        import time
+        from .stallwatch import perf_log
+        t0 = time.perf_counter()
+        name = getattr(self.fn, "__qualname__", "job")
         try:
-            self.done.emit(self.fn(), None)
+            result = self.fn()
         except Exception as exc:            # reported in the GUI thread
+            perf_log(f"background {name}: {time.perf_counter() - t0:.2f} s (error: {exc})")
             self.done.emit(None, exc)
+            return
+        perf_log(f"background {name}: {time.perf_counter() - t0:.2f} s")
+        self.done.emit(result, None)
 
 
 class _Receiver(QObject):
