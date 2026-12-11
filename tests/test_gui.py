@@ -559,3 +559,79 @@ def test_evaluation_menu_every_page(window):
         menu.aboutToShow.emit()
         assert menu.actions()
     window.tabs.setCurrentIndex(0)
+
+
+# ---------------------------------------------------------------- smoke tests: tabs without own tests
+def test_rocking_tab(window, tmp_path):
+    tab = window.rocking
+    om = np.linspace(15.5, 17.5, 401)
+    y = 50 + 1e4 * np.exp(-0.5 * ((om - 16.5) / 0.02) ** 2) + 300 * np.exp(-0.5 * ((om - 16.5) / 0.3) ** 2)
+    p = tmp_path / "rc.xy"
+    write_xy(p, om, y)
+    tab.add_files([str(p)])
+    assert len(tab.entries) == 1
+    tab.on_fit()
+    _wait_jobs(tab, "fit")
+    df = tab.results_frame()
+    assert len(df) >= 1
+    tab.plot.figure.savefig(tmp_path / "rc.png")
+
+
+def test_xrr_tab(window, tmp_path):
+    from evalprog.core import xrr
+    tab = window.xrr
+    lam = 1.5406
+    tt = np.linspace(0.2, 6.0, 1200)
+    q = 4 * np.pi / lam * np.sin(np.radians(tt / 2))
+    r = xrr.parratt(q, [0, 4.0e-5 - 2e-7j, 3.9e-5 - 1e-7j], [200.0], [3.0, 2.0])
+    write_xy(tmp_path / "xrr.xy", tt, 1e6 * r + 1.0)
+    tab.add_files([str(tmp_path / "xrr.xy")])
+    assert len(tab.scans) == 1
+    tab.plot.figure.savefig(tmp_path / "xrr.png")
+
+
+def test_ellipsometry_tab(window, tmp_path):
+    tab = window.ellipsometry
+    cols = ["Time[s]", "Intensity[V]", "R_f", "Theta_f", "f_SEN", "f_factor", "R_2f", "Theta_2f", "2f_SEN",
+            "2f_factor", "Heater Current [A]", "Pyrometer Temperature [°C]", "Syringe1", "Syringe2",
+            "Syringe3", "Syringe4", "Status"]
+    lines = ["\t".join(cols)]
+    for i in range(300):
+        t = i * 1.0
+        lines.append("\t".join(str(v) for v in [t, 1.0, 0.01 + 1e-5 * t, 10.0, 1, 1, 0.005, 20.0, 1, 1, 2.0,
+                                                 650.0, 0, 0, 0, 0, "growth" if i > 100 else "heat"]))
+    p = tmp_path / "run.txt"
+    p.write_text("\n".join(lines), encoding="utf-8")
+    tab.load_film(str(p))
+    assert tab.film is not None and len(tab.film.df) == 300
+    tab.plot.figure.savefig(tmp_path / "ell.png")
+
+
+def test_fsweep_tab(window, tmp_path):
+    tab = window.fsweep
+    f = np.logspace(1, 5, 60)
+    z = 100 / (1 + 1j * f / 1e4)
+    p = tmp_path / "DEV1_fscan.csv"
+    p.write_text("# V/I sweep DEV1\nf_Hz,abs,phase_deg\n"
+                 + "\n".join(f"{a},{abs(b)},{np.degrees(np.angle(b))}" for a, b in zip(f, z)), encoding="utf-8")
+    tab.add_files([str(p)])                 # read in the background
+    _wait_jobs(tab, "_load_job")
+    assert tab.series and tab.files
+    tab.plot.figure.savefig(tmp_path / "fs.png")
+
+
+def test_relaxation_tab(window, tmp_path):
+    from synth import write_zi_h5, zi_loop_table
+    tab = window.relaxation
+    p = tmp_path / "20260101_000000_S1_relax.h5"
+    write_zi_h5(p, zi_loop_table(n_down=20))
+    tab.add_files([str(p)])
+    _wait_jobs(tab, "_load_job")
+    assert tab.series and tab.files
+    tab.plot.figure.savefig(tmp_path / "relax.png")
+
+
+def test_phase_and_plan_tabs(window):
+    window.phase.reload()
+    window.phase.reload_points()
+    window.plan.on_load(quiet=True)
