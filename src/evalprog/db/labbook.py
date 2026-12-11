@@ -585,22 +585,41 @@ def insert_thin_film(body: str, label: str, row: Row, template_table: str | None
     return body[:ds] + overview + body[ds:]
 
 
+def summary_table(body: str):
+    """(start, end) of the template's results bar ('Parameter | $d$ in nm | … | $RRR$')."""
+    for s, e, d in sorted(_pairs(body, "table"), key=lambda x: x[0]):
+        rows = _top_rows(body, s, e)
+        if rows:
+            cells = _top_cells(body, *rows[0])
+            if cells and _text(body[cells[0][0]:cells[0][1]]).lower() == "parameter":
+                return s, e
+    return None
+
+
+def ensure_summary_table(body: str, template_body: str | None) -> str:
+    """Older thin-film entries without the results bar under the growth parameters: add the one
+    of the template, right before the characterisation table (where the template has it)."""
+    if summary_table(body) or not template_body:
+        return body
+    t = summary_table(template_body)
+    if t is None:
+        return body
+    table = template_body[t[0]:t[1]]
+    c = find_char_table(body)
+    pos = c[0] if c else len(body)
+    return body[:pos] + table + "\n<p> </p>\n" + body[pos:]
+
+
 def fill_summary(body: str, summary: dict) -> tuple[str, list, list]:
     """Write results into the empty cells of the template's summary table
     ('Parameter | $d$ in nm | … | $RRR$'). Returns (body, filled, skipped) with column names."""
     filled, skipped = [], []
     if not summary:
         return body, filled, skipped
-    table = None
-    for s, e, d in sorted(_pairs(body, "table"), key=lambda x: x[0]):
-        rows = _top_rows(body, s, e)
-        if rows:
-            cells = _top_cells(body, *rows[0])
-            if cells and _text(body[cells[0][0]:cells[0][1]]).lower() == "parameter":
-                table = rows
-                break
-    if table is None:
+    t = summary_table(body)
+    if t is None:
         return body, filled, list(summary)
+    table = _top_rows(body, *t)
 
     def colname(t):
         return t.replace("$", "").split(" in ")[0].strip()

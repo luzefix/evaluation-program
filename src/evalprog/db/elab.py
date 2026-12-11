@@ -313,13 +313,15 @@ def append_row(cfg: dict, kind: str, eid: int, row, figure_paths=(), client: Cli
     body = ent.get("body") or ""
     slot = lcfg.thin_film_slot(row.technique)
     if slot and lcfg.is_thin_film(ent.get("category_title")):
-        tmpl = None
-        if labbook.find_char_table(body) is None:
+        tbody = ""
+        if labbook.find_char_table(body) is None or (row.summary and labbook.summary_table(body) is None):
             try:
-                tmpl = labbook.characterisation_table(template_body(client, lcfg.THIN_FILM["template"]))
+                tbody = template_body(client, lcfg.THIN_FILM["template"])
             except Exception:
-                tmpl = None
-        new = labbook.insert_thin_film(body, slot, row, tmpl)
+                tbody = ""
+        new = labbook.insert_thin_film(body, slot, row, labbook.characterisation_table(tbody) if tbody else None)
+        if row.summary:
+            new = labbook.ensure_summary_table(new, tbody)
         new, filled, _ = labbook.fill_summary(new, row.summary)
         row.placed = f"thin-film entry, place '{slot}'" + (f"; summary table: {', '.join(filled)}"
                                                             if filled else "")

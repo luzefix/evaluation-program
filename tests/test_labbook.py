@@ -161,3 +161,16 @@ def test_thin_film_missing_place_from_template():
     rt_at = body.index("<tr><td>R(T)</td>")
     assert body.index("Größe", body.index("<tr><td>XRD</td>")) < body.rindex("</tbody>", 0, rt_at) < rt_at
     assert rt_at < body.index("<summary>R(T) (2026-12-03)") < body.index("Analysis with programs")
+
+
+def test_old_thin_film_entry_gets_results_bar():
+    char = labbook.characterisation_table(TEMPLATE)
+    old = "<table><tr><td>Stack</td><td>CIO</td></tr></table>\n" + char.replace(
+        "<p>Overview:</p>", "").replace("<details><summary>Detailed Information</summary></details>", "")
+    assert labbook.summary_table(old) is None and labbook.find_char_table(old)   # found by method names
+    body = labbook.ensure_summary_table(old, TEMPLATE)
+    assert body.index("Stack") < body.index("<td>Parameter</td>") < body.index("XRD")
+    row = labbook.build_row("XRD", [_xrd()], "XRD", when=WHEN)
+    body = labbook.insert_thin_film(body, "XRD", row)
+    body, filled, _ = labbook.fill_summary(body, row.summary)
+    assert filled == ["c"] and body.count("<tr><td>XRD</td>") == 1
