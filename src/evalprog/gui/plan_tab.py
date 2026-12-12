@@ -197,6 +197,7 @@ class TaskDialog(QDialog):
                 row.addWidget(self.ed["current"], 1)
                 row.addWidget(self.cb_unit)
                 form.addRow("Strom", row)
+                self._cur_row = row
         for a, ph in (("temperature", "2  |  2, 5, 10  |  300 -> 2  |  2:20:2"),
                       ("field", "9 -> -9 -> 9  |  0:9:0.25"), ("frequency", "771  |  log 10:10000:31"),
                       ("options", "{settle_s: 300, average_s: 5}")):
@@ -223,10 +224,40 @@ class TaskDialog(QDialog):
         self.ed_seq.setPlaceholderText("complete YAML sequence (optional, used unchanged by the measurement program)")
         form.addRow("Sequenz", self.ed_seq)
         lay.addLayout(form)
+        self.form = form
+        self.lst_follow = QListWidget()
+        self.lst_follow.setMaximumHeight(110)
+        for m in messplan.STANDARD:
+            it = QListWidgetItem(m)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Unchecked)
+            self.lst_follow.addItem(it)
+        self.lbl_follow = QLabel("Also plan these measurements for the new sample:")
+        lay.addWidget(self.lbl_follow)
+        lay.addWidget(self.lst_follow)
+        self.cb_method.currentTextChanged.connect(self._toggle)
+        self._toggle()
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.on_ok)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+
+    def _toggle(self, *_):
+        """Resistance parameters only for resistance measurements; follow-up checklist only for a new growth."""
+        m = self.cb_method.currentText().strip().lower()
+        res = m in ("widerstand", "")
+        for w in [self.ed[a] for a in ("temperature", "field", "angle", "frequency", "rate_T", "rate_H",
+                                        "options")] + [self._cur_row, self.cb_kind, self.ed_seq]:
+            self.form.setRowVisible(w, res)
+        grow = m in messplan.GROWTH_METHODS and not self.orig.n
+        self.lbl_follow.setVisible(grow)
+        self.lst_follow.setVisible(grow)
+
+    def followups(self) -> list[str]:
+        if self.lst_follow.isHidden():
+            return []
+        return [self.lst_follow.item(i).text() for i in range(self.lst_follow.count())
+                if self.lst_follow.item(i).checkState() == Qt.Checked]
 
     def _show_res(self):
         self.lbl_res.setText(", ".join(n for _, n in messplan.parse_resources(self.resources)) or "–")
@@ -834,13 +865,34 @@ class PlanTab(QWidget):
         tgt = self.tgt()
         q.n = schema.next_number(tgt.local)
         tgt.change(q, schema.ATTRS)
+        added = [q.tid]
+        for name in d.followups():                  # what to measure on the new sample afterwards
+            f = messplan.standard_task(tgt.local, name, q.sample, q.assignee, "manuell")
+            f.set_x("Projekt", q.project)
+            tgt.change(f, schema.ATTRS)
+            added.append(f.tid)
         self._changed(q.n)
+        msg = f"Added {', '.join(added)}."
+        if self.cur.source == "group":              # the shared plan has nothing else to review: save at once
+            try:
+                with _Wait():
+                    self.planner.save(tgt)
+                msg += " Saved to elabFTW."
+            except Exception as exc:
+                show_error(self, "elabFTW", exc)
+            self._changed(q.n)
+        else:
+            msg += " Not saved yet: 'Save to elabFTW'."
+        self.lbl.setText(msg)
         return True
+
+    def _ask_method(self) -> str | None:
+        m, ok = QInputDialog.getItem(self, "New task", "What do you want to do?", messplan.METHODS, 0, False)
+        return m if ok else None
 
     def on_new(self):
         if self._ready():
-            self._add_task(Task(0, sample=self.cur.probe, assignee=self.planner.userid(), kind="Sonstiges"
-                                if self.cur.source == "group" else "R(H)"))
+            self._new_with_method(self.cur.probe)
 
     def on_edit(self):
         t = self._selected()
@@ -861,6 +913,16 @@ class PlanTab(QWidget):
         q = copy.deepcopy(t)
         q.n, q.status, q.entry, q.done_at, q.files, q.source = 0, "offen", "", "", "", "manuell"
         self._add_task(q, f"Copy of {t.tid}")
+
+    def _new_with_method(self, sample: str):
+        m = self._ask_method()
+        if m is None:
+            return
+        t = Task(0, sample=sample, assignee=self.planner.userid(), kind="R(H)" if m == "Widerstand" else "Sonstiges")
+        t.set_x("Methode", m)
+        if m != "Widerstand":
+            t.title = m
+        self._add_task(t, f"New task: {m}")
 
     def on_group_order(self):
         if self.planner is None:
@@ -888,7 +950,7 @@ class PlanTab(QWidget):
         self.inner.setCurrentIndex(0)
         self.lst.setCurrentRow(self.samples.index(g))
         if self._ready():
-            self._add_task(Task(0, kind="Sonstiges", sample="", assignee=self.planner.userid()), "New order")
+            self._new_with_method("")
 
     def on_send_order(self):
         """Labbook entry (German) + to-do step for the person the task is assigned to."""
