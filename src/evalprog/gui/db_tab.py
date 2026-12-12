@@ -616,9 +616,10 @@ class DatabaseTab(QWidget):
         b_cfg.clicked.connect(self.on_elab_settings)
         b_imp = QPushButton("Import elabFTW JSON export …")
         b_imp.clicked.connect(self.on_import_json)
-        b_prec = QPushButton("Precursors of sample …")
-        b_prec.setToolTip("Enter missing precursors (chemical from the elabFTW resources) and weighed masses "
-                          "into the elabFTW entry of the selected sample. Double-click a cell of the "
+        b_prec = QPushButton("Growth parameters / precursors …")
+        b_prec.setToolTip("The growth table of the selected sample's elabFTW entry, laid out as in the lab "
+                          "book: enter missing precursors (chemical from the elabFTW resources), weighed "
+                          "masses, deposition volume, temperatures, ... Double-click a cell of the "
                           "'precursors' column does the same.")
         b_prec.clicked.connect(self.on_precursors)
         self.lbl_sync = info_label("")
