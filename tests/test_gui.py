@@ -26,7 +26,7 @@ def window(tmp_path_factory):
     from evalprog.gui import app as app_mod, rsm_tab, rt_tab, xrd_tab
     MainWindow = app_mod.MainWindow
 
-    def raiser(parent, title, exc):
+    def raiser(parent, title, exc, **_kw):
         raise AssertionError(f"{title}: {exc}")
 
     from evalprog.gui import afm_tab, fsweep_tab, harmonics_tab, lockin_fit_tab, mpms_tab, noise_tab, relaxation_tab, rocking_tab
@@ -43,13 +43,22 @@ def window(tmp_path_factory):
     w.close()
 
 
+def _wait_jobs(tab, name, timeout=30):
+    import time
+    t0 = time.time()
+    while name in tab.__dict__.get("_async_jobs", {}) and time.time() - t0 < timeout:
+        QApplication.processEvents()
+        time.sleep(0.02)
+
+
 def test_xrd_tab(window, tmp_path):
     tab = window.xrd
     x, y = xrd_scan(get_substrate("SrTiO3", "(001)"))
     p = tmp_path / "s.xy"
     write_xy(p, x, y)
     tab.load(str(p))
-    tab.on_fit_substrate()
+    tab.on_fit_substrate()                  # background thread
+    _wait_jobs(tab, "fit_substrate")
     assert len(tab.sub_result.peaks) == 4
     assert tab.correction.zero_shift == pytest.approx(0.05, abs=0.01)
     tab._on_span(45.0, 47.0)  # SRO (002) at ~46.2 deg, STO (002) at 46.47
@@ -216,14 +225,6 @@ def test_harmonics_tab(window, tmp_path):
     rh = t[t["technique"] == "R(H)"]
     assert len(rh) == 2 and rh["R(H) T (K)"].notna().all()
     assert current_db().curves(int(rh["id"].iloc[0]))
-
-
-def _wait_jobs(tab, name, timeout=30):
-    import time
-    t0 = time.time()
-    while name in tab.__dict__.get("_async_jobs", {}) and time.time() - t0 < timeout:
-        QApplication.processEvents()
-        time.sleep(0.02)
 
 
 def test_afm_tab(window, tmp_path):
@@ -515,3 +516,134 @@ def test_plot_font_dialog(window, tmp_path, monkeypatch):
         dlg.close()
         common.PlotFontsDialog._instance = None
         ps.set_fonts(label=0, tick=0, legend=0, title=0)
+
+
+def test_presets_batch_watch(window, tmp_path, monkeypatch):
+    from evalprog.gui import workflow
+    monkeypatch.setattr(workflow, "PRESET_DIR", tmp_path / "presets")
+    tab = window.xrd
+    assert workflow.preset_group(tab) == "xrd"
+    tab.sp_npeaks.setValue(3)
+    workflow.save_preset(tab, "STO test")
+    tab.sp_npeaks.setValue(1)
+    assert workflow.apply_preset(tab, "STO test") == []
+    assert tab.sp_npeaks.value() == 3
+    # batch: two scans, results of both collected
+    load = workflow.tab_loaders(window)[tab]
+    rows = []
+    for i in range(2):
+        x, y = xrd_scan(get_substrate("SrTiO3", "(001)"))
+        p = tmp_path / f"b{i}.xy"
+        write_xy(p, x, y)
+        rows.append(workflow.results_rows(p, workflow.evaluate_file(tab, load, p, "STO test")))
+    assert [r["file"] for r in rows] == ["b0.xy", "b1.xy"]
+    assert all(len(r) > 2 for r in rows)
+    # watch folder: a new file is loaded once its size is stable
+    d = tmp_path / "watch"
+    d.mkdir()
+    n0 = len(tab.entries)
+    w = workflow.FolderWatcher(window, tab, load, d, exts=["xy"], settle_s=0.0)
+    write_xy(d / "new.xy", x, y)
+    (d / "ignore.txt").write_text("x")
+    w.check()
+    w.check()
+    w.stop()
+    assert len(tab.entries) == n0 + 1
+
+
+def test_evaluation_menu_every_page(window):
+    """The Evaluation menu builds for every page (start page, database, sub-tabs ...)."""
+    menu = next(a.menu() for a in window.menuBar().actions() if a.text() == "&Evaluation")
+    for i in range(window.tabs.count()):
+        window.tabs.setCurrentIndex(i)
+        menu.aboutToShow.emit()
+        assert menu.actions()
+    window.tabs.setCurrentIndex(0)
+
+
+# ---------------------------------------------------------------- smoke tests: tabs without own tests
+def test_rocking_tab(window, tmp_path):
+    tab = window.rocking
+    om = np.linspace(15.5, 17.5, 401)
+    y = 50 + 1e4 * np.exp(-0.5 * ((om - 16.5) / 0.02) ** 2) + 300 * np.exp(-0.5 * ((om - 16.5) / 0.3) ** 2)
+    p = tmp_path / "rc.xy"
+    write_xy(p, om, y)
+    tab.add_files([str(p)])
+    assert len(tab.entries) == 1
+    tab.on_fit()
+    _wait_jobs(tab, "fit")
+    df = tab.results_frame()
+    assert len(df) >= 1
+    tab.plot.figure.savefig(tmp_path / "rc.png")
+
+
+def test_xrr_tab(window, tmp_path):
+    from evalprog.core import xrr
+    tab = window.xrr
+    lam = 1.5406
+    tt = np.linspace(0.2, 6.0, 1200)
+    q = 4 * np.pi / lam * np.sin(np.radians(tt / 2))
+    r = xrr.parratt(q, [0, 4.0e-5 - 2e-7j, 3.9e-5 - 1e-7j], [200.0], [3.0, 2.0])
+    write_xy(tmp_path / "xrr.xy", tt, 1e6 * r + 1.0)
+    tab.add_files([str(tmp_path / "xrr.xy")])
+    assert len(tab.scans) == 1
+    tab.plot.figure.savefig(tmp_path / "xrr.png")
+
+
+def test_ellipsometry_tab(window, tmp_path):
+    tab = window.ellipsometry
+    cols = ["Time[s]", "Intensity[V]", "R_f", "Theta_f", "f_SEN", "f_factor", "R_2f", "Theta_2f", "2f_SEN",
+            "2f_factor", "Heater Current [A]", "Pyrometer Temperature [°C]", "Syringe1", "Syringe2",
+            "Syringe3", "Syringe4", "Status"]
+    lines = ["\t".join(cols)]
+    for i in range(300):
+        t = i * 1.0
+        lines.append("\t".join(str(v) for v in [t, 1.0, 0.01 + 1e-5 * t, 10.0, 1, 1, 0.005, 20.0, 1, 1, 2.0,
+                                                 650.0, 0, 0, 0, 0, "growth" if i > 100 else "heat"]))
+    p = tmp_path / "run.txt"
+    p.write_text("\n".join(lines), encoding="utf-8")
+    tab.load_film(str(p))
+    assert tab.film is not None and len(tab.film.df) == 300
+    tab.plot.figure.savefig(tmp_path / "ell.png")
+
+
+def test_fsweep_tab(window, tmp_path):
+    tab = window.fsweep
+    f = np.logspace(1, 5, 60)
+    z = 100 / (1 + 1j * f / 1e4)
+    p = tmp_path / "DEV1_fscan.csv"
+    p.write_text("# V/I sweep DEV1\nf_Hz,abs,phase_deg\n"
+                 + "\n".join(f"{a},{abs(b)},{np.degrees(np.angle(b))}" for a, b in zip(f, z)), encoding="utf-8")
+    tab.add_files([str(p)])                 # read in the background
+    _wait_jobs(tab, "_load_job")
+    assert tab.series and tab.files
+    tab.plot.figure.savefig(tmp_path / "fs.png")
+
+
+def test_relaxation_tab(window, tmp_path):
+    from synth import write_zi_h5, zi_loop_table
+    tab = window.relaxation
+    p = tmp_path / "20260101_000000_S1_relax.h5"
+    write_zi_h5(p, zi_loop_table(n_down=20))
+    tab.add_files([str(p)])
+    _wait_jobs(tab, "_load_job")
+    assert tab.series and tab.files
+    tab.plot.figure.savefig(tmp_path / "relax.png")
+
+
+def test_phase_and_plan_tabs(window):
+    window.phase.reload()
+    window.phase.reload_points()
+    window.plan.on_load(quiet=True)
+
+
+def test_help_for_every_page(window):
+    from evalprog.gui import help as page_help
+    text = page_help.readme_path().read_text(encoding="utf-8")
+    for title, heading in page_help.SECTIONS.items():
+        assert page_help.section(text, heading), f"README has no section '## {heading}' for page {title}"
+    window.tabs.setCurrentIndex(1)
+    dlg = page_help.show_help(window)
+    assert "Help" in dlg.windowTitle()
+    dlg.close()
+    window.tabs.setCurrentIndex(0)

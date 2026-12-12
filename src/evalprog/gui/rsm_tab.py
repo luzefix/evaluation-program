@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from evalprog import errlog
+
 from pathlib import Path
 
 import matplotlib.tri as mtri
@@ -284,7 +286,7 @@ class RSMTab(QWidget):
             rsm = ra.RSMap.from_area(area)
         except Exception as exc:
             self.log(f"  ✗ {Path(path).name}: {exc}")
-            show_error(self, "Could not read RSM", exc)
+            show_error(self, "Could not read RSM", exc, path=path)
             return
         self._store()
         self.entries.append({"rsm": rsm, "path": Path(path), "offset": None, "peaks": [], "roi": None,
@@ -449,8 +451,9 @@ class RSMTab(QWidget):
         for p in self.peaks:
             try:
                 new.append(self._fit(p["roi_angles"], p["phase"], p["hkl"]))
-            except Exception:
-                pass
+            except Exception as exc:
+                errlog.log.warning("RSM refit of %s %s failed", p["phase"], p["hkl"], exc_info=True)
+                self.log(f"  ✗ peak {p['phase']} {p['hkl']} could not be refitted and was removed: {exc}")
         self.peaks = new
         self._update_table()
 

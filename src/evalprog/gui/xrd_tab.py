@@ -264,7 +264,7 @@ class XRDTab(QWidget):
                 raise ValueError("This file is a 2D map: open it in the RSM tab")
         except Exception as exc:
             self.log(f"  ✗ {Path(path).name}: {exc}")
-            show_error(self, "Could not read file", exc)
+            show_error(self, "Could not read file", exc, path=path)
             return
         self._store()
         self.entries.append({"scan": scan, "sub_result": None, "correction": Correction(), "film_peaks": [],
@@ -315,6 +315,10 @@ class XRDTab(QWidget):
                      f"{self.correction.describe()}")
 
         run_async(self, fit_substrate, done, buttons=[self.btn_sub])
+
+    def batch_evaluate(self):
+        """Batch evaluation (Evaluation menu): substrate peaks and correction after loading."""
+        self.on_fit_substrate()
 
     def _recompute_correction(self):
         if self.sub_result is None:

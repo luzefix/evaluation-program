@@ -31,7 +31,10 @@ from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
 from .xrr_tab import XRRTab
+from . import help as page_help
 from . import session
+from . import setup_dialog
+from . import workflow
 from . import theme
 from .common import PlotFontsDialog, load_plot_fonts
 from .home import HomePage, add_recent
@@ -93,6 +96,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self._frame())
         self._menus()
         session.install(self)
+        workflow.install(self)
         s = settings()
         geo = s.value("geometry")
         if geo is not None:
@@ -329,6 +333,10 @@ class MainWindow(QMainWindow):
 
     def _menus(self):
         m = self.menuBar().addMenu("&File")
+        a = QAction("Setup (database, archive folder) …", self)
+        a.triggered.connect(lambda: setup_dialog.run_setup(self))
+        m.addAction(a)
+        m.addSeparator()
         quit_ = QAction("Quit", self)
         quit_.setShortcut("Ctrl+Q")
         quit_.triggered.connect(self.close)
@@ -358,9 +366,21 @@ class MainWindow(QMainWindow):
         a.triggered.connect(materials.reload)
         m.addAction(a)
         m = self.menuBar().addMenu("&Help")
+        a = QAction("Help for this page", self)
+        a.setShortcut("F1")
+        a.setShortcutVisibleInContextMenu(True)
+        a.triggered.connect(lambda: page_help.show_help(self))
+        m.addAction(a)
         a = QAction("Open performance log (freezes)", self)
         a.setToolTip("Every freeze of the window > 0.25 s with the code that caused it")
         a.triggered.connect(self.open_perf_log)
+        m.addAction(a)
+        a = QAction("Open error log", self)
+        a.setToolTip("Files that could not be read and calculations that failed, with details")
+        a.triggered.connect(self.open_error_log)
+        m.addAction(a)
+        a = QAction("Check for updates …", self)
+        a.triggered.connect(lambda: setup_dialog.check_updates(self))
         m.addAction(a)
         a = QAction("About", self)
         a.triggered.connect(lambda: QMessageBox.about(
@@ -374,6 +394,13 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Performance log", f"No freeze logged yet.\n{PERF_LOG}")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(PERF_LOG)))
+
+    def open_error_log(self):
+        from evalprog.errlog import LOG_FILE
+        if not LOG_FILE.exists():
+            QMessageBox.information(self, "Error log", f"No error logged yet.\n{LOG_FILE}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(LOG_FILE)))
 
     def open_materials(self):
         materials.USER_DIR.mkdir(parents=True, exist_ok=True)
@@ -431,12 +458,16 @@ def install_crash_log():
 
 def run(argv=None) -> int:
     _crash_fh = install_crash_log()      # keep the file object alive
+    from evalprog import errlog
+    errlog.install()                     # ~/.evaluation_program/evalprog.log
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setApplicationName("Evaluation Program")
     app.setOrganizationName("EvaluationProgram")
     theme.apply(app, theme.saved_mode())
     w = MainWindow()
     w.show()
+    if setup_dialog.needed():
+        QTimer.singleShot(0, lambda: setup_dialog.run_setup(w))
     from . import stallwatch
     w._stallwatch = stallwatch.install(w)     # ~/.evaluation_program/perf.log
     if os.environ.get("EVALPROG_SMOKE"):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from evalprog import errlog
+
 from collections import OrderedDict
 from pathlib import Path
 
@@ -37,7 +39,7 @@ def image_stats(res: afm.Corrected, dx, dy) -> dict:
     try:
         st["corr_len"] = afm.correlation_length(z, dx)
     except Exception:
-        pass
+        errlog.log.info("AFM correlation length failed", exc_info=True)
     st["psd_fast"] = afm.psd_1d(z, dx, axis=1)
     st["psd_slow"] = afm.psd_1d(z, dy, axis=0)
     return st
@@ -61,8 +63,9 @@ def analyse_image(z, dx, dy, a: dict) -> dict:
         out["profile"] = (s, h, p0, p1)
         try:
             out["prof_steps"] = afm.profile_steps(s, h, a["minstep"], a["edge"], reference_step=a["ref"])
-        except Exception:
-            pass
+        except Exception as exc:
+            errlog.log.info("AFM profile step fit failed", exc_info=True)
+            out["prof_steps_error"] = str(exc)
     return out
 
 
@@ -334,7 +337,7 @@ class AFMTab(QWidget):
             f = afm.load_afm(path)
         except Exception as exc:
             self.log(f"  ✗ {Path(path).name}: {exc}")
-            show_error(self, "Load AFM image", exc)
+            show_error(self, "Load AFM image", exc, path=path)
             return
         self.images.append(f)
         self.files_grp.add_item(Path(path).name)
@@ -468,6 +471,8 @@ class AFMTab(QWidget):
         self.lbl_log.setText("\n".join(res.log))
         self.hist, self.levelfit, self.region = an["hist"], an["levelfit"], an["region"]
         self.profile, self.prof_steps = an["profile"], an["prof_steps"]
+        if an.get("prof_steps_error"):
+            self.log(f"  ✗ step fit along the profile failed: {an['prof_steps_error']}")
         self._show()
 
     def _show(self):

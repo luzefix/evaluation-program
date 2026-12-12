@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QListW
 from evalprog.core import export as ex
 from evalprog.core import phase_diagram as pdg
 
-from .common import LogPanel, analysis_layout
+from .common import LogPanel, analysis_layout, debounced
 from .db_widgets import current_db
 from .widgets import PlotWidget, ResultsTable, group, hbox, info_label, save_file, scroll_panel, settings, show_error
 
@@ -27,6 +27,7 @@ class PhaseDiagramTab(QWidget):
         super().__init__(parent)
         self.points: list[pdg.Point] = []
         self._loaded = False
+        self._pcache = {}           # (sample id, zero-field R(T)) -> points; emptied on reload / show
         self.log_panel = LogPanel()
         self.log = self.log_panel.log
         panel, lay = scroll_panel(360)
@@ -34,7 +35,7 @@ class PhaseDiagramTab(QWidget):
         self.l_samples = QListWidget()
         self.l_samples.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.l_samples.setMinimumHeight(150)
-        self.l_samples.itemSelectionChanged.connect(self.reload_points)
+        self.l_samples.itemSelectionChanged.connect(debounced(self, self.reload_points, 150))
         b_reload = QPushButton("Reload from database")
         b_reload.clicked.connect(self.reload)
         self.chk_rt0 = QCheckBox("R(T) without stored field: 0 T")
@@ -85,11 +86,13 @@ class PhaseDiagramTab(QWidget):
     # ------------------------------------------------------------ data
     def showEvent(self, ev):
         super().showEvent(ev)
+        self._pcache.clear()          # results may have been saved on other pages meanwhile
         if not self._loaded:
             self._loaded = True
             self.reload()
 
     def reload(self):
+        self._pcache.clear()
         try:
             rows = pdg.samples_with_points(current_db())
         except Exception as exc:  # noqa: BLE001
@@ -118,7 +121,10 @@ class PhaseDiagramTab(QWidget):
         self.points = []
         db = current_db()
         for sid in ids:
-            self.points += pdg.collect(db, sid, self.chk_rt0.isChecked())
+            key = (sid, self.chk_rt0.isChecked())
+            if key not in self._pcache:
+                self._pcache[key] = pdg.collect(db, sid, key[1])
+            self.points += self._pcache[key]
         checked = {self.l_series.item(i).text() for i in range(self.l_series.count())
                    if self.l_series.item(i).checkState() == Qt.Checked}
         first = self.l_series.count() == 0

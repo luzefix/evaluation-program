@@ -189,7 +189,8 @@ def open_files(parent, title, filters, multi=False, key="last_dir"):
             try:
                 fn(parent, paths, title)
             except Exception:
-                pass
+                from evalprog import errlog
+                errlog.log.warning("file-opened hook %r failed", fn, exc_info=True)
     return paths
 
 
@@ -198,8 +199,35 @@ def save_file(parent, title, default_path, filters):
     return p
 
 
-def show_error(parent, title, exc):
-    msg = f"{exc}"
+def explain_error(exc) -> str:
+    """Error text for the user: the message plus a hint for the usual causes with real files."""
+    msg = str(exc) or type(exc).__name__
+    hint = ""
+    if isinstance(exc, FileNotFoundError):
+        hint = "The file does not exist (moved, renamed or a network drive not connected?)."
+    elif isinstance(exc, PermissionError):
+        hint = "No permission to read the file: is it still open in another program?"
+    elif isinstance(exc, UnicodeDecodeError):
+        hint = "The text file has an unexpected encoding or is not a text file."
+    elif isinstance(exc, KeyError):
+        msg = f"missing entry {exc}"
+        hint = "An expected column / channel / header entry is missing: is this the right file type for this tab?"
+    elif isinstance(exc, OSError) and "lock" in msg.lower():
+        hint = "The file is locked: is the measurement program still writing it?"
+    elif isinstance(exc, (IndexError, ValueError)) and ("convert" in msg or "could not" in msg):
+        hint = "A line could not be read as numbers: header line, decimal comma or a truncated file?"
+    return f"{msg}\n\n{hint}" if hint else msg
+
+
+def show_error(parent, title, exc, path=None):
+    """Warning box; the full traceback is under 'Show details' and in the error log.
+    With ``path`` the file name and folder are named in the box."""
+    from evalprog import errlog
+    msg = explain_error(exc)
+    if path is not None:
+        msg = f"{Path(path).name}\n({Path(path).parent})\n\n{msg}"
+    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    errlog.log.warning("%s%s: %s\n%s", title, f" [{path}]" if path else "", exc, tb.rstrip())
     box = QMessageBox(QMessageBox.Warning, title, msg, QMessageBox.Ok, parent)
-    box.setDetailedText(traceback.format_exc())
+    box.setDetailedText(tb)
     box.exec()

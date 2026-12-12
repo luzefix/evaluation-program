@@ -23,6 +23,8 @@ Noise spectra (``kind = noise_spectrum``) are separate HDF5 files, see ``noise.p
 
 from __future__ import annotations
 
+from evalprog import errlog
+
 import json
 import re
 from pathlib import Path
@@ -191,7 +193,7 @@ def steps_path(path):
                 if "steps" in f and "H_T" in f["steps"]:
                     return h5
         except Exception:
-            pass
+            errlog.log.warning("could not open %s", h5, exc_info=True)
     return None
 
 

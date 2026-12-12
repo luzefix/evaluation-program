@@ -412,6 +412,28 @@ def level_terraces(z, mask=None, iterations=4, smooth_px=2.0, edge_sigma=2.0, fi
     return z - np.nanmedian(z)
 
 
+def _sparse_lstsq(A, b, dense_max=4000):
+    """Minimum-norm least-squares solution of the sparse system A x = b.
+
+    With few unknowns (terraces + lines + polynomial terms, typically a few hundred) the
+    normal equations are solved directly via an SVD-based pseudo-inverse (~ms) instead of
+    iterating (lsqr needed 100-180 iterations, ~0.15 s per call and up to 6 calls per image).
+    The pseudo-inverse gives the minimum-norm solution in the one degenerate direction
+    (a constant moved between the terrace and the line offsets), as the damped lsqr did."""
+    from scipy.sparse.linalg import lsqr
+    if A.shape[1] <= dense_max:
+        N = (A.T @ A).toarray()
+        rhs = A.T @ b
+        scale = np.sqrt(np.maximum(np.diag(N), 1e-300))
+        Ns = N / scale[:, None] / scale[None, :]          # Jacobi scaling: well-conditioned
+        x, *_ = np.linalg.lstsq(Ns, rhs / scale, rcond=1e-10)
+        x = x / scale
+        x[np.diag(N) == 0] = 0.0                           # unknowns without any pixel
+        if np.all(np.isfinite(x)):
+            return x
+    return lsqr(A, b, damp=1e-6, atol=1e-10, btol=1e-10, iter_lim=5000)[0]
+
+
 def _terrace_model_fit(z, ok, rows=True, order=1, min_px=50, max_points=300_000, info=None,
                        max_region=0.5):
     """Joint least-squares fit z = c_k(terrace) [+ r_i(line)] + P(x, y) on the pixels
@@ -430,7 +452,6 @@ def _terrace_model_fit(z, ok, rows=True, order=1, min_px=50, max_points=300_000,
     resolved, the regions span several steps and the polynomial would flatten the
     staircase."""
     from scipy.sparse import coo_matrix
-    from scipy.sparse.linalg import lsqr
 
     lab, n = ndimage.label(ok)
     if n == 0:
@@ -476,7 +497,7 @@ def _terrace_model_fit(z, ok, rows=True, order=1, min_px=50, max_points=300_000,
         vals.append(X[jj] ** px * Y[ii] ** py)
     A = coo_matrix((np.concatenate(vals), (np.concatenate(r_idx), np.concatenate(c_idx))),
                    shape=(m, nk + nr + len(powers))).tocsr()
-    sol = lsqr(A, z[ii, jj], damp=1e-6, atol=1e-10, btol=1e-10, iter_lim=5000)[0]
+    sol = _sparse_lstsq(A, z[ii, jj])
     out = z.copy()
     if rows:
         r = sol[nk:nk + ny]
@@ -963,7 +984,7 @@ def fit_levels(hist: Histogram, reference_step=None) -> LevelFit | None:
     p0, lo, hi = [], [], []
     for lv in hist.levels:
         a0 = float(np.interp(lv, x, hist.smooth))
-        p0 += [a0, lv, max(sep / 4, 2 * bw)]
+        p0 += [a0, lv, _level_width(x, hist.smooth, lv, a0, sep, bw)]
         lo += [0, lv - sep / 2, bw / 2]
         hi += [np.inf, lv + sep / 2, sep * 2]
     p0.append(0.0)
@@ -991,16 +1012,36 @@ def fit_levels(hist: Histogram, reference_step=None) -> LevelFit | None:
             err += list(ek[:3])
         p = np.array(p + [0.0])
         err = np.array(err + [0.0])
-    centers = p[1:-1:3]
+    # a Gaussian that collapsed (amplitude ~0) or ran into its position bound did not find a
+    # level: it would give a wrong step height, so it is dropped
+    a_fit, c_fit = p[0:-1:3], p[1:-1:3]
+    lv = np.asarray(hist.levels, float)
+    ok = (a_fit > 0.1 * np.maximum(p0[0:-1:3], 1e-12)) & (np.abs(c_fit - lv) < 0.45 * sep)
+    if not ok.any():
+        return None
+    keep = np.flatnonzero(ok)
+    centers = c_fit[keep]
     order = np.argsort(centers)
     centers = centers[order]
-    cerr = err[1:-1:3][order]
-    widths = np.abs(p[2:-1:3][order])
-    amps = p[0:-1:3][order]
+    cerr = err[1:-1:3][keep][order]
+    widths = np.abs(p[2:-1:3][keep][order])
+    amps = a_fit[keep][order]
     steps = np.diff(centers)
     serr = np.hypot(cerr[1:], cerr[:-1])
     ladder = _ladder_fit(centers, cerr, reference_step, floor=bw / 10)
     return LevelFit(centers, cerr, widths, amps, steps, serr, _gauss_sum(x, *p), ladder)
+
+
+def _level_width(x, smooth, lv, a0, sep, bw) -> float:
+    """Start value for the Gaussian σ of one level: half width at half maximum of the
+    smoothed histogram around ``lv`` (within ± half the level spacing)."""
+    sel = np.abs(x - lv) < sep / 2
+    if a0 > 0 and sel.sum() > 2:
+        above = x[sel][smooth[sel] >= a0 / 2]
+        if above.size:
+            fwhm = above.max() - above.min() + bw
+            return float(np.clip(fwhm / 2.355, bw / 2 * 1.01, sep))
+    return max(sep / 4, 2 * bw)
 
 
 def _ladder_fit(centers, cerr, reference_step, floor=1e-6) -> dict:

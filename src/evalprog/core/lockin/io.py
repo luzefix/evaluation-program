@@ -17,6 +17,8 @@ voltage V or of Z = V / I (current of the 1st harmonic) of harmonic n.
 
 from __future__ import annotations
 
+from evalprog import errlog
+
 import itertools
 import re
 from dataclasses import dataclass, field
@@ -145,7 +147,7 @@ def _h5_marks(path: Path) -> dict:
                     except (TypeError, ValueError):
                         pass
     except Exception:
-        pass
+        errlog.log.warning("could not read the attributes of %s", path, exc_info=True)
     return out
 
 

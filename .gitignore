@@ -10,3 +10,5 @@ dist/
 .vscode/
 *.spec.bak
 tests/data/*.spm
+src/evalprog/_build.txt
+installer/Output/

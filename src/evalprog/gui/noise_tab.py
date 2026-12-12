@@ -197,7 +197,7 @@ class NoiseTab(QWidget):
         try:
             nf = nz.open_noise(path)
         except Exception as exc:
-            show_error(self, "Open noise file", exc)
+            show_error(self, "Open noise file", exc, path=path)
             return
         if not nf.channels:
             show_error(self, "Open noise file", ValueError("No time-series channels found."))
