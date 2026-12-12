@@ -63,9 +63,9 @@ def test_fill_overwrite_and_capping_layer():
 def test_missing_from_params():
     p, _ = elab.parse_body(BODY)
     assert P.missing_from_params(p) == ["Prec2 m"]
-    assert P.missing_from_params({"Material": "CaIrO3"}) == ["precursors"]
-    assert P.missing_from_params({"Material": "X", "Prec1": "A", "Prec1 m": 1.0,
-                                  "L2 Material": "Y", "L2 Prec1 m": 2.0}) == ["L2 Prec1"]
+    assert P.missing_from_params({"Material": "CaIrO3"}) == ["precursors", "Dep volume"]
+    assert P.missing_from_params({"Material": "X", "Prec1": "A", "Prec1 m": 1.0, "Dep volume": 5,
+                                  "L2 Material": "Y", "L2 Prec1 m": 2.0, "L2 Dep volume": 5}) == ["L2 Prec1"]
     assert P.missing_from_params({}) == []
 
 
@@ -116,3 +116,46 @@ def test_write_dry_run_and_real():
         P.write(c, "experiments", 872, [P.Fill("cap Prec1", SR, 1.0)], expected_modified="t0")
     with pytest.raises(PermissionError):
         P.write(FakeClient(BODY, locked=1), "experiments", 872, [P.Fill("Prec3", SR, 5.2)])
+
+
+def test_growth_table_grid():
+    g = P.growth_table(BODY)
+    assert len(g) == 4 and [c.kind for c in g[1]] == ["text", "kv", "prec", "prec", "prec", "dep"]
+    assert g[1][5].values == {"volume": 550.0, "sps": 1000.0}
+    assert g[2][0].layer == "cap " and not g[2][1].used and g[1][1].used
+    assert g[3][1].kind == "eq" and g[3][1].label == "T_Dep" and g[3][1].unit == "°C"
+    assert g[0][1].kind == "text"                     # substrate link: read-only
+
+
+def test_apply_edits_dep_eq_kv_and_readback():
+    g = P.growth_table(BODY)
+    eds = [P.Edit(2, 1, g[2][1].text, {"value": "SrRuO3"}),
+           P.Edit(2, 2, g[2][2].text, {"mass": 3.5}, SR),
+           P.Edit(1, 3, g[1][3].text, {"mass": 74.6}),
+           P.Edit(1, 5, g[1][5].text, {"volume": 600.0, "sps": 900.0}),     # filled: kept
+           P.Edit(3, 1, g[3][1].text, {"value": 880.0})]                    # filled: kept
+    new, changes, links = P.apply_edits(BODY, eds)
+    p, _ = elab.parse_body(new)
+    assert p["cap Material"] == "SrRuO3" and p["cap Prec1"] == SR.title and p["cap Prec1 m"] == 3.5
+    assert p["Prec2 m"] == pytest.approx(74.6) and p["Dep volume"] == 550 and p["T_Dep"] == 900
+    assert links == [224] and len(changes) == 3
+    new, changes, _ = P.apply_edits(BODY, eds[3:], overwrite=True)
+    p, _ = elab.parse_body(new)
+    assert p["Dep volume"] == 600 and p["Dep sps"] == 900 and p["T_Dep"] == 880
+    assert "<sub>Dep</sub>= 880 °C" in new
+    with pytest.raises(RuntimeError):                       # cell changed meanwhile
+        P.apply_edits(BODY, [P.Edit(1, 5, "Dep: 1 µl in 2 sps", {"volume": 5.0})])
+
+
+def test_apply_edits_empty_dep_and_solvent():
+    body = BODY.replace("<td><strong>Dep</strong>: 550&nbsp;µl in 1000 sps</td></tr>",
+                        "<td><strong>Dep</strong>: &nbsp;µl in sps</td><td>ml <a href=\"database.php?mode=view&amp;"
+                        "id=235\">Chemicals - Dimethylformamide</a></td></tr>")
+    g = P.growth_table(body)
+    assert [c.kind for c in g[1]][-2:] == ["dep", "solvent"] and g[1][6].values["volume"] is None
+    new, _, _ = P.apply_edits(body, [P.Edit(1, 5, g[1][5].text, {"volume": 550.0, "sps": 1000.0}),
+                                     P.Edit(1, 6, g[1][6].text, {"volume": 6.0})])
+    p, _ = elab.parse_body(new)
+    assert p["Dep volume"] == 550 and p["Dep sps"] == 1000
+    assert p["Solvent"] == "Dimethylformamide" and p["Solvent volume"] == 6
+    assert 'id=235">Chemicals - Dimethylformamide' in new

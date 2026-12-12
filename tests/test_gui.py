@@ -691,13 +691,15 @@ def test_precursor_dialog(window, tmp_path, monkeypatch):
     monkeypatch.setattr(pd_mod.QMessageBox, "question", lambda *a, **k: pd_mod.QMessageBox.Yes)
     monkeypatch.setattr(pd_mod.QMessageBox, "information", lambda *a, **k: None)
     dlg = pd_mod.PrecursorDialog(db, "LSCO77", window)
-    keys = [s.key for s, *_ in dlg._editors]
-    assert keys == ["Prec1", "Prec2", "Prec3"]           # capping layer unused -> hidden
-    s3, cb3, ed3 = dlg._editors[2]
+    ed = {(c.layer + c.label): (f, cb) for c, f, cb in dlg._editors}
+    assert "cap Prec1" not in ed and "T_Dep" in ed           # capping layer unused -> hidden
+    assert dlg.table.columnCount() == 6
+    f3, cb3 = ed["Prec3"]
     cb3.setCurrentIndex(1)
-    ed3.setText("5,2")
-    dlg._editors[1][2].setText("74.6")
-    assert not dlg._editors[0][2].isEnabled()           # filled mass is not editable
+    f3["mass"].setText("5,2")
+    ed["Prec2"][0]["mass"].setText("74.6")
+    assert not ed["Prec1"][0]["mass"].isEnabled()           # filled mass is not editable
+    assert not ed["Dep"][0]["volume"].isEnabled()
     dlg.on_write(dry=False)
     assert [m for m, _ in calls] == ["PATCH", "POST"]
     tab.reload()

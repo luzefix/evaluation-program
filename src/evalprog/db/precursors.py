@@ -295,6 +295,212 @@ def fill(body: str, fills: list[Fill], overwrite: bool = False) -> tuple[str, li
     return body, changes, links
 
 
+# ------------------------------------------------------- growth table
+# The whole growth table of the template as a grid, so a dialog can show it like the lab book.
+# Cell kinds: 'prec' (chemical + mass), 'dep' (volume µl + sps), 'solvent' (ml + chemical link),
+# 'eq' (T_Dep = 900 °C), 'kv' (Material: LSCO), 'text' (read-only).
+HEADER_KEYS = {"solution", "stack", "repetitions", "capping layer?", "capping layer", "overview", "data in"}
+
+
+@dataclass
+class Cell:
+    row: int
+    col: int
+    kind: str
+    text: str                       # cell text as read (to detect changes by others)
+    layer: str = ""                 # '' / 'L2 ' / 'cap ' (rows of a layer)
+    label: str = ""                 # 'Prec1', 'Dep', 'T_Dep', 'Material', ...
+    unit: str = ""
+    values: dict = None             # prec: chem, chem_id, mass; dep: volume, sps; solvent: volume, chem;
+                                    # eq/kv: value
+    used: bool = False              # the row belongs to a layer with a material
+    editable: bool = True
+
+    @property
+    def empty_fields(self) -> list[str]:
+        return [k for k, v in (self.values or {}).items() if k != "chem_id" and v in (None, "")]
+
+
+def _split_outside_tags(inner: str, ch: str):
+    """Split ``inner`` at the first ``ch`` that is not inside a tag; None if there is none."""
+    depth = 0
+    for i, c in enumerate(inner):
+        if c == "<":
+            depth += 1
+        elif c == ">":
+            depth = max(0, depth - 1)
+        elif c == ch and depth == 0:
+            return inner[:i], inner[i + 1:]
+    return None
+
+
+def _classify(text: str, inner: str, col: int) -> tuple[str, str, str, dict, bool]:
+    if RE_PREC_CELL.match(text):
+        chem, cid, mass, ideal = _parse_cell(text, inner)
+        return "prec", re.match(r"^(Prec\d+)", text, re.I).group(1), "mg", \
+            {"chem": chem, "chem_id": cid, "mass": mass}, not ideal
+    if m := elab.RE_DEP.match(text):
+        return "dep", "Dep", "µl", {"volume": elab._num(m.group(1)), "sps": elab._num(m.group(2))}, True
+    if (m := elab.RE_SOL.match(text)) and re.match(r"^(?:\s|&nbsp;|\xa0|<[^>]+>|[\d.,])*ml\b", inner, re.I):
+        return "solvent", "Solvent", "ml", {"volume": elab._num(m.group(1)), "chem": m.group(2)}, True
+    if col == 0 or not text or "<a " in inner.lower() or "<img" in inner.lower():
+        return "text", "", "", {}, False
+    if m := elab.RE_EQ.match(text):
+        label = m.group(1).replace(" ", "")
+        raw = (m.group(2) or "").strip()
+        return "eq", label, m.group(3).strip(), {"value": elab._num(raw) if raw else None}, \
+            bool(_split_outside_tags(inner, "="))
+    if m := elab.RE_KV.match(text):
+        k, v = m.group(1).strip(), m.group(2).strip()
+        if k.lower() in HEADER_KEYS:
+            return "text", "", "", {}, False
+        n = elab._num(v)
+        return "kv", k, "", {"value": n if n is not None else (v or None)}, bool(_split_outside_tags(inner, ":"))
+    return "text", "", "", {}, False
+
+
+def _growth_rows(body: str):
+    """The growth table: list of rows of (Cell, inner_start, inner_end, inner). Empty if none."""
+    layer = 0
+    for rows in _cells(body):
+        if rows and rows[0] and rows[0][0][0].lower() == "parameter":
+            continue
+        texts = [c[0] for r in rows for c in r]
+        if not any(RE_PREC_CELL.match(t) or t.lower().startswith("material") for t in texts):
+            continue
+        out = []
+        for i, cells in enumerate(rows):
+            tx = [c[0] for c in cells]
+            has_mat = any(t.lower().startswith("material") for t in tx)
+            if has_mat:
+                layer += 1
+            # layer prefix exactly as elab.parse_body numbers the parameters
+            if tx and tx[0].lower().startswith("capping"):
+                pre = "cap "
+            elif has_mat and layer > 1:
+                pre = f"L{layer} "
+            else:
+                pre = ""
+            mat = next((re.sub(r"^material\s*:\s*", "", t, flags=re.I) for t in tx
+                        if t.lower().startswith("material")), "")
+            used = bool(mat.strip()) if has_mat else True
+            row = []
+            for j, (text, s, e, inner) in enumerate(cells):
+                kind, label, unit, values, editable = _classify(text, inner, j)
+                row.append((Cell(i, j, kind, text, pre, label, unit, values, used, editable), s, e, inner))
+            out.append(row)
+        return out
+    return []
+
+
+def growth_table(body: str) -> list[list[Cell]]:
+    """The growth table of an entry as rows of :class:`Cell` (empty list if the entry has none)."""
+    return [[c for c, *_ in r] for r in _growth_rows(body)]
+
+
+@dataclass
+class Edit:
+    row: int
+    col: int
+    text: str                       # Cell.text as read
+    values: dict                    # new values (only the ones to set), e.g. {"mass": 15.7}
+    chem: Resource | None = None    # prec: new chemical
+
+
+def _num_html(v) -> str:
+    return _fmt_mass(float(v))
+
+
+def _replace_value(right: str, val: str) -> str:
+    """'  900 °C' -> ' <val> °C' (keeps the unit HTML)."""
+    lead = re.match(r"^(?:\s|&nbsp;|\xa0)*", right).end()
+    rest = right[lead:]
+    if m := re.match(r"[-+]?\d+(?:[.,]\d+)?", rest):
+        rest = rest[m.end():]
+    if rest and not re.match(r"^(\s|&nbsp;|\xa0|<br)", rest):
+        rest = " " + rest
+    return f" {val}{rest}"
+
+
+def _new_inner(cell: Cell, inner: str, ed: Edit) -> str:
+    v = {**(cell.values or {}), **{k: x for k, x in ed.values.items() if x not in (None, "")}}
+    if cell.kind == "prec":
+        n = int(cell.label[4:])
+        if ed.chem is None:
+            head = re.split(r"<strong>\s*m\s*</strong>|\bm\s*:", inner, maxsplit=1, flags=re.I)[0]
+            head = re.sub(r"(<br\s*/?>|\s|&nbsp;|\xa0)+$", "", head)
+            m = _fmt_mass(v["mass"]) if v.get("mass") is not None else ""
+            return f"{head}<br /><strong>m</strong>: {m} mg"
+        return cell_html(n, ed.chem, "", v.get("mass"))
+    if cell.kind == "dep":
+        f = lambda x: _num_html(x) if x is not None else ""   # noqa: E731
+        return f"<strong>Dep</strong>: {f(v.get('volume'))} µl in {f(v.get('sps'))} sps"
+    if cell.kind == "solvent":
+        m = re.match(r"^(?:\s|&nbsp;|\xa0|<[^>]+>|[\d.,])*ml\b", inner, re.I)
+        return f"<strong>{_num_html(v['volume'])} </strong>ml" + inner[m.end():]
+    if cell.kind == "eq":
+        left, right = _split_outside_tags(inner, "=")
+        return f"{left}={_replace_value(right, _num_html(v['value']))}"
+    if cell.kind == "kv":
+        left, _right = _split_outside_tags(inner, ":")
+        val = v["value"]
+        val = _num_html(val) if isinstance(val, (int, float)) else html.escape(str(val))
+        return f"{left}: {val}"
+    raise ValueError(f"cell {cell.row + 1}/{cell.col + 1} cannot be edited")
+
+
+def apply_edits(body: str, edits: list[Edit], overwrite: bool = False) -> tuple[str, list[str], list[int]]:
+    """Write the edited values into the growth table. Filled values are only replaced with
+    ``overwrite``. Each changed cell is read back and checked. Returns (body, changes, chemical ids)."""
+    rows = _growth_rows(body)
+    at = {(c.row, c.col): (c, s, e, inner) for r in rows for c, s, e, inner in r}
+    repl, changes, links, expect = [], [], [], []
+    for ed in edits:
+        if (ed.row, ed.col) not in at:
+            raise RuntimeError("The table of the entry has changed in elabFTW; reload and try again.")
+        cell, s, e, inner = at[(ed.row, ed.col)]
+        if cell.text != ed.text:
+            raise RuntimeError(f"Cell '{cell.text[:40]}' was changed in elabFTW meanwhile; reload and try again.")
+        if not cell.editable:
+            continue
+        vals = {k: x for k, x in ed.values.items()
+                if x not in (None, "") and (overwrite or (cell.values or {}).get(k) in (None, ""))}
+        chem = ed.chem if ed.chem is not None and (overwrite or not (cell.values or {}).get("chem")) else None
+        if not vals and chem is None:
+            continue
+        new = _new_inner(cell, inner, Edit(ed.row, ed.col, ed.text, vals, chem))
+        repl.append((s, e, new))
+        name = (cell.layer + cell.label).strip()
+        what = []
+        if chem is not None:
+            links.append(chem.id)
+            what.append(chem.title)
+        for k, x in vals.items():
+            old = (cell.values or {}).get(k)
+            xs = _fmt_mass(x) if isinstance(x, (int, float)) else str(x)
+            unit = {"mass": " mg", "volume": " " + (cell.unit or ""), "sps": " sps"}.get(k, " " + cell.unit)
+            what.append(f"{k if k not in ('value',) else ''} {xs}{unit.rstrip()}".strip()
+                        + (f" (was {_fmt_mass(old) if isinstance(old, (int, float)) else old})"
+                           if old not in (None, "") else ""))
+        changes.append(f"{name}: " + ", ".join(what))
+        expect.append((ed.row, ed.col, vals, chem))
+    for s, e, new in sorted(repl, reverse=True):
+        body = body[:s] + new + body[e:]
+    # read back: every value must parse as written
+    back = {(c.row, c.col): c for r in growth_table(body) for c in r}
+    for r, c, vals, chem in expect:
+        got = back.get((r, c))
+        for k, x in vals.items():
+            g = (got.values or {}).get(k) if got else None
+            ok = (abs(float(g) - float(x)) < 1e-9) if isinstance(x, (int, float)) and isinstance(g, (int, float)) \
+                else str(g) == str(x)
+            if not ok:
+                raise RuntimeError(f"Could not write {k} = {x} into cell {r + 1}/{c + 1} (reads back as {g!r}).")
+        if chem is not None and (got is None or (got.values or {}).get("chem_id") != chem.id):
+            raise RuntimeError(f"Could not write the chemical into cell {r + 1}/{c + 1}.")
+    return body, changes, links
+
+
 # ------------------------------------------------------------ elabFTW
 @dataclass
 class WriteResult:
@@ -304,8 +510,8 @@ class WriteResult:
     link_errors: list = None
 
 
-def write(client: elab.Client, kind: str, eid: int, fills: list[Fill], dry_run: bool = False,
-          overwrite: bool = False, expected_modified: str | None = None) -> WriteResult:
+def write(client: elab.Client, kind: str, eid: int, fills: list[Fill] = (), dry_run: bool = False,
+          overwrite: bool = False, expected_modified: str | None = None, edits: list[Edit] = ()) -> WriteResult:
     """Read the entry, fill the precursor cells, PATCH the main text and link the chemicals.
     ``expected_modified``: refuse if the entry was changed in elabFTW since it was read."""
     ent = client._get(f"{kind}/{int(eid)}")
@@ -314,7 +520,10 @@ def write(client: elab.Client, kind: str, eid: int, fills: list[Fill], dry_run: 
     if expected_modified and ent.get("modified_at") and ent["modified_at"] != expected_modified:
         raise RuntimeError("The entry was changed in elabFTW in the meantime; reload and try again.")
     body = ent.get("body") or ""
-    new, changes, links = fill(body, fills, overwrite)
+    new, changes, links = fill(body, list(fills), overwrite)
+    if edits:
+        new, ch2, l2 = apply_edits(new, list(edits), overwrite)
+        changes, links = changes + ch2, links + l2
     if dry_run or new == body:
         return WriteResult(changes, None, new, [])
     client._request("PATCH", f"{kind}/{int(eid)}", json.dumps({"body": new}).encode("utf-8"), "application/json")
@@ -341,12 +550,13 @@ def missing_from_params(params: dict) -> list[str]:
                      if (m := re.match(rf"^{re.escape(p)}Prec(\d+)(?: m)?$", k))})
         if not ns:
             out.append(f"{p}precursors")
-            continue
         for n in ns:
             if not params.get(f"{p}Prec{n}"):
                 out.append(f"{p}Prec{n}")
             if params.get(f"{p}Prec{n} m") in (None, ""):
                 out.append(f"{p}Prec{n} m")
+        if params.get(f"{p}Dep volume") in (None, ""):
+            out.append(f"{p}Dep volume")
     return out
 
 
