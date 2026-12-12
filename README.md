@@ -505,8 +505,10 @@ schtasks /Create /SC DAILY /ST 07:00 /TN evalprog-elab /TR "pythonw -m evalprog.
 
 The **Resources** tab (sidebar → Lab) lists the substrates and precursors (elabFTW categories
 *Substrate* and *Chemicals*, or all inventory) from the elabFTW inventory: storage place, quantity and
-unit of every container, CAS number and status. elabFTW stays the source; the inventory is cached in
-`~/.evaluation_program/elab_inventory.json`, read at program start and with *Reload from elabFTW*.
+unit of every container, CAS number and status, laid out like the Database tab (controls on the left).
+elabFTW stays the source; the inventory read from it is kept in the sample database, i.e. on the chair
+drive when the database is shared (write lock, backups and offline copy as for the samples), and in
+`~/.evaluation_program/elab_inventory.json`. It is read at program start and with *Reload from elabFTW*.
 
 **Automatic booking.** Every growth entry dated on or after **14.12.2026** is subtracted in elabFTW once:
 the weighed precursor masses (`Prec1 m`, `L2 Prec2 m`, …, chemical matched by name; a precursor is

@@ -7,8 +7,9 @@ elabFTW (see :mod:`evalprog.db.bookings`); each booking leaves a comment ``[eval
 on the resource, which is how a booking is recognised and never done twice. Growths before
 :data:`BOOKING_START` are ignored.
 
-eLab stays the source of truth; the inventory is cached in ``~/.evaluation_program/elab_inventory.json``
-so the tab works offline.
+eLab stays the source of truth. The inventory read from it is kept in the sample database (meta key
+``elab_inventory``, i.e. on the chair drive when the database is shared) and in
+``~/.evaluation_program/elab_inventory.json``, so the tab works offline.
 """
 
 from __future__ import annotations
@@ -184,8 +185,7 @@ def fetch(client: elab.Client) -> list[StockItem]:
 def save_cache(stock: list[StockItem], path=None):
     p = path or CACHE_PATH
     p.parent.mkdir(parents=True, exist_ok=True)
-    data = {"fetched": datetime.now().isoformat(timespec="seconds"),
-            "items": [{**s.__dict__, "containers": [c.__dict__ for c in s.containers]} for s in stock]}
+    data = {"fetched": datetime.now().isoformat(timespec="seconds"), "items": _items_json(stock)}
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
@@ -195,12 +195,47 @@ def load_cache(path=None) -> tuple[list[StockItem], str]:
     p = path or CACHE_PATH
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
-        out = []
-        for d in data.get("items", []):
-            cs = [Container(**c) for c in d.pop("containers", [])]
-            out.append(StockItem(**d, containers=cs))
-        return out, data.get("fetched", "")
+        return _from_json(data.get("items", [])), data.get("fetched", "")
     except (OSError, ValueError, KeyError, TypeError):
+        return [], ""
+
+
+DB_META_KEY = "elab_inventory"
+
+
+def _items_json(stock: list[StockItem]) -> list[dict]:
+    return [{**s.__dict__, "containers": [c.__dict__ for c in s.containers]} for s in stock]
+
+
+def _from_json(items: list[dict]) -> list[StockItem]:
+    out = []
+    for d in items:
+        d = dict(d)
+        cs = [Container(**c) for c in d.pop("containers", [])]
+        out.append(StockItem(**d, containers=cs))
+    return out
+
+
+def save_to_db(db, stock: list[StockItem]) -> bool:
+    """Keep the inventory in the sample database (on the chair drive when it is shared: write lock,
+    backups and the offline copy of the database apply). Written only when something changed."""
+    items = _items_json(stock)
+    old = db.get_meta(DB_META_KEY)
+    try:
+        if old and json.loads(old).get("items") == items:
+            return False
+    except ValueError:
+        pass
+    db.set_meta(DB_META_KEY, json.dumps({"fetched": datetime.now().isoformat(timespec="seconds"),
+                                         "items": items}, ensure_ascii=False))
+    return True
+
+
+def load_from_db(db) -> tuple[list[StockItem], str]:
+    try:
+        data = json.loads(db.get_meta(DB_META_KEY) or "")
+        return _from_json(data.get("items", [])), data.get("fetched", "")
+    except (ValueError, KeyError, TypeError, AttributeError):
         return [], ""
 
 

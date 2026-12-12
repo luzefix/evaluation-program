@@ -176,3 +176,14 @@ def test_transfer_use_delivery(stock):
     assert float(fc.cont[224][4]["qty_stored"]) == 8.5
     B.deliver(fc, s[224], 10, "g", 9, "new bottle")
     assert any(c["qty_unit"] == "g" and c["storage_id"] == 9 for c in fc.cont[224].values())
+
+
+def test_inventory_in_database(stock, tmp_path):
+    db = Database(tmp_path / "t.sqlite")
+    assert R.load_from_db(db) == ([], "")
+    assert R.save_to_db(db, stock) is True
+    back, fetched = R.load_from_db(db)
+    assert fetched and [(x.id, x.quantity, x.cas) for x in back] == [(x.id, x.quantity, x.cas) for x in stock]
+    v = db.get_meta(R.DB_META_KEY)
+    assert R.save_to_db(db, R.build(ITEMS, UNITS)) is False and db.get_meta(R.DB_META_KEY) == v   # unchanged
+    db.close()

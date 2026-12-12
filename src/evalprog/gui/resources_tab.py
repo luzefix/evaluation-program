@@ -21,7 +21,7 @@ from evalprog.db import bookings as B
 from evalprog.db import elab
 from evalprog.db import resources as R
 
-from .widgets import combo, info_label, settings, show_error
+from .widgets import combo, group, hbox, info_label, scroll_panel, settings, show_error
 
 SCOPES = ["Substrates + precursors", "Substrates", "Precursors (chemicals)", "All inventory"]
 COLS = ["Name", "Category", "Location", "eLab qty", "Unit", "Not booked yet", "Growths", "Est. left",
@@ -178,48 +178,59 @@ class ResourcesTab(QWidget):
         # automatic booking: not in tests / smoke runs (they set these variables)
         self.auto_allowed = not (os.environ.get("EVALPROG_SMOKE") or os.environ.get("EVALPROG_NO_SYNC"))
 
-        lay = QVBoxLayout(self)
-        bar = QHBoxLayout()
-        self.scope = combo(SCOPES)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search name, place, CAS …")
-        self.search.setClearButtonEnabled(True)
-        self.low_only = QCheckBox("Only low / empty")
+        # left control panel, table on the right: same layout as the Database tab
+        panel, lay = scroll_panel(400)
+        self.lbl_src = info_label("")
         self.b_reload = QPushButton("Reload from elabFTW")
         self.b_open = QPushButton("Open in elabFTW")
-        for w in (QLabel("Show:"), self.scope, self.search, self.low_only, self.b_reload, self.b_open):
-            bar.addWidget(w)
-        bar.setStretchFactor(self.search, 1)
-        lay.addLayout(bar)
-        bar2 = QHBoxLayout()
-        self.b_transfer = QPushButton("Terminate / transfer substrates …")
-        self.b_use = QPushButton("Book a use …")
-        self.b_delivery = QPushButton("New delivery …")
-        self.b_book = QPushButton("Book growths now")
-        self.chk_auto = QCheckBox(f"Book new growths automatically (from {_de(R.BOOKING_START)})")
+        self.b_open.setToolTip("The selected resource in elabFTW (double-click a row does the same)")
+        lay.addWidget(group("Inventory (elabFTW)", [self.lbl_src, hbox(self.b_reload, self.b_open)]))
+
+        self.scope = combo(SCOPES)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("name, place, CAS …")
+        self.search.setClearButtonEnabled(True)
+        self.low_only = QCheckBox("only low / empty")
+        lay.addWidget(group("Filter", [("Show", self.scope), ("Search", self.search), self.low_only]))
+
+        self.chk_auto = QCheckBox(f"book new growths automatically (from {_de(R.BOOKING_START)})")
         self.chk_auto.setChecked(str(settings().value(AUTO_KEY, "true")).lower() == "true")
         self.chk_auto.setToolTip("Precursor masses (once weighed) and one substrate per growth entry dated on or "
                                  "after the start are subtracted in elabFTW, each only once (marked by a "
                                  "comment on the resource). Older growths are ignored.")
-        for w in (self.b_transfer, self.b_use, self.b_delivery, self.b_book, self.chk_auto):
-            bar2.addWidget(w)
-        bar2.addStretch(1)
-        lay.addLayout(bar2)
+        self.b_book = QPushButton("Book growths now …")
         self.status = info_label("")
-        lay.addWidget(self.status)
+        lay.addWidget(group("Booking of growths", [self.chk_auto, self.b_book, self.status]))
 
-        split = QSplitter(Qt.Vertical)
+        self.b_transfer = QPushButton("Terminate / transfer substrates …")
+        self.b_use = QPushButton("Book a use …")
+        self.b_delivery = QPushButton("New delivery …")
+        lay.addWidget(group("Change stock in elabFTW", [self.b_transfer, hbox(self.b_use, self.b_delivery)]))
+        lay.addWidget(group("How it works", [info_label(
+            f"elabFTW stays the source. 'eLab qty' is what its containers say. Growths from "
+            f"{_de(R.BOOKING_START)} on are subtracted there automatically (precursors once weighed, one "
+            "substrate per growth); 'Not booked yet' and 'Est. left' show what is still waiting. Older growths "
+            "are not counted. Every change leaves a comment on the resource in elabFTW. The inventory is kept "
+            "in the sample database (on the chair drive when it is shared).")]))
+
         self.table = QTableWidget(0, len(COLS))
         self.table.setHorizontalHeaderLabels(COLS)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setAlternatingRowColors(True)
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(1, Qt.AscendingOrder)     # by category, rows come sorted by name
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.horizontalHeader().setSectionsMovable(True)
         self.table.horizontalHeader().setStretchLastSection(True)
-        split.addWidget(self.table)
+        self.lbl_count = QLabel("")
+        top = QWidget()
+        tl = QVBoxLayout(top)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.addWidget(self.lbl_count)
+        tl.addWidget(self.table)
         low = QWidget()
         ll = QVBoxLayout(low)
         ll.setContentsMargins(0, 0, 0, 0)
@@ -228,17 +239,17 @@ class ResourcesTab(QWidget):
         self.use_table = QTableWidget(0, len(USE_COLS))
         self.use_table.setHorizontalHeaderLabels(USE_COLS)
         self.use_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.use_table.setAlternatingRowColors(True)
         self.use_table.verticalHeader().setVisible(False)
         self.use_table.horizontalHeader().setStretchLastSection(True)
         ll.addWidget(self.use_table)
-        split.addWidget(low)
-        split.setSizes([600, 220])
-        lay.addWidget(split, 1)
-        lay.addWidget(info_label(
-            f"elabFTW stays the source. 'eLab qty' is what the containers say. Growths from "
-            f"{_de(R.BOOKING_START)} on are subtracted there automatically (precursors once weighed, one "
-            "substrate per growth); 'Not booked yet' and 'Est. left' show what is still waiting. Older growths "
-            "are not counted. Every change leaves a comment on the resource in elabFTW."))
+        right = QSplitter(Qt.Vertical)
+        right.addWidget(top)
+        right.addWidget(low)
+        right.setSizes([600, 250])
+        main = QHBoxLayout(self)
+        main.addWidget(panel)
+        main.addWidget(right, 1)
 
         self.scope.currentIndexChanged.connect(self.fill)
         self.search.textChanged.connect(self.fill)
@@ -262,8 +273,7 @@ class ResourcesTab(QWidget):
         except Exception:
             pass
 
-        self.stock, fetched = R.load_cache()
-        self._fetched_at = fetched
+        self._load_stored()
         self.recompute()
         if not os.environ.get("EVALPROG_SMOKE") and not os.environ.get("EVALPROG_NO_SYNC"):
             QTimer.singleShot(10000, self.reload)         # program start: inventory + automatic booking
@@ -274,6 +284,30 @@ class ResourcesTab(QWidget):
             return self._db()
         from .db_widgets import current_db
         return current_db()
+
+    def _load_stored(self):
+        """Inventory from the sample database (shared on the chair drive), else this PC's cache."""
+        stock, fetched = [], ""
+        try:
+            stock, fetched = R.load_from_db(self._database())
+        except Exception:
+            pass
+        local, lf = R.load_cache()
+        if local and lf > fetched:
+            stock, fetched = local, lf
+        self.stock, self._fetched_at = stock, fetched
+        self._stored_in = ""
+
+    def _store(self):
+        """Keep the inventory in the sample database (not possible read-only / offline: cache only)."""
+        try:
+            db = self._database()
+            if db.readonly:
+                return
+            R.save_to_db(db, self.stock)
+            self._stored_in = str(getattr(db, "shared_path", None) or db.path)
+        except Exception:
+            pass
 
     def recompute(self):
         try:
@@ -307,6 +341,7 @@ class ResourcesTab(QWidget):
             return
         self.stock = stock
         self._fetched_at = datetime.now().isoformat(timespec="seconds")
+        self._store()
         self.recompute()
         if auto:
             self.book_now(ask=False)
@@ -441,12 +476,17 @@ class ResourcesTab(QWidget):
         for j in (0, 2):
             t.setColumnWidth(j, min(t.columnWidth(j), 340))
         n_low = sum(r.level in ("low", "empty") for r in self._shown)
-        src = f"elabFTW, read {self._fetched_at.replace('T', ' ')}" if self._fetched_at else "no data yet"
+        self.lbl_count.setText(f"{len(self._shown)} resources, {n_low} low or empty")
+        src = f"read {self._fetched_at.replace('T', ' ')}" if self._fetched_at else "not read yet"
+        if getattr(self, "_stored_in", ""):
+            src += f"<br>kept in {self._stored_in}"
+        self.lbl_src.setText(src)
         if not self._busy and not self._booking:
             extra = getattr(self, "_after_booking_msg", "")
             self._after_booking_msg = ""
-            self.status.setText((extra + "  ·  " if extra else "") +
-                                f"{len(self._shown)} resources shown, {n_low} low or empty  ·  {src}")
+            n_wait = sum(r.n_used for r in self.rows)
+            self.status.setText((extra + "<br>" if extra else "") +
+                                (f"{n_wait} use(s) not booked yet" if n_wait else "everything booked"))
         self.show_uses()
 
     def _current(self) -> R.Row | None:
