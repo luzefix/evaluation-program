@@ -64,26 +64,115 @@ def test_cache_roundtrip(stock, tmp_path):
     assert R.load_cache(tmp_path / "missing.json") == ([], "")
 
 
-def test_usage_and_estimate(stock, tmp_path):
+def _db(tmp_path):
     db = Database(tmp_path / "t.sqlite")
     db.ensure_sample("CIO1", material="CIO", substrate="STO", orientation="(001)")
     db.set_params("CIO1", {"Prec1": "Strontium acetylacetonate", "Prec1 m": 5.0,
                            "L2 Prec1": "Kupfer(II)-acetylacetonat", "L2 Prec1 m": 15.7,
-                           "Substrate": "STO (001) BOE terminated", "elab: date": "2026-08-01"}, source="elabFTW")
+                           "Substrate": "STO (001) BOE terminated", "elab: date": "2026-12-15"}, source="elabFTW")
     db.ensure_sample("CIO2", material="CIO", substrate="STO", orientation="(001)")
     db.set_params("CIO2", {"Prec1": "Strontium (II) acetylacetonate", "Prec1 m": 4.0,
-                           "elab: date": "2026-06-01"}, source="elabFTW")           # before the eLab change
+                           "elab: date": "2026-12-01"}, source="elabFTW")            # before the start
     db.ensure_sample("CIO3", material="CIO", substrate="STO", orientation="(001)")
     db.set_params("CIO3", {"Prec1": "Kupfer(II)-acetylacetonat", "Prec1 m": 90.0,
-                           "elab: date": "2026-09-01"}, source="elabFTW")
+                           "Prec2": "Strontium (II) acetylacetonate",                     # not weighed yet
+                           "elab: date": "2026-12-16"}, source="elabFTW")
+    return db
+
+
+def test_usage_and_estimate(stock, tmp_path):
+    db = _db(tmp_path)
     uses = R.usage(db, stock)
-    assert {u.sample for u in uses[224]} == {"CIO1", "CIO2"}
+    assert {u.sample for u in uses[224]} == {"CIO1", "CIO2", "CIO3"}
     assert [u.what for u in uses[231]] == ["substrate"] and [u.sample for u in uses[230]] == ["CIO3", "CIO2"]
     rows = {r.item.id: r for r in R.rows(stock, uses)}
-    assert rows[224].used == pytest.approx(0.005) and rows[224].n_used == 1 and rows[224].level == "ok"
+    assert rows[224].used == pytest.approx(0.005) and rows[224].level == "ok"     # CIO2 ignored, CIO3 no mass
     assert rows[241].remaining == pytest.approx(0.1 - 0.1057) and rows[241].level == "empty"
     assert rows[231].remaining == 1 and rows[231].level == "low"
     assert rows[230].remaining == 49 and rows[230].level == "ok"
     assert rows[262].level == "ok"                 # a single untracked tube is not 'low'
     assert rows[404].level == "unknown"
+    # booked in eLab: not pending any more
+    next(s for s in stock if s.id == 231).booked.append("CIO1/substrate")
+    rows = {r.item.id: r for r in R.rows(stock, R.usage(db, stock))}
+    assert rows[231].remaining == 2 and rows[231].n_used == 0
     db.close()
+
+
+class FakeClient:
+    """Containers and comments in memory, the way elabFTW answers."""
+
+    def __init__(self, units):
+        self.cont = {}
+        for u in units:
+            self.cont.setdefault(u["entity_id"], {})[u["container2item_id"]] = {
+                "id": u["container2item_id"], "qty_stored": u["qty_stored"], "qty_unit": u["qty_unit"],
+                "storage_id": 11, "full_path": u["full_path"]}
+        self.comments = {}
+        self.calls = []
+        self.next_id = 100
+
+    def get_json(self, path, **_):
+        parts = path.split("/")
+        iid = int(parts[1])
+        if parts[2] == "containers":
+            return [dict(c) for c in self.cont.get(iid, {}).values()]
+        return [{"comment": c} for c in self.comments.get(iid, [])]
+
+    def _request(self, method, path, data=None, content_type=None):
+        import json
+        d = json.loads(data)
+        parts = path.split("/")
+        iid = int(parts[1])
+        self.calls.append((method, path, d))
+        if parts[2] == "comments":
+            self.comments.setdefault(iid, []).append(d["comment"])
+        elif method == "PATCH":
+            self.cont[iid][int(parts[3])]["qty_stored"] = str(d["qty_stored"])
+        else:
+            self.next_id += 1
+            self.cont.setdefault(iid, {})[self.next_id] = {"id": self.next_id, "qty_stored": str(d["qty_stored"]),
+                                                           "qty_unit": d["qty_unit"], "storage_id": int(parts[3]),
+                                                           "full_path": "new"}
+        return 200, {}, ""
+
+
+def test_booking(stock, tmp_path):
+    from evalprog.db import bookings as B
+    db = _db(tmp_path)
+    todo = B.pending(db, stock)
+    assert [(b.sample, b.slot, b.item_id) for b in todo] == [
+        ("CIO1", "L2 Prec1", 241), ("CIO1", "Prec1", 224), ("CIO1", "substrate", 231),
+        ("CIO3", "Prec1", 241), ("CIO3", "substrate", 230)]
+    fc = FakeClient(UNITS)
+    done, errors = B.book_pending(db, stock, fc)
+    assert len(done) == 5 and not errors
+    q = lambda i, c: float(fc.cont[i][c]["qty_stored"])
+    assert q(231, 3) == 1 and q(224, 4) == pytest.approx(9.995)        # 10 g - 5 mg
+    assert q(230, 2) == 9 and q(230, 1) == 40                          # the smaller (opened) box first
+    assert q(241, 5) == 0                                               # 105.7 mg from 100 mg: short
+    assert "short by 5.7 mg" in fc.comments[241][-1]
+    assert R.booked_keys([{"comment": c} for c in fc.comments[231]]) == ["CIO1/substrate"]
+    assert B.pending(db, stock) == []                                   # marked as booked
+    # booked from another PC meanwhile: the comment is found, nothing subtracted twice
+    stock2 = R.build(ITEMS, UNITS)
+    n = len(fc.calls)
+    done, _ = B.book_pending(db, stock2, fc)
+    assert done == [] and len(fc.calls) == n
+    db.close()
+
+
+def test_transfer_use_delivery(stock):
+    from evalprog.db import bookings as B
+    fc = FakeClient(UNITS)
+    s = {x.id: x for x in stock}
+    B.transfer(fc, s[230], s[231], 5, "batch OD071")
+    assert sum(float(c["qty_stored"]) for c in fc.cont[230].values()) == 45
+    assert float(fc.cont[231][3]["qty_stored"]) == 7
+    assert "batch OD071" in fc.comments[230][0] and "+5 pieces" in fc.comments[231][0]
+    with pytest.raises(ValueError):
+        B.transfer(fc, s[231], s[230], 50)
+    B.use(fc, s[224], 1.5, "g")
+    assert float(fc.cont[224][4]["qty_stored"]) == 8.5
+    B.deliver(fc, s[224], 10, "g", 9, "new bottle")
+    assert any(c["qty_unit"] == "g" and c["storage_id"] == 9 for c in fc.cont[224].values())

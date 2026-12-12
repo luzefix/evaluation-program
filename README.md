@@ -505,17 +505,27 @@ schtasks /Create /SC DAILY /ST 07:00 /TN evalprog-elab /TR "pythonw -m evalprog.
 
 The **Resources** tab (sidebar → Lab) lists the substrates and precursors (elabFTW categories
 *Substrate* and *Chemicals*, or all inventory) from the elabFTW inventory: storage place, quantity and
-unit of every container, CAS number and status. It only reads elabFTW; the inventory is cached in
-`~/.evaluation_program/elab_inventory.json` and refreshed when the tab is first shown or with
-*Reload from elabFTW*.
+unit of every container, CAS number and status. elabFTW stays the source; the inventory is cached in
+`~/.evaluation_program/elab_inventory.json`, read at program start and with *Reload from elabFTW*.
 
-*Est. left* is the eLab quantity minus what the growth entries in the sample database used **on or
-after the last change of that quantity in elabFTW** (*eLab since*): the weighed precursor masses
-(`Prec1 m`, `L2 Prec2 m`, …, matched to the chemical by name) and one substrate per growth entry
-(the linked substrate, else material substrate + orientation). Rows turn orange when the estimate is
-below 20 % or below a small limit (3 substrates, 1 g, 0.2 L), red at zero or below. Red usually means
-the quantity in elabFTW is out of date: count and correct it there, the estimate then starts again
-from that date. The lower table lists every growth that used the selected resource. Double-click
+**Automatic booking.** Every growth entry dated on or after **14.12.2026** is subtracted in elabFTW once:
+the weighed precursor masses (`Prec1 m`, `L2 Prec2 m`, …, chemical matched by name; a precursor is
+booked once its mass is entered) and one substrate (the linked substrate, else material substrate +
+orientation). The smallest (opened) container is used first. Each booking leaves a comment
+`[evalprog booking SAMPLE/SLOT] …` on the resource; the comments are read again before booking, so a
+growth is never subtracted twice, whichever PC books it. Older growths are not counted. Booking runs
+after the inventory is read and whenever the sample database changes (elabFTW sync); it can be
+switched off with the check box, and *Book growths now* shows the list first. The key used is the one
+of the last user picked in the program (Planer → Users), else the sync key.
+
+**By hand:** *Terminate / transfer substrates …* moves pieces from one substrate to another (e.g. 10 ×
+STO (001) → STO (001) BOE terminated, with a note such as the batch); *Book a use …* subtracts an
+amount; *New delivery …* adds a new container in a storage place. Every change asks first and leaves
+a comment on the resource.
+
+*Not booked yet* / *Est. left* show what is still waiting to be booked. Rows turn orange when the
+estimate is below 20 % or below a small limit (3 substrates, 1 g, 0.2 L), red at zero or below. The
+lower table lists every growth that used the selected resource and whether it is booked. Double-click
 opens the resource in elabFTW.
 
 ## Start with a double-click (Windows)
