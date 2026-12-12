@@ -110,9 +110,48 @@ TECHNIQUES = {
     },
 }
 
+# ----------------------------------------------------------------- thin films
+# A thin-film sample entry (eLab category below, made from the template below) is not split into
+# measurement days: every characterisation method has a fixed place in the characterisation table
+# of the template (left cell = method, right cell = "Overview:" + accordion "Detailed Information").
+# An export of such a method into a thin-film entry goes there: the figure under "Overview:",
+# parameters and results in an accordion inside "Detailed Information".
+# Everything else (R(H), noise, relaxation, MPMS, ... and any export into a measurement entry)
+# is sorted by measurement day as above.
+THIN_FILM = {
+    "category": "Thin Film Growth",
+    "template": "MAD Sample",            # template title in eLab (used for new thin-film entries)
+    # technique -> text of the left cell of its row in the characterisation table
+    "slots": {
+        "XRD": "XRD",
+        "XRC": "XRD",                    # rocking curve: same place as the 2θ-ω scan
+        "RSM": "RSM",
+        "AFM": "Atomic Force Microscope",
+        "R(T)": "R(T)",
+        "Ellipsometry": "Ellipsometry",
+        "XRR": "XRR",
+    },
+    # results written into the summary table of the template ("Parameter | d | R | c | a | RRR"),
+    # only into empty cells: technique -> [(result key, column)]
+    "summary": {
+        "XRD": [("c", "c")],
+        "RSM": [("a_ip", "a"), ("c", "c")],
+        "R(T)": [("RRR*", "RRR")],
+    },
+}
+
 # shown for a technique that is not listed above
 DEFAULT = {"section": "other", "params": [], "results": []}
 
 
 def technique(name: str) -> dict:
     return TECHNIQUES.get(name, DEFAULT)
+
+
+def thin_film_slot(name: str) -> str | None:
+    """Left-cell text of the fixed place of a technique in a thin-film entry, or None."""
+    return THIN_FILM["slots"].get(name)
+
+
+def is_thin_film(category: str | None) -> bool:
+    return (category or "").strip().lower() == THIN_FILM["category"].lower()

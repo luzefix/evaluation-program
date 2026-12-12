@@ -29,9 +29,10 @@ class ElabTargetDialog(QDialog):
     ``elab_id``: its known entry id (from the database)."""
 
     def __init__(self, client: elab.Client, title: str, sample: str = "", elab_id=None, parent=None,
-                 entries: list | None = None):
+                 entries: list | None = None, template: str = ""):
         super().__init__(parent)
         self.client = client
+        self.template_hint = template        # template preselected for a new entry (thin films)
         self.sample = sample
         self.elab_id = elab_id
         self.setWindowTitle("Append to elabFTW")
@@ -179,6 +180,11 @@ class ElabTargetDialog(QDialog):
         i = self.cb_status.findText("Running")
         if i >= 0:
             self.cb_status.setCurrentIndex(i)
+        # thin films: always their template (fixed places for the characterisation methods)
+        if self.template_hint:
+            i = self.cb_template.findText(self.template_hint)
+            if i >= 0:
+                self.cb_template.setCurrentIndex(i)
 
     def _fill(self):
         ents = self._entries.get(self.kind(), [])

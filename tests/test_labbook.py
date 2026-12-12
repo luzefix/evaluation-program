@@ -85,3 +85,92 @@ def test_insert_row_day_section_and_replace():
     old = '<details class="mce-accordion"><summary>Messprogramm: Messtag 2026-12-03</summary><p>x</p></details>'
     new = labbook.insert_row(old, "2026-12-03", "R(H) kontinuierlich", "<tr><td>r</td></tr>")
     assert new.count("<details") == 1 and "<h3>R(H) kontinuierlich</h3>" in new
+
+
+# ---------------------------------------------------------------- thin films: fixed places
+TEMPLATE = """<table border="1"><tr><td>Stack</td><td> </td></tr></table>
+<table style="min-width:25%;" border="1">
+<tr><td>Parameter</td><td>$d$ in nm</td><td>$R$ in nm</td><td>$c$ in Å</td><td>$a$ in Å</td><td>$RRR$</td></tr>
+<tr><td>Results</td><td> </td><td> </td><td> </td><td> </td><td> </td></tr>
+</table>
+<p> </p>
+<table style="min-width:25%;" border="1">
+<tr><td><p><a href="database.php?mode=view&amp;id=14">Synthesis equipment - MAD</a>:</p><p>Ellipsometry</p></td><td> </td></tr>
+<tr><td><p><a href="x">General Equipment - Atomic Force Microscope</a>:</p></td>
+<td><p>Overview:</p><details><summary>Detailed Information</summary><p>Accordion body...</p></details></td></tr>
+<tr><td><p><a href="x">X-ray characterization - Empyrean</a>:</p><p>XRR</p></td>
+<td><p>Overview:</p><details><summary>Detailed Information</summary></details></td></tr>
+<tr><td>XRD</td><td><p>Overview:</p><details><summary>Detailed Information</summary></details></td></tr>
+<tr><td>RSM</td><td><p><img src="old.png" /></p><p>Film already slightly relaxed!</p></td></tr>
+<tr><td>R(T)</td><td><p>Overview:</p><details><summary>Detailed Information</summary></details></td></tr>
+</table>
+<p>Analysis with programs</p>"""
+
+
+def _xrd():
+    return Measurement("LSCO56", "XRD", raw_path="20261203_LSCO56.xy", settings={"substrate": "LSAO"},
+                       results=[Result("c", 13.19, 0.0072, "Å", "LSCO"), Result("zero shift Z", 0.12, 0.23, "deg")])
+
+
+def test_thin_film_fixed_place():
+    row = labbook.build_row("XRD", [_xrd()], "XRD 2θ-ω", figures=["fig.png"], when=WHEN)
+    assert row.summary == {"c": [("LSCO", "13.1900 ± 0.0072")]}
+    body = labbook.insert_thin_film(TEMPLATE, "XRD", row)
+    xrd = body.index("<tr><td>XRD</td>")
+    rsm = body.index("<tr><td>RSM</td>")
+    img, det = body.index('src="fig.png"'), body.index("<summary>XRD 2θ-ω (2026-12-03)</summary>")
+    # figure under "Overview:", parameters/results in the Detailed Information accordion, in the XRD row
+    assert xrd < body.index("Overview:", xrd) < img < body.index("Detailed Information", xrd) < det < rsm
+    assert "Messtag" not in body and "Substrat = LSAO" in body[det:rsm]
+    # sent again (same Ref): replaced, not doubled
+    row.figures = ["fig2.png"]
+    body = labbook.insert_thin_film(body, "XRD", row)
+    assert body.count(row.ref) == 2 and "fig.png" not in body and "fig2.png" in body
+    # row without "Detailed Information" (RSM, written by hand): hand text stays, accordion added
+    rsm_row = labbook.build_row("RSM", [Measurement("S", "RSM", results=[Result("a_ip", 3.8, None, "Å")])],
+                                "RSM", when=WHEN)
+    body = labbook.insert_thin_film(body, "RSM", rsm_row)
+    cell = body[body.index("<tr><td>RSM</td>"):body.index("<tr><td>R(T)</td>")]
+    assert "Film already slightly relaxed!" in cell and "old.png" in cell and "<summary>RSM (2026-12-03)" in cell
+    # summary table: only empty cells
+    body, filled, skipped = labbook.fill_summary(body, row.summary)
+    assert filled == ["c"] and "<td>13.1900 ± 0.0072</td>" in body
+    body, filled, skipped = labbook.fill_summary(body, {"c": [("LSCO", "1")]})
+    assert filled == [] and skipped and "<td>1</td>" not in body
+
+
+def test_thin_film_missing_place_from_template():
+    row = labbook.build_row("AFM", [Measurement("S", "AFM", results=[Result("Sq", 0.2, None, "nm")])],
+                            "AFM", when=WHEN)
+    old = "<p>Synthese von Hand</p>"
+    table = labbook.characterisation_table(TEMPLATE)
+    body = labbook.insert_thin_film(old, "Atomic Force Microscope", row, table)
+    assert body.startswith(old) and "<tr><td>XRD</td>" in body
+    afm = body.index("Atomic Force Microscope")
+    assert afm < body.index("<summary>AFM (2026-12-03)") < body.index("<tr><td><p><a href=\"x\">X-ray")
+    # entry with the table but without the row of a method: row added
+    no_rt = TEMPLATE.replace("<tr><td>R(T)</td><td><p>Overview:</p><details><summary>Detailed Information"
+                             "</summary></details></td></tr>", "")
+    rt = labbook.build_row("R(T)", [Measurement("S", "R(T)", results=[Result("Tc_mid", 27.3, None, "K")])],
+                           "R(T)", when=WHEN)
+    # an earlier export left a nested results table in the XRD row: the new row still goes
+    # into the characterisation table itself
+    no_rt = labbook.insert_thin_film(no_rt, "XRD", labbook.build_row("XRD", [_xrd()], "XRD", when=WHEN))
+    body = labbook.insert_thin_film(no_rt, "R(T)", rt)
+    assert body.count("<table") == no_rt.count("<table") + 1 and "<tr><td>R(T)</td>" in body
+    rt_at = body.index("<tr><td>R(T)</td>")
+    assert body.index("Größe", body.index("<tr><td>XRD</td>")) < body.rindex("</tbody>", 0, rt_at) < rt_at
+    assert rt_at < body.index("<summary>R(T) (2026-12-03)") < body.index("Analysis with programs")
+
+
+def test_old_thin_film_entry_gets_results_bar():
+    char = labbook.characterisation_table(TEMPLATE)
+    old = "<table><tr><td>Stack</td><td>CIO</td></tr></table>\n" + char.replace(
+        "<p>Overview:</p>", "").replace("<details><summary>Detailed Information</summary></details>", "")
+    assert labbook.summary_table(old) is None and labbook.find_char_table(old)   # found by method names
+    body = labbook.ensure_summary_table(old, TEMPLATE)
+    assert body.index("Stack") < body.index("<td>Parameter</td>") < body.index("XRD")
+    row = labbook.build_row("XRD", [_xrd()], "XRD", when=WHEN)
+    body = labbook.insert_thin_film(body, "XRD", row)
+    body, filled, _ = labbook.fill_summary(body, row.summary)
+    assert filled == ["c"] and body.count("<tr><td>XRD</td>") == 1
