@@ -844,17 +844,31 @@ def test_resources_tab(window):
 
 
 def test_todo_tab(window, tmp_path, monkeypatch):
+    from datetime import datetime
     from test_todos import FakeElab
     from evalprog.db import todos as T
     from evalprog.gui import todo_tab
     monkeypatch.setattr(T, "CACHE", tmp_path / "todos.json")
     el = FakeElab()
-    T.add(el, T.PROBLEM, "Contacts open", {"kind": "experiments", "id": 872, "title": "LSCO55_LSAO(001)"})
+    T.add(el, T.PROBLEM, "Contacts open", {"kind": "experiments", "id": 872, "title": "LSCO55_LSAO(001)"},
+          author="Anna Muster", to="Ludwig Scheuchenpflug")
     tab = window.todos
     window.sidebar.select("To-dos")
-    tab._fetched(T.fetch(el, "team", T.load_known()), None)
+
+    def fetched():
+        return {"todos": T.fetch(el, "team", T.load_known()), "me": T.me(el), "people": T.team_names(el),
+                "bookings": T.bookings(el, 8, now=datetime(2026, 12, 12, 9, 0))}
+
+    tab._fetched_all(fetched(), None)
     assert tab.table.rowCount() == 3                     # open only: personal, Pump T-piece, problem
     assert tab.table.item(0, 0).text() == "Problem"      # problems first
+    assert tab.table.item(0, 3).text() == "Ludwig Scheuchenpflug" and "1 for you" in tab.status.text()
+    assert "PPMS Dynacool 9T" in tab.lbl_book.text()
+    tab.people_sel.setCurrentIndex(1)
+    assert tab.table.rowCount() == 1
+    tab.people_sel.setCurrentIndex(2)
+    assert tab.table.rowCount() == 0
+    tab.people_sel.setCurrentIndex(0)
     tab.show_sel.setCurrentIndex(1)
     assert tab.table.rowCount() == 4
     tab.kind.setCurrentIndex(2)
@@ -864,20 +878,47 @@ def test_todo_tab(window, tmp_path, monkeypatch):
     assert tab.table.rowCount() == 1
     tab.search.setText("")
     tab.show_sel.setCurrentIndex(0)
-    tab.table.selectRow(0)
-    assert tab.current().text == "Contacts open" and tab.b_done.isEnabled() and not tab.b_reopen.isEnabled()
     monkeypatch.setattr(tab, "client", lambda: el)
-    monkeypatch.setattr(tab, "reload", lambda *a: tab._fetched(T.fetch(el, "team", T.load_known()), None))
+    monkeypatch.setattr(tab, "reload", lambda *a: tab._fetched_all(fetched(), None))
+    tab.table.selectRow(0)
+    t = tab.current()
+    assert t.text == "Contacts open" and tab.b_done.isEnabled() and not tab.b_reopen.isEnabled()
+    tab._comments_done(("experiments", 872), [], None)
+    assert "No comments yet" in tab.disc.toPlainText()
+    tab.ed_comment.setText("Bonding tomorrow")
+    tab.on_comment()
+    assert "Bonding tomorrow" in tab.disc.toPlainText() and tab.ed_comment.text() == ""
     monkeypatch.setattr(todo_tab.QInputDialog, "getText", lambda *a, **k: ("rebonded", True))
     tab.on_done()
-    assert tab.table.rowCount() == 2
-    assert "1 open problems" not in tab.status.text() and "0 open problems" in tab.status.text()
-    dlg = todo_tab.TodoDialog(lambda: el, [{"kind": "experiments", "id": 872, "title": "LSCO55"}], T.TODO)
-    assert dlg.cb_entry.currentData() is None and not dlg.chk_dead.isEnabled()
+    assert tab.table.rowCount() == 2 and "0 open problems" in tab.status.text()
+
+    dlg = todo_tab.TodoDialog(lambda: el, [{"kind": "experiments", "id": 872, "title": "LSCO55"}], T.TODO,
+                              people=T.team_names(el))
+    assert dlg.cb_entry.currentData() == todo_tab.GROUP and dlg.chk_dead.isEnabled()
+    dlg.cb_entry.setCurrentIndex(1)
+    assert dlg.cb_entry.currentData() is None and not dlg.chk_dead.isEnabled() and not dlg.cb_to.isEnabled()
     dlg.ed_search.setText("PPMS")
     dlg.on_search()
     assert dlg.cb_entry.currentData()["id"] == 9 and dlg.chk_dead.isEnabled()
     dlg.ed_text.setPlainText("Refill helium")
-    assert dlg.values()["entity"]["kind"] == "items"
+    dlg.cb_to.setCurrentText("Anna Muster")
+    v = dlg.values()
+    assert v["entity"]["kind"] == "items" and v["to"] == "Anna Muster"
+
+    tab.chk_remind.setChecked(True)
+    monkeypatch.setattr(todo_tab, "settings", lambda: _MemSettings())
+    due = tab.remind(datetime(2026, 12, 14, 7, 0))
+    assert len(due) == 1 and due[0][4] == "in 30 min"
+    assert tab.remind(datetime(2026, 12, 14, 7, 10)) == []
     tab._fetched(None, RuntimeError("offline"))
     assert "not reachable" in tab.status.text() and tab.table.rowCount() == 2
+
+
+class _MemSettings:
+    store = {}
+
+    def value(self, k, default=None, type=None):
+        return self.store.get(k, default)
+
+    def setValue(self, k, v):
+        self.store[k] = v

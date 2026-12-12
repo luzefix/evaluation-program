@@ -96,6 +96,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.resources, "Resources")
         self.todos = TodoTab()
         self.tabs.addTab(self.todos, "To-dos")
+        self.todos.start_reminders()            # booking reminders (elabFTW scheduler)
         for title, text in PLANNED:
             self.tabs.addTab(PlaceholderTab(title, text), title)
         self.home = HomePage(go=lambda name: self.sidebar.select(name), reopen=self.reopen_recent,
