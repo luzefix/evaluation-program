@@ -202,6 +202,7 @@ class Settings:
     method: str = "interp"          # "interp" or "bin"
     min_points: int = 20
     restart: str = "last"           # restart within one file: "last", "each" or "all"
+    correct_delay: bool = True      # lock-in program: shift H/T by the filter delay n·tau (continuous data)
     make_plots: bool = True
     write_files: bool = True
     dpi: int = 200
@@ -326,7 +327,7 @@ def parse_data_lines(lines: list) -> pd.DataFrame:
     return df.dropna(subset=[TIME_COL, FIELD_COL]).reset_index(drop=True)
 
 
-def read_segments(path: Path) -> list:
+def read_segments(path: Path, delay: bool = False, log=print) -> list:
     """Read a measurement file and split it into sections.
 
     A new section starts when the measurement was restarted in the same file:
@@ -336,11 +337,12 @@ def read_segments(path: Path) -> list:
     Returns a list of dicts with header, df, start (line number), reason, gap_note.
 
     Files of the Python lock-in program (.h5 or its .csv copy, see ``zi_lockin``) give
-    one section per lock-in (key 'device') and per excitation current.
+    one section per lock-in (key 'device') and per excitation current; ``delay``: correct
+    their lock-in filter delay (see ``zi_lockin.correct_delay``).
     """
     from . import zi_lockin
     if zi_lockin.is_zi_file(path):
-        return _zi_segments(path)
+        return _zi_segments(path, delay=delay, log=log)
     with open(path, "r", encoding="latin1") as f:
         lines = f.readlines()
 
@@ -391,10 +393,10 @@ def read_segments(path: Path) -> list:
     return segs
 
 
-def _zi_segments(path: Path, steps: bool = False) -> list:
+def _zi_segments(path: Path, steps: bool = False, delay: bool = False, log=print) -> list:
     from . import zi_lockin
     segs = []
-    for dev, df, hdr in zi_lockin.harmonics_frames(path, ALL_COLUMNS, steps=steps):
+    for dev, df, hdr in zi_lockin.harmonics_frames(path, ALL_COLUMNS, log=log, steps=steps, delay=delay):
         df = df.dropna(subset=[TIME_COL, FIELD_COL]).reset_index(drop=True)
         parts = zi_lockin.split_by_current(df, CURRENT_COLS)
         for k, (a, b) in enumerate(parts):
@@ -1033,7 +1035,11 @@ def plot_rh(fig: Figure, res: FileResult, harmonics: list, quantity: str, title:
         ax.grid(True, alpha=0.3)
         ax.legend(fontsize=8)
     axes[-1].set_xlabel("Magnetic field [Oe]")
-    axes[0].set_title(title or res.path.stem, fontsize=10)
+    title = title or res.path.stem
+    fd = res.meta.get("Filter delay corrected") if not res.is_steps and show != "steps" else None
+    if fd:      # check: down and up sweep should lie on top of each other outside hysteresis
+        title += f"\nfilter delay corrected: {fd}"
+    axes[0].set_title(title, fontsize=10)
 
 
 def plot_raw(fig: Figure, res: FileResult, col: str):
@@ -1284,7 +1290,7 @@ def process_path(path: Path, s: Settings, log=print) -> list:
     <name>_part<k>), 'all' = everything together. Returns a list of results
     (FileResult for sweeps, RTCurve for R(T) curves)."""
     path = Path(path)
-    segs = read_segments(path)
+    segs = read_segments(path, delay=s.correct_delay, log=log)
     devs = list(dict.fromkeys(g.get("device") for g in segs))
     if devs != [None]:          # lock-in program: every lock-in is a measurement of its own
         results, errors = [], []
@@ -1423,6 +1429,8 @@ def process_rt(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=prin
     meta["Magnetic field [T]"] = f"{(rt.B_oe or 0) / OE_PER_T:.4g} (mean)"
     meta["Resistance"] = "R = ReZ 1st Harm / I"
     meta["Section"] = note
+    if header.get("filter_delay"):
+        meta["Filter delay corrected"] = header["filter_delay"]
     rt.meta = meta
 
     if s.write_files:
@@ -1502,6 +1510,8 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
                           if steps else
                           f"{s.field_step:g} Oe; {METHODS[s.method]}; {len(down)} / {len(up)} points down / up")
     meta["Symmetrisation"] = "sym(B) = [S_down(B) + S_up(-B)] / 2;  antisym(B) = [S_down(B) - S_up(-B)] / 2"
+    if header.get("filter_delay") and not steps:
+        meta["Filter delay corrected"] = header["filter_delay"]
 
     tag = tag_of(T_K, current, f_Hz, angle)
     csv_path = None
@@ -1513,7 +1523,9 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
             plotdir = img_dir(path)
             for c in cols:
                 save_figure(plotdir / f"{path.stem}_{safe_name(c)}_sym_antisym.png", s.dpi,
-                            plot_sym_antisym, loop, c, unit, f"{path.stem}   ({tag})")
+                            plot_sym_antisym, loop, c, unit, f"{path.stem}   ({tag})"
+                            + (f"\nfilter delay corrected: {meta['Filter delay corrected']}"
+                               if meta.get("Filter delay corrected") else ""))
             log(f"  {len(cols)} plots saved in output/figures/{plotdir.name}/")
 
     keep = [FIELD_COL] + cols + [c for c in down.columns if " sem [" in c]

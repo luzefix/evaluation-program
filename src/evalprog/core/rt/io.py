@@ -259,11 +259,12 @@ def read_table(path, t_col=None, r_cols=None) -> RTData:
                   source="table", table=df)
 
 
-def read_zi(path) -> RTData:
-    """File of the Python lock-in program (see module doc)."""
+def read_zi(path, delay: bool = True, log=print) -> RTData:
+    """File of the Python lock-in program (see module doc). ``delay``: correct the lock-in
+    filter delay n·tau of the continuous ramp (see ``zi_lockin.correct_delay``)."""
     from .. import zi_lockin
     path = Path(path)
-    r = zi_lockin.rt_channels(path)
+    r = zi_lockin.rt_channels(path, delay=delay, log=log)
     df = r["df"]
     chans = []
     for c in r["rcols"]:
@@ -284,16 +285,17 @@ def read_zi(path) -> RTData:
                   time=df["time"].to_numpy(float) if "time" in df else None,
                   field_oe=df["H_T"].to_numpy(float) * zi_lockin.OE_PER_T if "H_T" in df else None,
                   source="Lock-in program (ZI)",
-                  meta={"mode": meta.get("mode", ""), "sequence": meta.get("sequence_name", "")},
+                  meta={"mode": meta.get("mode", ""), "sequence": meta.get("sequence_name", ""),
+                        "filter_delay": r.get("filter_delay", "")},
                   table=df)
 
 
-def load_rt(path) -> RTData:
-    """Detect the format and read the file."""
+def load_rt(path, delay: bool = True, log=print) -> RTData:
+    """Detect the format and read the file. ``delay``: lock-in program files only, see read_zi."""
     path = Path(path)
     from .. import zi_lockin
     if zi_lockin.is_zi_file(path):
-        return read_zi(path)
+        return read_zi(path, delay=delay, log=log)
     head = path.read_text(encoding="latin-1", errors="ignore")[:20000]
     if "[Data]" in head:
         return read_qd_dat(path)
