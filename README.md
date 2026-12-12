@@ -530,6 +530,27 @@ estimate is below 20 % or below a small limit (3 substrates, 1 g, 0.2 L), red at
 lower table lists every growth that used the selected resource and whether it is booked. Double-click
 opens the resource in elabFTW.
 
+## To-dos
+
+The **To-dos** tab (sidebar → Lab) is a to-do and problem list that lives entirely in elabFTW, so the
+lab book stays the one place for it; the program keeps no list of its own.
+
+* A to-do or problem of a sample, a measurement or a device is a **step** of that elabFTW entry
+  (sample entry, measurement entry, or the device in the resources). It shows in the entry and on
+  elabFTW's own to-do page, with deadline and the time it was finished.
+* Things that belong to no entry go to your **personal elabFTW to-do list**. That list has no
+  "done" state: marking one done removes it there.
+* A problem is a step whose text starts with `Problem:`. When it is closed, the solution is added to
+  its text (`… — Solution: new O-ring`). The date in brackets is when it was written.
+
+*New to-do …* / *New problem …* ask for the text, the entry (sample entries from the database, or
+*Search* elabFTW for a measurement or a device) and an optional deadline. *Done / solved …*,
+*Reopen*, *Edit text …* and *Deadline …* change the step in elabFTW, double-click opens the entry.
+*My entries* lists open steps in your own entries, *Whole team* those of the team. Finished steps are
+listed for entries that still have open steps or that were written from this tab (remembered in
+`~/.evaluation_program/elab_todos.json`). Writing needs a Read/Write API key (users: Planer tab →
+Users …). The measurement plan (Planer) stays separate: it lives in the extra fields of the samples.
+
 ## Start with a double-click (Windows)
 
 Double-click `EvalProg.bat` (starts without a console window, uses the `pythonw` on the PATH that has

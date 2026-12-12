@@ -842,3 +842,43 @@ def test_resources_tab(window):
     tab.auto_allowed = False
     tab._fetched(None, RuntimeError("offline"))          # keeps what is shown
     assert "not reachable" in tab.status.text() and tab.table.rowCount() == 6
+
+
+def test_todo_tab(window, tmp_path, monkeypatch):
+    from test_todos import FakeElab
+    from evalprog.db import todos as T
+    from evalprog.gui import todo_tab
+    monkeypatch.setattr(T, "CACHE", tmp_path / "todos.json")
+    el = FakeElab()
+    T.add(el, T.PROBLEM, "Contacts open", {"kind": "experiments", "id": 872, "title": "LSCO55_LSAO(001)"})
+    tab = window.todos
+    window.sidebar.select("To-dos")
+    tab._fetched(T.fetch(el, "team", T.load_known()), None)
+    assert tab.table.rowCount() == 3                     # open only: personal, Pump T-piece, problem
+    assert tab.table.item(0, 0).text() == "Problem"      # problems first
+    tab.show_sel.setCurrentIndex(1)
+    assert tab.table.rowCount() == 4
+    tab.kind.setCurrentIndex(2)
+    assert tab.table.rowCount() == 1
+    tab.kind.setCurrentIndex(0)
+    tab.search.setText("pump")
+    assert tab.table.rowCount() == 1
+    tab.search.setText("")
+    tab.show_sel.setCurrentIndex(0)
+    tab.table.selectRow(0)
+    assert tab.current().text == "Contacts open" and tab.b_done.isEnabled() and not tab.b_reopen.isEnabled()
+    monkeypatch.setattr(tab, "client", lambda: el)
+    monkeypatch.setattr(tab, "reload", lambda *a: tab._fetched(T.fetch(el, "team", T.load_known()), None))
+    monkeypatch.setattr(todo_tab.QInputDialog, "getText", lambda *a, **k: ("rebonded", True))
+    tab.on_done()
+    assert tab.table.rowCount() == 2
+    assert "1 open problems" not in tab.status.text() and "0 open problems" in tab.status.text()
+    dlg = todo_tab.TodoDialog(lambda: el, [{"kind": "experiments", "id": 872, "title": "LSCO55"}], T.TODO)
+    assert dlg.cb_entry.currentData() is None and not dlg.chk_dead.isEnabled()
+    dlg.ed_search.setText("PPMS")
+    dlg.on_search()
+    assert dlg.cb_entry.currentData()["id"] == 9 and dlg.chk_dead.isEnabled()
+    dlg.ed_text.setPlainText("Refill helium")
+    assert dlg.values()["entity"]["kind"] == "items"
+    tab._fetched(None, RuntimeError("offline"))
+    assert "not reachable" in tab.status.text() and tab.table.rowCount() == 2

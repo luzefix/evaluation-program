@@ -28,6 +28,7 @@ from .phase_tab import PhaseDiagramTab
 from .plan_tab import PlanTab
 from .relaxation_tab import RelaxationTab
 from .resources_tab import ResourcesTab
+from .todo_tab import TodoTab
 from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
@@ -93,6 +94,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.plan, "Planer")
         self.resources = ResourcesTab()
         self.tabs.addTab(self.resources, "Resources")
+        self.todos = TodoTab()
+        self.tabs.addTab(self.todos, "To-dos")
         for title, text in PLANNED:
             self.tabs.addTab(PlaceholderTab(title, text), title)
         self.home = HomePage(go=lambda name: self.sidebar.select(name), reopen=self.reopen_recent,
