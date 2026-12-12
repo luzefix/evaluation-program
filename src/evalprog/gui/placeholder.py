@@ -14,6 +14,4 @@ class PlaceholderTab(QWidget):
         lay.addWidget(lab)
 
 
-PLANNED = [
-    ("TEM", "To be discussed."),
-]
+PLANNED: list = []      # (title, text) of tabs that are planned but not implemented yet

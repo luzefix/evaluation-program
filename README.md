@@ -20,7 +20,7 @@ notebooks without the GUI.
 | Phase diagram | H–T diagram from the transitions saved in the database |
 | Ellipsometry | in-situ polarisation-modulation log, calibration baseline, Ψ/Δ |
 | Database, Planer | sample database, chair-drive archive, elabFTW labbook, measurement plan per sample |
-| TEM | planned |
+| TEM | Gatan `.dm3` / `.dm4` cross sections (STEM / TEM images, EDS / EELS maps, spectrum images): scale bar, profile across the interfaces, film thickness and interface width (erf fit), lattice repeats ⊥ / ∥ per layer and strain relative to the substrate, FFT |
 
 ## Installation
 
@@ -330,6 +330,51 @@ allowed): DC intensity, 1f / 2f lock-in signals, pyrometer temperature, status. 
 film run and a calibration run (baseline); several runs can be compared against time or
 temperature, optionally relative to the start (Ψ − Ψ0, Δ − Δ0).
 
+## TEM
+
+* **Files**: Gatan DigitalMicrograph `.dm3` / `.dm4` (read without extra packages). Every
+  data set of a file can be chosen (e.g. survey image, HAADF image and spectrum image of an
+  SI file); spectrum images are shown summed over the energy, single spectra in the
+  *Spectrum* tab. Pixel size, high tension, magnification, detector and date come from the
+  file.
+* **Profile across the interfaces**: the direction of the interface normal is found from the
+  intensity gradient of the strongly smoothed image and then aligned to the lattice planes
+  (the reflection in the power spectrum closest to that direction), or set by hand. Every
+  pixel is projected onto the normal and averaged in bins, so slightly tilted interfaces
+  need no rotation of the image. Drag a rectangle in the image to use only that region.
+* **Interfaces**: the profile is smoothed over exactly one lattice repeat (removes the
+  atomic contrast), steps larger than *min. step* (% of the detrended intensity range) are
+  located and fitted with an error function on a linear background (slow intensity changes
+  from the lamella thickness do not count as steps). Width 10–90 % = 2.563 σ, corrected for
+  the smoothing; a width below one repeat is only an upper limit. Steps between two
+  segments without lattice (protective layer, glue) are merged.
+* **Layers** are the segments between the interfaces: thickness, *lattice contrast*
+  (strongest reflection / background in the power spectrum of the layer; crystalline above
+  the threshold), repeat ⊥ (profile along the lattice-plane normal) and ∥ (profile along the
+  interface, restricted to the layer). The other layers are searched at the same harmonic as
+  the reference segment (default: the end segment with the clearest lattice, normally the
+  substrate), so *repeat / reference* is the strain of the film relative to the substrate and
+  does not depend on the pixel calibration. The lower plot shows these ratios per layer and
+  the local plane spacing (two neighbouring spacings averaged).
+* **Calibration**: choose the substrate (or type the known repeats): the image may show only
+  c/2 or c/4 of the cell, the harmonic is found automatically, and all lengths are scaled to
+  the substrate lattice; the thickness is then also given in unit cells.
+* **Export / database**: results and profile (CSV), image / profile / FFT figures (PNG);
+  the database keeps thickness, repeats, strains and interface widths of the film layer.
+
+From a script:
+
+```python
+from evalprog.core.tem import load_dm
+from evalprog.core.tem import analysis
+
+im = load_dm("Rutu_LCB_0076.dm4").main_image()
+img, pixel_nm = analysis.image_2d(im)
+res = analysis.evaluate(img, pixel_nm, analysis.Settings(roi=None))
+for row in res.rows():
+    print(row)
+```
+
 ## Materials database
 
 Built-in tables: `src/evalprog/materials/data/substrates.json` and `films.json`.
@@ -378,7 +423,7 @@ A file named `bad_*` must fail with a readable error instead.
 
 ## Roadmap
 
-* TEM
+* TEM: EDS / EELS quantification of spectrum images, atom-column positions (2D Gaussian fits)
 * GenX integration for XRR (run GenX fits / read `.hgx` results)
 * eLabFTW: upload results and figures to experiments via the REST API
 * Python control of the Zurich Instruments lock-ins (zhinst)

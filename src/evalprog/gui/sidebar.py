@@ -41,7 +41,7 @@ DESCRIPTIONS = {
     "RSM": "Reciprocal space maps: peak positions, strain and relaxation",
     "AFM": "Topography: corrections, roughness, profiles and step heights",
     "Ellipsometry": "Ψ and Δ spectra: optical constants and thickness",
-    "TEM": "Planned",
+    "TEM": "Cross sections (.dm3/.dm4): film thickness, interface width, lattice repeats and strain",
     "Start": "Pick up where you left off, or start a new evaluation",
     "R(T)": "Resistance against temperature: transitions, RRR and fits",
     "R(H) / Harmonics": "Field sweeps: harmonics, Hall, symmetrisation, comparison of temperatures",

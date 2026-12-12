@@ -36,7 +36,7 @@ from .lock import WriteLock, user_tag
 DEFAULT_PATH = USER_DIR / "evalprog.sqlite"
 
 SAMPLE_TYPES = ["thin film", "bulk crystal", "lamella", "powder", "other"]
-TECHNIQUES = ["XRD", "XRC", "RSM", "R(T)", "R(H)", "AFM", "MPMS", "Noise", "Relaxation", "f-Scan", "other"]
+TECHNIQUES = ["XRD", "XRC", "RSM", "R(T)", "R(H)", "AFM", "TEM", "MPMS", "Noise", "Relaxation", "f-Scan", "other"]
 
 # sample columns that the GUI exposes; film-specific ones are optional (NULL)
 # characterization of a sample (structure; bulk literature lattice parameters in Angstrom);

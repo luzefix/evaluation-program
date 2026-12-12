@@ -250,3 +250,96 @@ def write_noise_h5(path, channels, fs, label="test", reference=0, conditions=Non
             g.create_dataset("t", data=t, chunks=(4096,), compression="gzip")
             g.create_dataset("x", data=x, chunks=(4096,), compression="gzip")
             g.create_dataset("y", data=y, chunks=(4096,), compression="gzip")
+
+
+# ------------------------------------------------------------------ TEM
+def write_dm(path, data, scale=0.02, units="nm", name="HAADF", version=4, voltage=200000.0, mag=8e6,
+             extra_images=()):
+    """Minimal Gatan DigitalMicrograph file (DM3 or DM4) with a thumbnail and the image
+    ``data`` (2D, or 3D spectrum image with energy as the first numpy axis). ``scale``:
+    one value for all axes or a list per DM axis (x first) of (scale, units)."""
+    import struct
+
+    v4 = version == 4
+    N = ">Q" if v4 else ">I"
+
+    def tag_data(name, info, payload):
+        body = b"%%%%" + struct.pack(N, len(info)) + b"".join(struct.pack(N, i) for i in info) + payload
+        return b"\x15" + struct.pack(">H", len(name)) + name.encode("latin-1") + \
+            (struct.pack(">Q", len(body)) if v4 else b"") + body
+
+    def tag_group(name, entries):
+        body = b"\x00\x00" + struct.pack(N, len(entries)) + b"".join(entries)
+        return b"\x14" + struct.pack(">H", len(name)) + name.encode("latin-1") + \
+            (struct.pack(">Q", len(body)) if v4 else b"") + body
+
+    def f32(name, v):
+        return tag_data(name, [6], struct.pack("<f", v))
+
+    def u32(name, v):
+        return tag_data(name, [5], struct.pack("<I", v))
+
+    def text(name, s):
+        raw = s.encode("utf-16-le")
+        return tag_data(name, [20, 4, len(s)], raw)
+
+    def image(idx, arr, dtype_code, cal, nm, tags):
+        arr = np.ascontiguousarray(arr)
+        dims = list(arr.shape[::-1])
+        etype = {np.dtype("<f4"): 6, np.dtype("<u4"): 5, np.dtype("<u2"): 4, np.dtype("<i2"): 2}[arr.dtype]
+        calib = [tag_group("", [f32("Origin", 0.0), f32("Scale", s), text("Units", u)]) for s, u in cal]
+        img_data = tag_group("ImageData", [
+            tag_group("Calibrations", [tag_group("Dimension", calib)]),
+            tag_data("Data", [20, etype, arr.size], arr.astype(arr.dtype.newbyteorder("<")).tobytes()),
+            u32("DataType", dtype_code),
+            tag_group("Dimensions", [u32("", d) for d in dims])])
+        return tag_group("", [img_data, tag_group("ImageTags", tags), text("Name", nm)])
+
+    data = np.asarray(data)
+    if np.isscalar(scale):
+        cal = [(scale, units)] * data.ndim
+    else:
+        cal = list(scale)
+    mic = tag_group("Microscope Info", [f32("Voltage", voltage), f32("Indicated Magnification", mag),
+                                        text("Operation Mode", "SCANNING")])
+    thumb = image(0, np.zeros((4, 4), "<u4"), 23, [(1.0, "")] * 2, "thumb", [])
+    imgs = [thumb, image(1, data.astype("<f4"), 2, cal, name, [mic])]
+    for k, (arr, cal_k, nm) in enumerate(extra_images, 2):
+        imgs.append(image(k, np.asarray(arr, "<f4"), 2, cal_k, nm, [mic]))
+    root = b"\x00\x00" + struct.pack(N, 1) + tag_group("ImageList", imgs)
+    head = struct.pack(">i", version) + (struct.pack(">Q", len(root)) if v4 else struct.pack(">I", len(root))) + \
+        struct.pack(">i", 1)
+    Path(path).write_bytes(head + root + b"\x00" * 8)
+
+
+def tem_cross_section(nx=512, ny=384, px=0.04, angle_deg=0.0, film=(7.0, 17.0),
+                      sub=(0.390, 0.390), film_rep=(0.404, 0.392), width=0.3, seed=3):
+    """Synthetic HAADF cross section: substrate (repeat ⟂, ∥ = ``sub`` nm), film between
+    ``film`` (nm along the normal, normal at ``angle_deg`` from +x towards +y) with
+    repeats ``film_rep`` and brighter atoms, an amorphous cap above the film. Interfaces
+    are blurred with an erf of sigma ``width`` / 2.563 (10–90 % = width)."""
+    from scipy import ndimage, special
+    rng = np.random.default_rng(seed)
+    y, x = (np.mgrid[0:ny, 0:nx] + 0.5) * px
+    th = np.radians(angle_deg)
+    s = x * np.cos(th) + y * np.sin(th)
+    t = -x * np.sin(th) + y * np.cos(th)
+    s0 = s.min()
+    s = s - s0
+    sig = width / 2.5631
+    step = lambda pos: 0.5 * (1 + special.erf((s - pos) / (np.sqrt(2) * sig)))
+    w_film = step(film[0]) - step(film[1])
+    w_cap = step(film[1])
+    w_sub = 1 - step(film[0])
+
+    def lattice(pp, pt):
+        # atoms: product of cosines raised to a power -> sharp maxima on a rectangular grid
+        # (phase of the planes continuous through the interface: s measured in units of the repeat)
+        return (0.5 * (1 + np.cos(2 * np.pi * s / pp)) * 0.5 * (1 + np.cos(2 * np.pi * t / pt))) ** 3
+
+    img = 1.0 * w_sub * (0.3 + lattice(*sub)) + 1.4 * w_film * (0.3 + lattice(*film_rep))
+    blob = ndimage.gaussian_filter(rng.normal(size=(ny, nx)), 0.4 / px)
+    img += w_cap * (0.25 + 0.6 * blob / blob.std() * 0.1)
+    img = ndimage.gaussian_filter(img, 0.04 / px)
+    img = rng.poisson(np.clip(img, 0, None) * 400).astype(np.float32)
+    return img

@@ -30,6 +30,7 @@ from .relaxation_tab import RelaxationTab
 from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
+from .tem_tab import TEMTab
 from .xrr_tab import XRRTab
 from . import help as page_help
 from . import session
@@ -81,6 +82,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.phase, "Phase diagram")
         self.ellipsometry = EllipsometryTab()
         self.tabs.addTab(self.ellipsometry, "Ellipsometry")
+        self.tem = TEMTab()
+        self.tabs.addTab(self.tem, "TEM")
         self.database = DatabaseTab()
         self.database.open_in_tab = self.open_measurements
         self.tabs.addTab(self.database, "Database")
@@ -222,6 +225,10 @@ class MainWindow(QMainWindow):
                 for p in paths:
                     self.afm.load(p)
                 tab = self.afm
+            elif tech == "TEM":
+                for p in paths:
+                    self.tem.load(p)
+                tab = self.tem
             elif tech == "MPMS":
                 for p in paths:
                     self.mpms.load(p)

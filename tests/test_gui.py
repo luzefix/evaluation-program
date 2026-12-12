@@ -30,11 +30,12 @@ def window(tmp_path_factory):
         raise AssertionError(f"{title}: {exc}")
 
     from evalprog.gui import afm_tab, fsweep_tab, harmonics_tab, lockin_fit_tab, mpms_tab, noise_tab, relaxation_tab, rocking_tab
+    from evalprog.gui import tem_tab
     from evalprog.gui import common, db_widgets, hall_fit_panel, induction_panel
     from evalprog.gui import widgets as widgets_mod
     for mod in (rsm_tab, rt_tab, xrd_tab, harmonics_tab, afm_tab, mpms_tab, noise_tab, rocking_tab, common,
                 widgets_mod, db_widgets, lockin_fit_tab, relaxation_tab, fsweep_tab, hall_fit_panel,
-                induction_panel):
+                induction_panel, tem_tab):
         mod.show_error = raiser
     app = QApplication.instance() or QApplication([])
     w = MainWindow()
@@ -755,3 +756,43 @@ def test_xrd_fringe_panel(window, tmp_path, monkeypatch):
     assert abs(pan._res()["sl_fit"].params["period"] - 47.04) < 0.1
     pan.on_clear()
     assert pan.db_results() == []
+
+
+def test_tem_tab(window, tmp_path):
+    from synth import tem_cross_section, write_dm
+    tab = window.tem
+    img = tem_cross_section(px=0.04, film=(7.0, 17.0), width=1.0)
+    p = tmp_path / "Rutu_TEM_0001.dm4"
+    write_dm(p, img, scale=0.04, units="nm", name="HAADF")
+    tab.load(str(p))
+    assert tab.wait(120)
+    r = tab.result
+    assert r is not None
+    assert r.film_layer().thickness == pytest.approx(10.0, abs=0.3)
+    assert any(q.startswith("Layer") for q, *_ in tab.results)
+    # region: only substrate and film
+    tab.set_roi((0.0, 14.0, 2.0, 12.0))
+    assert tab.wait(120)
+    assert len(tab.result.interfaces) == 1
+    tab.clear_roi()
+    assert tab.wait(120)
+    # calibration with a substrate from the list
+    i = tab.cb_sub.findText("SrTiO3")
+    tab.cb_sub.setCurrentIndex(i)
+    assert tab.wait(120)
+    assert tab.result.settings.ref_perp_nm == pytest.approx(0.3905)
+    tab.on_save_results()
+    tab.on_save_profile()
+    tab.on_save_figs()
+    out = tmp_path / "output"
+    assert (out / "Rutu_TEM_0001_TEM_results.csv").exists()
+    assert (out / "Rutu_TEM_0001_TEM_profile.csv").exists()
+    assert (out / "Rutu_TEM_0001_TEM.png").exists()
+    ms = tab.db_record()
+    assert ms.technique == "TEM"
+    keys = {r.key for r in ms.results}
+    assert "thickness" in keys and "strain_perp" in keys
+    for w in (tab.plot_prof, tab.plot_fft):
+        tab.tabs.setCurrentWidget(w)
+    tab.on_clear()
+    assert tab.result is None

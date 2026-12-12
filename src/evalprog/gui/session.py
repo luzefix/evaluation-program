@@ -30,6 +30,7 @@ def _tabs(w):
         "harmonics": (w.harmonics, lambda: uniq(w.harmonics.files), lambda p: w.harmonics.add_files([p])),
         "mpms": (w.mpms, lambda: uniq(d.path for d, _ in w.mpms.datasets), w.mpms.add_file),
         "afm": (w.afm, lambda: uniq(f.path for f in w.afm.images), w.afm.load),
+        "tem": (w.tem, lambda: uniq(f.path for f in w.tem.files), w.tem.load),
         "noise": (w.noise, lambda: uniq(nf.path for nf in w.noise.files), w.noise.add_file),
         "relaxation": (w.relaxation, lambda: uniq(w.relaxation.files), w.relaxation.add_file),
         "fsweep": (w.fsweep, lambda: uniq(w.fsweep.files), w.fsweep.add_file),
