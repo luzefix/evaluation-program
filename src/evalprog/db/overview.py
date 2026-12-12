@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .store import BASE_COLUMNS
+from .store import BASE_COLUMNS, CHAR_FIELDS, MISMATCH_COLUMN
 
-
-SAMPLE_BASE = ["sample", "sample_type", "material", "substrate", "orientation", "thickness_nm",
-               "measurements", "techniques"]
+# characterization columns of the sample (structure, mismatch)
+CHARACTERIZATION = CHAR_FIELDS + [MISMATCH_COLUMN]
+SAMPLE_BASE = ["sample", "sample_type", "material", "substrate", "orientation", "thickness_nm"] + \
+    CHARACTERIZATION + ["measurements", "techniques"]
 
 
 def per_sample(df: pd.DataFrame) -> pd.DataFrame:
@@ -25,7 +26,8 @@ def per_sample(df: pd.DataFrame) -> pd.DataFrame:
         first = g.iloc[0]
         row = {"sample": sample, "sample_type": first["sample_type"], "material": first["material"],
                "substrate": first["substrate"], "orientation": first["orientation"],
-               "thickness_nm": first["thickness_nm"], "measurements": len(g),
+               "thickness_nm": first["thickness_nm"],
+               **{c: first[c] for c in CHARACTERIZATION if c in g.columns}, "measurements": len(g),
                "techniques": ", ".join(sorted(g["technique"].unique())), "ids": list(g["id"])}
         for c in res_cols + syn_cols:
             s = g[c].dropna()
@@ -33,7 +35,8 @@ def per_sample(df: pd.DataFrame) -> pd.DataFrame:
                 row[c] = s.iloc[-1]
         rows.append(row)
     out = pd.DataFrame(rows)
-    out = out[SAMPLE_BASE + ["ids"] + [c for c in res_cols + syn_cols if c in out.columns]]
+    out = out[[c for c in SAMPLE_BASE if c in out.columns] + ["ids"] +
+              [c for c in res_cols + syn_cols if c in out.columns]]
     for c in res_cols:
         if c in out.columns:
             conv = pd.to_numeric(out[c], errors="coerce")
@@ -45,14 +48,60 @@ def per_sample(df: pd.DataFrame) -> pd.DataFrame:
 def default_columns(df: pd.DataFrame, attrs: dict, sample_view: bool, details: bool, all_syn: bool) -> list:
     """Visible columns in display order: sample info, key synthesis parameters, main
     results, then (on request) details, remaining synthesis parameters and file info."""
-    head = (["sample", "material", "substrate", "orientation", "thickness_nm", "techniques", "measurements"]
-            if sample_view else ["sample", "technique", "material", "substrate", "orientation", "thickness_nm"])
+    head = (["sample", "material", "substrate", "orientation", "thickness_nm", "space_group", MISMATCH_COLUMN,
+             "techniques", "measurements"] if sample_view else
+            ["sample", "technique", "material", "substrate", "orientation", "thickness_nm", "space_group",
+             MISMATCH_COLUMN])
     cols_ = head + attrs.get("syn_key", []) + attrs.get("main", [])
     if details:
         cols_ += attrs.get("detail", [])
     if all_syn or details:
         cols_ += attrs.get("syn", [])
     if details:
+        cols_ += [c for c in CHARACTERIZATION if c not in cols_]
         cols_ += ["sample_type"] if sample_view else ["sample_type", "label", "measured_at", "saved_at",
                                                       "raw_path", "files"]
     return [c for c in dict.fromkeys(cols_) if c in df.columns]
+
+
+SAMPLE_INFO = ["sample", "technique", "sample_type", "material", "substrate", "orientation", "thickness_nm",
+               "series", "techniques", "measurements"]
+FILE_INFO = ["label", "measured_at", "saved_at", "raw_path", "files"]
+
+
+def column_group(col, attrs: dict) -> str:
+    """Group of a table column for the column picker."""
+    col = str(col)
+    if col in SAMPLE_INFO:
+        return "Sample"
+    if col in CHARACTERIZATION:
+        return "Structure / characterization"
+    if col in attrs.get("syn_key", []):
+        return "Synthesis (key parameters)"
+    if col.startswith("syn: elab:"):
+        return "elabFTW entry"
+    if col.startswith("syn: "):
+        return "Synthesis (all parameters)"
+    if col in FILE_INFO:
+        return "Files and dates"
+    tech = col.split(" ", 1)[0]
+    if col in attrs.get("main", []):
+        return f"Results: {tech}"
+    if col in attrs.get("detail", []):
+        return f"Details: {tech}"
+    return "Other"
+
+
+def chosen_columns(default: list, available: list, saved: list | None, known: list | None) -> list:
+    """Visible columns from a saved choice: the ticked ones in their saved order, plus columns
+    that did not exist when the choice was saved and are shown by default (new results,
+    new columns of a newer program version). ``known`` None (choice saved by an older
+    version): only the ticked ones."""
+    if saved is None:
+        return [c for c in default if c in available]
+    avail = set(available)
+    out = [c for c in saved if c in avail]
+    if known is not None:
+        known = set(known)
+        out += [c for c in default if c in avail and c not in known and c not in out]
+    return out

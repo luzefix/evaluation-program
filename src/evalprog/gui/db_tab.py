@@ -11,7 +11,7 @@ import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QThread, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFileDialog,
-                               QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
+                               QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton,
                                QSplitter, QTableView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -19,6 +19,7 @@ from evalprog.db import elab
 from evalprog.db.overview import SAMPLE_BASE, default_columns, per_sample
 from evalprog.db.store import BASE_COLUMNS, SAMPLE_TYPES, TECHNIQUES, ConflictError, Database
 
+from . import column_picker
 from .db_widgets import BUS, archive_root, current_db, db_path, db_status
 from .widgets import PlotWidget, combo, fmt, group, hbox, info_label, scroll_panel, settings, show_error, spin
 
@@ -120,43 +121,6 @@ def apply_filter(df: pd.DataFrame, col: str, op: str, value: str) -> pd.DataFram
     return df[m]
 
 
-class ColumnsDialog(QDialog):
-    """Choose and order the visible columns (drag to reorder)."""
-
-    def __init__(self, all_cols, visible, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Columns")
-        self.resize(420, 620)
-        self.lw = QListWidget()
-        self.lw.setDragDropMode(QAbstractItemView.InternalMove)
-        for c in list(visible) + [c for c in all_cols if c not in visible]:
-            it = QListWidgetItem(c)
-            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
-            it.setCheckState(Qt.Checked if c in visible else Qt.Unchecked)
-            self.lw.addItem(it)
-        self.reset = False
-        b_reset = QPushButton("Reset to default")
-        b_reset.clicked.connect(self._reset)
-        b_none = QPushButton("Untick all")
-        b_none.clicked.connect(lambda: [self.lw.item(i).setCheckState(Qt.Unchecked) for i in range(self.lw.count())])
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        v = QVBoxLayout(self)
-        v.addWidget(QLabel("Tick the columns to show; drag to change the order."))
-        v.addWidget(self.lw)
-        v.addWidget(hbox(b_none, b_reset))
-        v.addWidget(bb)
-
-    def _reset(self):
-        self.reset = True
-        self.accept()
-
-    def columns(self):
-        return [self.lw.item(i).text() for i in range(self.lw.count())
-                if self.lw.item(i).checkState() == Qt.Checked]
-
-
 class FilterRow(QWidget):
     changed = Signal()
     removed = Signal(object)
@@ -202,7 +166,7 @@ class SampleDialog(QDialog):
         s = db.get_sample(name) or {}
         self._updated = s.get("updated")         # to detect edits by someone else meanwhile
         self.setWindowTitle(f"Sample {name}")
-        self.resize(560, 640)
+        self.resize(640, 760)
         form = QFormLayout()
         self.ed_name = QLineEdit(name)
         self.cb_type = combo(SAMPLE_TYPES, s.get("sample_type") or "thin film", editable=True)
@@ -222,6 +186,7 @@ class SampleDialog(QDialog):
                        ("Thickness (nm)", self.ed_t), ("Sample series", self.ed_series),
                        ("Parent sample", self.ed_parent), ("Notes", self.ed_notes)):
             form.addRow(lab, w)
+        self._build_structure(form, s)
         if s.get("elab_id"):
             form.addRow("elabFTW", QLabel(f"{s.get('elab_kind')} #{s['elab_id']}, modified {s.get('elab_modified')}"))
         self.params = QTableWidget(0, 4)
@@ -244,6 +209,72 @@ class SampleDialog(QDialog):
         lay.addWidget(hbox(b_add, b_del))
         lay.addWidget(bb)
 
+    # characterization: structure, bulk lattice, growth
+    STRUCT_LABELS = [("structure_type", "Structure type"), ("crystal_system", "Crystal system"),
+                     ("space_group", "Space group"), ("bulk_a", "Bulk a (Å)"), ("bulk_b", "Bulk b (Å)"),
+                     ("bulk_c", "Bulk c (Å)"), ("growth_method", "Growth method"), ("cap_layer", "Capping layer")]
+
+    def _build_structure(self, form, s):
+        self.struct_ed = {}
+        box = QGroupBox("Structure and growth")
+        grid = QGridLayout(box)
+        for i, (key, lab) in enumerate(self.STRUCT_LABELS):
+            v = s.get(key)
+            ed = QLineEdit("" if v is None else (fmt(v) if isinstance(v, float) else str(v)))
+            self.struct_ed[key] = ed
+            r, c = divmod(i, 2)
+            grid.addWidget(QLabel(lab), r, 2 * c)
+            grid.addWidget(ed, r, 2 * c + 1)
+        b_fill = QPushButton("Fill empty fields from the materials database")
+        b_fill.setToolTip("Structure, space group and bulk lattice parameters of the material "
+                          "(materials/data/structures.json, extend in ~/.evaluation_program/structures.json). "
+                          "Empty fields are shown with these values in the table anyway.")
+        b_fill.clicked.connect(self._fill_structure)
+        self.lbl_struct = QLabel("")
+        self.lbl_struct.setWordWrap(True)
+        n = (len(self.STRUCT_LABELS) + 1) // 2
+        grid.addWidget(b_fill, n, 0, 1, 4)
+        grid.addWidget(self.lbl_struct, n + 1, 0, 1, 4)
+        form.addRow(box)
+        self.ed_mat.textChanged.connect(self._structure_hints)
+        self.ed_sub.textChanged.connect(self._structure_hints)
+        self.ed_or.textChanged.connect(self._structure_hints)
+        self._structure_hints()
+
+    def _structure_hints(self, *_):
+        from evalprog.materials.structure import lattice_mismatch, structure_info
+        info = structure_info(self.ed_mat.text())
+        for key, ed in self.struct_ed.items():
+            v = info.get(key)
+            ed.setPlaceholderText("" if v is None else f"{fmt(v) if isinstance(v, float) else v}  (materials database)")
+        mm = lattice_mismatch(self.ed_mat.text(), self.ed_sub.text(), self.ed_or.text())
+        parts = []
+        if mm is not None:
+            parts.append(f"lattice mismatch to the substrate: {mm:+.2f} % ({'tensile' if mm > 0 else 'compressive'})")
+        if info.get("note"):
+            parts.append(info["note"])
+        if not info and self.ed_mat.text().strip():
+            parts.append("material not in the materials database")
+        self.lbl_struct.setText("; ".join(parts))
+
+    def _fill_structure(self):
+        from evalprog.materials.structure import structure_info
+        info = structure_info(self.ed_mat.text())
+        for key, ed in self.struct_ed.items():
+            v = info.get(key)
+            if v is not None and not ed.text().strip():
+                ed.setText(fmt(v) if isinstance(v, float) else str(v))
+
+    def _structure_fields(self) -> dict:
+        out = {}
+        for key, ed in self.struct_ed.items():
+            t = ed.text().strip()
+            if key.startswith("bulk_") and t:
+                out[key] = float(t.replace(",", "."))
+            else:
+                out[key] = t or None
+        return out
+
     def _add_param(self, k, v, u, src):
         i = self.params.rowCount()
         self.params.insertRow(i)
@@ -263,7 +294,8 @@ class SampleDialog(QDialog):
                           thickness_nm=float(t) if t else None,
                           series=self.ed_series.text().strip() or None,
                           parent=self.ed_parent.text().strip() or None,
-                          notes=self.ed_notes.toPlainText().strip() or None)
+                          notes=self.ed_notes.toPlainText().strip() or None,
+                          **self._structure_fields())
             try:
                 self.db.update_sample(self.name, expected_updated=self._updated, **fields)
             except ConflictError as exc:
@@ -522,7 +554,7 @@ class DatabaseTab(QWidget):
         self.chk_syn.setToolTip("The key ones (T_Dep, T_Shutter, Dep volume, ...) are always shown")
         self.chk_details = QCheckBox("details (single peaks, fit quality, files, dates)")
         self.b_cols = QPushButton("Columns …")
-        self.b_cols.setToolTip("Choose and order the visible columns (saved)")
+        self.b_cols.setToolTip("Tick which columns to show and set their order (saved for your user)")
         self.b_cols.clicked.connect(self.on_columns)
         for w in (self.cb_tech, self.cb_stype):
             w.currentIndexChanged.connect(self.refilter)
@@ -685,23 +717,20 @@ class DatabaseTab(QWidget):
     def _cols_key(self):
         return "db_columns_sample" if self.per_sample_mode() else "db_columns_measurement"
 
-    def visible_columns(self, df) -> list:
-        saved = settings().value(self._cols_key(), None)
-        if saved:
-            saved = [saved] if isinstance(saved, str) else list(saved)
-            return [c for c in saved if c in df.columns]
+    def _default_columns(self, df) -> list:
         return default_columns(df, self.full.attrs, self.per_sample_mode(), self.chk_details.isChecked(),
                                self.chk_syn.isChecked())
+
+    def visible_columns(self, df) -> list:
+        return column_picker.visible_columns(self._cols_key(), self._default_columns(df), list(df.columns))
 
     def on_columns(self):
         df = self._frame()
         all_cols = [c for c in df.columns if c not in ("id", "ids")]
-        dlg = ColumnsDialog(all_cols, self.visible_columns(df), self)
+        dlg = column_picker.ColumnPicker(all_cols, self.visible_columns(df), self.full.attrs,
+                                         self._default_columns(df), self)
         if dlg.exec():
-            if dlg.reset:
-                settings().remove(self._cols_key())
-            else:
-                settings().setValue(self._cols_key(), dlg.columns())
+            column_picker.save_choice(self._cols_key(), None if dlg.reset else dlg.columns(), all_cols)
             self.refilter()
 
     def _frame(self):
@@ -715,7 +744,7 @@ class DatabaseTab(QWidget):
         if self.per_sample_mode():
             df = per_sample(df)
         show = self.visible_columns(df)
-        custom = bool(settings().value(self._cols_key(), None))
+        custom = column_picker.load_choice(self._cols_key())[0] is not None
         self.b_cols.setText("Columns … (custom)" if custom else "Columns …")
         if self.chk_empty.isChecked() and len(df):
             fixed = {"sample", "technique", "material", "substrate", "orientation"}
