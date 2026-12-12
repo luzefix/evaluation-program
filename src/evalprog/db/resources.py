@@ -1,0 +1,334 @@
+"""Lab resources (substrates, precursors, ...) from the elabFTW inventory, read only.
+
+elabFTW keeps stock in *containers*: an item (resource) can sit in several storage places, each with
+a quantity and a unit (``GET /api/v2/storage_units`` lists all of them with the full storage path and the
+CAS number). The quantities are typed in by hand and rarely updated, so this module also estimates
+what is left: the eLab quantity minus what the growth entries in the sample database used since the
+quantity was last changed in eLab (weighed precursor masses, one substrate piece per sample).
+
+eLab stays the source of truth. Nothing here writes to eLab; the inventory is cached in
+``~/.evaluation_program/elab_inventory.json`` so the tab works offline.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from evalprog.materials import USER_DIR
+
+from . import elab
+
+CACHE_PATH = USER_DIR / "elab_inventory.json"
+SUBSTRATE_CATEGORIES = ("Substrate", "Substrates")
+CHEMICAL_CATEGORIES = ("Chemicals", "Chemical")
+PIECES = "pcs"
+# below this (in the item's unit) the stock counts as low, besides the 20 % rule
+LOW_ABS = {PIECES: 3, "g": 1.0, "mg": 1000.0, "kg": 0.001, "L": 0.2, "mL": 50.0, "l": 0.2, "ml": 50.0}
+LOW_FRACTION = 0.2
+# mass units in mg
+MASS_MG = {"mg": 1.0, "g": 1000.0, "kg": 1e6}
+
+RE_PREC = re.compile(r"^(?:(L\d+|cap) )?Prec(\d+)$")
+
+
+# ------------------------------------------------------------------ model
+@dataclass
+class Container:
+    id: int
+    qty: float | None
+    unit: str
+    location: str
+    created: str = ""
+    modified: str = ""
+
+
+@dataclass
+class StockItem:
+    id: int
+    title: str
+    category: str = ""
+    status: str = ""
+    cas: str = ""
+    containers: list[Container] = field(default_factory=list)
+
+    @property
+    def kind(self) -> str:
+        if self.category in SUBSTRATE_CATEGORIES:
+            return "substrate"
+        if self.category in CHEMICAL_CATEGORIES:
+            return "chemical"
+        return "other"
+
+    @property
+    def unit(self) -> str:
+        units = [c.unit for c in self.containers if c.unit]
+        return units[0] if units else ""
+
+    @property
+    def quantity(self) -> float | None:
+        """Sum over the containers (converted to the first container's unit if they differ in mass units)."""
+        if not self.containers:
+            return None
+        u = self.unit
+        tot, any_q = 0.0, False
+        for c in self.containers:
+            if c.qty is None:
+                continue
+            q = c.qty
+            if c.unit != u:
+                if c.unit in MASS_MG and u in MASS_MG:
+                    q = q * MASS_MG[c.unit] / MASS_MG[u]
+                else:
+                    continue
+            tot += q
+            any_q = True
+        return tot if any_q else None
+
+    @property
+    def locations(self) -> list[str]:
+        return list(dict.fromkeys(c.location for c in self.containers if c.location))
+
+    @property
+    def since(self) -> str:
+        """Date (YYYY-MM-DD) the eLab quantity was last changed: usage after it is not in eLab yet."""
+        d = [c.modified or c.created for c in self.containers if (c.modified or c.created)]
+        return max(d)[:10] if d else ""
+
+
+def _unit(u) -> str:
+    u = (u or "").strip()
+    return PIECES if u in ("•", "•", "", "pcs", "pc", "Stk", "?") or not u.isprintable() else u
+
+
+def _f(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def build(items: list[dict], units: list[dict]) -> list[StockItem]:
+    """Stock items from the item list (``GET items``) and the containers (``GET storage_units``)."""
+    out: dict[int, StockItem] = {}
+    for it in items:
+        try:
+            iid = int(it["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        out[iid] = StockItem(iid, elab._clean(it.get("title") or ""), it.get("category_title") or "",
+                             it.get("status_title") or "")
+    seen = set()
+    for u in units:
+        if u.get("page") not in (None, "database", "items"):
+            continue
+        try:
+            iid = int(u["entity_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        si = out.get(iid)
+        if si is None:          # a resource of another team: title only from the container
+            si = out[iid] = StockItem(iid, elab._clean(u.get("entity_title") or ""), "", "")
+        cas = (u.get("cas_number") or "").strip()
+        if cas and cas not in si.cas.split(", "):
+            si.cas = f"{si.cas}, {cas}" if si.cas else cas
+        cid = u.get("container2item_id")
+        if cid is not None and (iid, cid) in seen:      # one row per compound of a mixture
+            continue
+        seen.add((iid, cid))
+        si.containers.append(Container(int(cid or 0), _f(u.get("qty_stored")), _unit(u.get("qty_unit")),
+                                       (u.get("full_path") or u.get("storage_name") or "").strip(),
+                                       u.get("created_at") or "", u.get("modified_at") or ""))
+    return sorted(out.values(), key=lambda s: (s.category.lower(), s.title.lower()))
+
+
+def fetch(client: elab.Client) -> list[StockItem]:
+    items = list(client.entities("items"))
+    try:
+        units = client.get_json("storage_units")
+    except Exception:                       # elabFTW < 5.1: no inventory
+        units = []
+    return build(items, units if isinstance(units, list) else [])
+
+
+# ------------------------------------------------------------------ cache
+def save_cache(stock: list[StockItem], path=None):
+    p = path or CACHE_PATH
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data = {"fetched": datetime.now().isoformat(timespec="seconds"),
+            "items": [{**s.__dict__, "containers": [c.__dict__ for c in s.containers]} for s in stock]}
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
+
+
+def load_cache(path=None) -> tuple[list[StockItem], str]:
+    p = path or CACHE_PATH
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        out = []
+        for d in data.get("items", []):
+            cs = [Container(**c) for c in d.pop("containers", [])]
+            out.append(StockItem(**d, containers=cs))
+        return out, data.get("fetched", "")
+    except (OSError, ValueError, KeyError, TypeError):
+        return [], ""
+
+
+def refresh(cfg: dict | None = None, path=None) -> list[StockItem]:
+    cfg = cfg or elab.load_config()
+    stock = fetch(elab.Client(cfg))
+    save_cache(stock, path)
+    return stock
+
+
+def refresh_in_background(on_done) -> threading.Thread | None:
+    """``on_done(stock_or_None, error_or_None)`` is called from the worker thread."""
+    def run():
+        try:
+            on_done(refresh(), None)
+        except Exception as exc:
+            on_done(None, exc)
+
+    th = threading.Thread(target=run, name="elab-inventory", daemon=True)
+    th.start()
+    return th
+
+
+# ------------------------------------------------------------ matching
+ROMAN = re.compile(r"\((?:i{1,3}|iv|v|vi{0,3})\)", re.I)
+
+
+def tokens(text: str) -> list[str]:
+    t = ROMAN.sub(" ", (text or "").lower())
+    return [w for w in re.split(r"[^0-9a-zäöüß]+", t) if w]
+
+
+def _tok_eq(a: str, b: str) -> bool:
+    if len(a) < 6 or len(b) < 6:
+        return a == b
+    return a[:6] == b[:6]
+
+
+def _covers(need: list[str], have: list[str]) -> bool:
+    return all(any(_tok_eq(n, h) for h in have) for n in need)
+
+
+def match_chemical(name: str, stock: list[StockItem]) -> StockItem | None:
+    """The chemical whose title is the precursor name (same words, oxidation states ignored)."""
+    if not (name or "").strip():
+        return None
+    low = name.strip().lower()
+    chems = [s for s in stock if s.kind == "chemical"]
+    for s in chems:
+        if s.title.lower() == low:
+            return s
+    nt = tokens(name)
+    hits = [s for s in chems if nt and _covers(tokens(s.title), nt) and _covers(nt, tokens(s.title))]
+    return hits[0] if len(hits) == 1 else None
+
+
+def match_substrate(texts: list[str], stock: list[StockItem]) -> StockItem | None:
+    """The substrate whose title words all appear in the texts (most specific one wins)."""
+    have = [t for x in texts for t in tokens(x)]
+    if not have:
+        return None
+    best, n = None, 0
+    for s in stock:
+        if s.kind != "substrate":
+            continue
+        need = tokens(s.title)
+        if need and _covers(need, have) and len(need) > n:
+            best, n = s, len(need)
+    return best
+
+
+# ------------------------------------------------------------- usage
+@dataclass
+class Use:
+    sample: str
+    date: str
+    amount: float           # mg for chemicals, pieces for substrates
+    what: str               # e.g. 'L2 Prec1' or 'substrate'
+
+
+def usage(db, stock: list[StockItem]) -> dict[int, list[Use]]:
+    """Every use of a stock item by the samples in the database (growth parameters from eLab)."""
+    out: dict[int, list[Use]] = {}
+    con = db.con
+    samples = {r["id"]: dict(r) for r in con.execute("SELECT id, name, substrate, orientation FROM samples")}
+    params: dict[int, dict] = {}
+    for r in con.execute("SELECT sample_id, key, value, num FROM sample_params"):
+        params.setdefault(r["sample_id"], {})[r["key"]] = (r["value"], r["num"])
+    for sid, p in params.items():
+        s = samples.get(sid)
+        if s is None:
+            continue
+        date = str((p.get("elab: date") or ("", None))[0] or "")[:10]
+        for key, (val, _num) in p.items():
+            m = RE_PREC.match(key)
+            if not m or not val:
+                continue
+            mass = p.get(key + " m", (None, None))[1]
+            chem = match_chemical(str(val), stock)
+            if chem is not None:
+                out.setdefault(chem.id, []).append(Use(s["name"], date, float(mass or 0.0), key))
+        # a growth entry (has precursors or a substrate parameter) uses one substrate piece
+        sub_txt = str((p.get("Substrate") or ("", None))[0] or "")
+        if sub_txt or any(RE_PREC.match(k) for k in p):
+            sub = match_substrate([sub_txt], stock) if sub_txt else None
+            if sub is None:
+                sub = match_substrate([s["substrate"] or "", s["orientation"] or ""], stock) \
+                    if s["substrate"] else None
+            if sub is not None:
+                out.setdefault(sub.id, []).append(Use(s["name"], date, 1.0, "substrate"))
+    for v in out.values():
+        v.sort(key=lambda u: (u.date, u.sample), reverse=True)
+    return out
+
+
+@dataclass
+class Row:
+    item: StockItem
+    used: float | None          # in the item's unit, since item.since
+    n_used: int
+    remaining: float | None
+    level: str                  # 'ok', 'low', 'empty', 'unknown'
+
+
+def _used_in_unit(item: StockItem, uses: list[Use]) -> tuple[float | None, int]:
+    since = item.since
+    new = [u for u in uses if not since or (u.date and u.date >= since)]
+    if not new:
+        return 0.0, 0
+    if item.kind == "substrate" or item.unit == PIECES:
+        return float(len({u.sample for u in new})), len(new)
+    if item.unit in MASS_MG:
+        return sum(u.amount for u in new) / MASS_MG[item.unit], len(new)
+    return None, len(new)
+
+
+def level(qty: float | None, remaining: float | None, unit: str, absolute: bool = True) -> str:
+    """'empty', 'low', 'ok' or 'unknown'. ``absolute``: also use the per-unit limit (LOW_ABS) –
+    off for things nobody tracks (a single glue tube is not 'low')."""
+    if remaining is None:
+        return "unknown"
+    if remaining <= 0:
+        return "empty"
+    lim = LOW_ABS.get(unit) if absolute else None
+    if (lim is not None and remaining <= lim) or (qty and remaining <= LOW_FRACTION * qty):
+        return "low"
+    return "ok"
+
+
+def rows(stock: list[StockItem], uses: dict[int, list[Use]]) -> list[Row]:
+    out = []
+    for it in stock:
+        used, n = _used_in_unit(it, uses.get(it.id, []))
+        q = it.quantity
+        rem = None if q is None else (q - used if used is not None else q)
+        out.append(Row(it, used, n, rem, level(q, rem, it.unit, it.kind == "substrate" or n > 0)))
+    return out

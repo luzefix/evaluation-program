@@ -20,6 +20,7 @@ notebooks without the GUI.
 | Phase diagram | H–T diagram from the transitions saved in the database |
 | Ellipsometry | in-situ polarisation-modulation log, calibration baseline, Ψ/Δ |
 | Database, Planer | sample database, chair-drive archive, elabFTW labbook, measurement plan per sample |
+| Resources | substrates and precursors from the elabFTW inventory: storage place, quantity, estimated rest, low-stock marks |
 | TEM | Gatan `.dm3` / `.dm4` cross sections (STEM / TEM images, EDS / EELS maps, spectrum images): scale bar, profile across the interfaces, film thickness and interface width (erf fit), lattice repeats ⊥ / ∥ per layer and strain relative to the substrate, FFT |
 
 ## Installation
@@ -499,6 +500,23 @@ schtasks /Create /SC DAILY /ST 07:00 /TN evalprog-elab /TR "pythonw -m evalprog.
 ```
 
 `pip install elabapi-python` uses the official client; without it plain HTTPS requests are made.
+
+## Resources
+
+The **Resources** tab (sidebar → Lab) lists the substrates and precursors (elabFTW categories
+*Substrate* and *Chemicals*, or all inventory) from the elabFTW inventory: storage place, quantity and
+unit of every container, CAS number and status. It only reads elabFTW; the inventory is cached in
+`~/.evaluation_program/elab_inventory.json` and refreshed when the tab is first shown or with
+*Reload from elabFTW*.
+
+*Est. left* is the eLab quantity minus what the growth entries in the sample database used **on or
+after the last change of that quantity in elabFTW** (*eLab since*): the weighed precursor masses
+(`Prec1 m`, `L2 Prec2 m`, …, matched to the chemical by name) and one substrate per growth entry
+(the linked substrate, else material substrate + orientation). Rows turn orange when the estimate is
+below 20 % or below a small limit (3 substrates, 1 g, 0.2 L), red at zero or below. Red usually means
+the quantity in elabFTW is out of date: count and correct it there, the estimate then starts again
+from that date. The lower table lists every growth that used the selected resource. Double-click
+opens the resource in elabFTW.
 
 ## Start with a double-click (Windows)
 

@@ -796,3 +796,32 @@ def test_tem_tab(window, tmp_path):
         tab.tabs.setCurrentWidget(w)
     tab.on_clear()
     assert tab.result is None
+
+
+def test_resources_tab(window):
+    from test_resources import ITEMS, UNITS
+    from evalprog.db import resources as R
+    from evalprog.gui.db_widgets import current_db
+    tab = window.resources
+    db = current_db()
+    db.ensure_sample("RES1", material="CIO", substrate="STO", orientation="(001)")
+    db.set_params("RES1", {"Prec1": "Kupfer(II)-acetylacetonat", "Prec1 m": 15.7,
+                           "Substrate": "STO (001) BOE terminated", "elab: date": "2026-08-01"}, source="elabFTW")
+    tab._fetched(R.build(ITEMS, UNITS), None)
+    window.sidebar.select("Resources")
+    assert tab.table.rowCount() == 6                     # substrates + chemicals, not the PPMS
+    tab.scope.setCurrentIndex(1)
+    assert tab.table.rowCount() == 2
+    tab.scope.setCurrentIndex(0)
+    tab.search.setText("airlock")
+    assert tab.table.rowCount() == 2
+    tab.search.setText("")
+    tab.low_only.setChecked(True)
+    names = {tab.table.item(i, 0).text() for i in range(tab.table.rowCount())}
+    assert names == {"STO (001) BOE terminated", "Kupfer(II)-acetylacetonat"}
+    tab.table.selectRow([tab.table.item(i, 0).text() for i in range(tab.table.rowCount())]
+                        .index("Kupfer(II)-acetylacetonat"))
+    assert "RES1" in {tab.use_table.item(i, 0).text() for i in range(tab.use_table.rowCount())}
+    tab.low_only.setChecked(False)
+    tab._fetched(None, RuntimeError("offline"))          # keeps what is shown
+    assert "not reachable" in tab.status.text() and tab.table.rowCount() == 6

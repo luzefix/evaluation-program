@@ -27,6 +27,7 @@ from .fsweep_tab import FreqSweepTab
 from .phase_tab import PhaseDiagramTab
 from .plan_tab import PlanTab
 from .relaxation_tab import RelaxationTab
+from .resources_tab import ResourcesTab
 from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
@@ -90,6 +91,8 @@ class MainWindow(QMainWindow):
         self.plan = PlanTab()
         self.plan.open_files = self.open_plan_files
         self.tabs.addTab(self.plan, "Planer")
+        self.resources = ResourcesTab()
+        self.tabs.addTab(self.resources, "Resources")
         for title, text in PLANNED:
             self.tabs.addTab(PlaceholderTab(title, text), title)
         self.home = HomePage(go=lambda name: self.sidebar.select(name), reopen=self.reopen_recent,

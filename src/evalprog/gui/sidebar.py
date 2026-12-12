@@ -24,7 +24,7 @@ SECTIONS = [
     ("Structure", ["XRD", "XRR", "RSM", "AFM", "Ellipsometry", "TEM"]),
     ("Transport", ["R(T)", "R(H)", "Higher harmonics", "Inductance", "Noise", "Relaxation", "f-Sweep"]),
     ("Magnetism", ["MPMS", "Phase diagram"]),
-    ("Lab", ["Database", "Planer"]),
+    ("Lab", ["Database", "Planer", "Resources"]),
 ]
 # sidebar entries that show one tab with only some of its sub-tabs; all entries of the same
 # tab share its files, sample data and results (it is one widget)
@@ -55,6 +55,7 @@ DESCRIPTIONS = {
     "Phase diagram": "H–T phase diagram of a sample from the transitions saved in the database",
     "Database": "Every evaluated measurement and sample, synced with elabFTW",
     "Planer": "Measurement plan per sample, synced with elabFTW",
+    "Resources": "Substrates and precursors from the elabFTW inventory: place, quantity, estimated rest",
 }
 LOGO = Path(__file__).resolve().parents[3] / "assets" / "evalprog.png"
 
@@ -143,6 +144,9 @@ def _glyph_paths(name: str):
             else:
                 out.append([(0.1, y - 0.07), (0.1, y + 0.07), (0.24, y + 0.07), (0.24, y - 0.07), (0.1, y - 0.07)])
         return out
+    if name == "Resources":     # flask
+        return [[(0.4, 0.92), (0.4, 0.62), (0.12, 0.12), (0.88, 0.12), (0.6, 0.62), (0.6, 0.92)],
+                [(0.34, 0.92), (0.66, 0.92)], [(0.24, 0.34), (0.76, 0.34)]]
     return [[(0.2, 0.5), (0.8, 0.5)], [(0.5, 0.2), (0.5, 0.8)]]
 
 
