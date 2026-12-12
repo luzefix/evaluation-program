@@ -116,8 +116,8 @@ def test_thin_film_fixed_place():
     row = labbook.build_row("XRD", [_xrd()], "XRD 2θ-ω", figures=["fig.png"], when=WHEN)
     assert row.summary == {"c": [("LSCO", "13.1900 ± 0.0072")]}
     body = labbook.insert_thin_film(TEMPLATE, "XRD", row)
-    xrd = body.index("<tr><td>XRD</td>")
-    rsm = body.index("<tr><td>RSM</td>")
+    xrd = body.index("<tr><td>XRD")
+    rsm = body.index("<tr><td>RSM")
     img, det = body.index('src="fig.png"'), body.index("<summary>XRD 2θ-ω (2026-12-03)</summary>")
     # figure under "Overview:", parameters/results in the Detailed Information accordion, in the XRD row
     assert xrd < body.index("Overview:", xrd) < img < body.index("Detailed Information", xrd) < det < rsm
@@ -125,12 +125,15 @@ def test_thin_film_fixed_place():
     # sent again (same Ref): replaced, not doubled
     row.figures = ["fig2.png"]
     body = labbook.insert_thin_film(body, "XRD", row)
-    assert body.count(row.ref) == 2 and "fig.png" not in body and "fig2.png" in body
+    assert body.count(row.ref) == 3 and "fig.png" not in body and "fig2.png" in body
+    # main results also in the left cell, under the method name (once, also after sending again)
+    left = body[xrd:body.index("</td>", xrd + 10)]
+    assert "c [LSCO] = 13.1900 ± 0.0072 Å" in left and body.count("c [LSCO] = ") == 1
     # row without "Detailed Information" (RSM, written by hand): hand text stays, accordion added
     rsm_row = labbook.build_row("RSM", [Measurement("S", "RSM", results=[Result("a_ip", 3.8, None, "Å")])],
                                 "RSM", when=WHEN)
     body = labbook.insert_thin_film(body, "RSM", rsm_row)
-    cell = body[body.index("<tr><td>RSM</td>"):body.index("<tr><td>R(T)</td>")]
+    cell = body[body.index("<tr><td>RSM"):body.index("<tr><td>R(T)")]
     assert "Film already slightly relaxed!" in cell and "old.png" in cell and "<summary>RSM (2026-12-03)" in cell
     # summary table: only empty cells
     body, filled, skipped = labbook.fill_summary(body, row.summary)
@@ -145,7 +148,7 @@ def test_thin_film_missing_place_from_template():
     old = "<p>Synthese von Hand</p>"
     table = labbook.characterisation_table(TEMPLATE)
     body = labbook.insert_thin_film(old, "Atomic Force Microscope", row, table)
-    assert body.startswith(old) and "<tr><td>XRD</td>" in body
+    assert body.startswith(old) and "<tr><td>XRD" in body
     afm = body.index("Atomic Force Microscope")
     assert afm < body.index("<summary>AFM (2026-12-03)") < body.index("<tr><td><p><a href=\"x\">X-ray")
     # entry with the table but without the row of a method: row added
@@ -157,9 +160,9 @@ def test_thin_film_missing_place_from_template():
     # into the characterisation table itself
     no_rt = labbook.insert_thin_film(no_rt, "XRD", labbook.build_row("XRD", [_xrd()], "XRD", when=WHEN))
     body = labbook.insert_thin_film(no_rt, "R(T)", rt)
-    assert body.count("<table") == no_rt.count("<table") + 1 and "<tr><td>R(T)</td>" in body
-    rt_at = body.index("<tr><td>R(T)</td>")
-    assert body.index("Größe", body.index("<tr><td>XRD</td>")) < body.rindex("</tbody>", 0, rt_at) < rt_at
+    assert body.count("<table") == no_rt.count("<table") + 1 and "<tr><td>R(T)" in body
+    rt_at = body.index("<tr><td>R(T)")
+    assert body.index("Größe", body.index("<tr><td>XRD")) < body.rindex("</tbody>", 0, rt_at) < rt_at
     assert rt_at < body.index("<summary>R(T) (2026-12-03)") < body.index("Analysis with programs")
 
 
@@ -173,4 +176,44 @@ def test_old_thin_film_entry_gets_results_bar():
     row = labbook.build_row("XRD", [_xrd()], "XRD", when=WHEN)
     body = labbook.insert_thin_film(body, "XRD", row)
     body, filled, _ = labbook.fill_summary(body, row.summary)
-    assert filled == ["c"] and body.count("<tr><td>XRD</td>") == 1
+    assert filled == ["c"] and body.count("<tr><td>XRD") == 1
+
+
+def test_summary_xrr_thickness_and_afm_roughness():
+    xrr = Measurement("S", "XRR", results=[
+        Result("thickness", 24.1, 0.2, "nm", "LSCO"), Result("roughness", 0.4, 0.05, "nm", "LSCO"),
+        Result("roughness", 0.3, None, "nm", "LSAO"), Result("total thickness", 24.1, 0.2, "nm")])
+    row = labbook.build_row("XRR", [xrr], "XRR", when=WHEN)
+    assert row.summary == {"d": [("", "24.10 ± 0.20")]}
+    assert row.key[:2] == ["thickness [LSCO] = 24.10 ± 0.20 nm", "roughness [LSCO] = 0.400 ± 0.050 nm"]
+    afm = Measurement("S", "AFM", results=[Result("Sq", 0.21, None, "nm"), Result("Sa", 0.17, None, "nm")])
+    assert labbook.build_row("AFM", [afm], "AFM", when=WHEN).summary == {"R": [("", "0.21")]}
+    phase = Measurement("S", "AFM", results=[Result("Sq", 3.0, None, "deg")])
+    assert labbook.build_row("AFM", [phase], "AFM", when=WHEN).summary == {}
+    body = labbook.insert_thin_film(TEMPLATE, "XRR", row)
+    body, filled, _ = labbook.fill_summary(body, row.summary)
+    afm_row = labbook.build_row("AFM", [afm], "AFM", when=WHEN)
+    body = labbook.insert_thin_film(body, "Atomic Force Microscope", afm_row)
+    body, filled2, _ = labbook.fill_summary(body, afm_row.summary)
+    assert filled == ["d"] and filled2 == ["R"]
+    assert "<td>24.10 ± 0.20</td><td>0.21</td>" in body
+
+
+def test_main_axes_only_export(tmp_path):
+    import matplotlib
+    matplotlib.use("Agg")
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from evalprog.core.export import save_main_axes
+    fig = Figure(layout="constrained")
+    FigureCanvasAgg(fig)
+    ax, axr = fig.subplots(2, 1, sharex=True)
+    ax.plot([1, 2], [1, 2])
+    axr.plot([1, 2], [0, 0])
+    axr.set_xlabel("2θ (°)")
+    tw = axr.twinx()
+    p = save_main_axes(fig, ax, tmp_path / "x.png", 50, ["d = 24 nm"])
+    assert p.exists()
+    # on-screen figure unchanged afterwards
+    assert axr.get_visible() and tw.get_visible() and not ax.get_xlabel() and len(ax.artists) == 0
+    assert ax.get_subplotspec() != axr.get_subplotspec()

@@ -268,8 +268,11 @@ class SaveToDB:
 
     def __init__(self, technique: str, build: Callable[[], Measurement], parent=None,
                  name_edit: QLineEdit | None = None, figure: Callable | None = None,
-                 title: Callable[[], str] | None = None):
+                 title: Callable[[], str] | None = None, main_axes: Callable | None = None):
         self.technique = technique
+        # main panel of the figure for the lab book (None: the whole figure); zoom, residual and
+        # derivative panels are left out of the lab book, the key results go into a label instead
+        self.main_axes = main_axes
         self.title = title          # heading for elabFTW entries (None: technique + file name)
         self.build = build
         self.parent = parent
@@ -547,7 +550,7 @@ class SaveToDB:
             row.ref = sent.setdefault(key, row.ref)
             if dlg.chk_fig.isChecked():
                 fig_path = Path(tempfile.gettempdir()) / labbook.figure_name(sample, self.technique, row.when)
-                fig_path = save_canvas(self.figure(), fig_path, 150)
+                fig_path = self._labbook_figure(fig_path, ms)
             link = elab.append_row(cfg, kind, eid, row, [fig_path], client=client)
         except Exception as exc:
             QApplication.restoreOverrideCursor()
@@ -564,6 +567,23 @@ class SaveToDB:
         self.lbl.setOpenExternalLinks(True)
         if dlg.chk_attach.isChecked():
             self.attach(link, "elabFTW entry")
+
+
+    def _labbook_figure(self, path, ms):
+        """PNG for the lab book: only the main panel with the key results as a label, if the tab
+        names its main panel and it is shown; else the whole figure."""
+        from evalprog.core.export import save_main_axes
+        from evalprog.db import labbook
+        fig = self.figure()
+        ax = None
+        if self.main_axes is not None:
+            try:
+                ax = self.main_axes()
+            except Exception:  # noqa: BLE001
+                ax = None
+        if ax is None or ax.figure is not fig:
+            return save_canvas(fig, path, 150)
+        return save_main_axes(fig, ax, path, 150, labbook.key_lines(self.technique, ms))
 
 
 def os_getpid() -> int:

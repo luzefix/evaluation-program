@@ -112,7 +112,8 @@ class XRDTab(QWidget):
         self.export = ExportGroup(lambda: output_dir(self.scan.path) if self.scan and self.scan.path else None,
                                   [self.btn_save_tab, self.btn_save_xy, self.btn_save_fig])
         lay.addWidget(self.export.group)
-        self.db = SaveToDB("XRD", self.db_record, self, figure=self._current_figure)
+        self.db = SaveToDB("XRD", self.db_record, self, figure=self._current_figure,
+                           main_axes=lambda: self.ax_main)
         lay.addWidget(self.db.group)
 
         self.plot = PlotWidget(figsize=(9, 7))

@@ -36,6 +36,7 @@ SECTIONS = {
     "xrd": "XRD 2θ-ω",
     "xrc": "Rocking curve",
     "rsm": "RSM",
+    "xrr": "XRR",
     "afm": "AFM",
     "mpms": "MPMS",
     "ellipso": "Ellipsometrie",
@@ -96,6 +97,11 @@ TECHNIQUES = {
         "params": [("Substrat", "substrate", ""), ("Reflex", "hkl_substrate", ""), ("Richtung", "direction", "")],
         "results": ["a_ip", "c", "eps_xx", "eps_zz", "relaxation"],
     },
+    "XRR": {
+        "section": "xrr",
+        "params": [("λ", "wavelength_A", "Å"), ("Fitmethode", "method", "")],
+        "results": ["thickness", "roughness", "density", "total thickness", "Kiessig thickness"],
+    },
     "AFM": {
         "section": "afm",
         "params": [("Kanal", "channel", ""), ("Bildbreite", "width_nm", "nm")],
@@ -132,12 +138,29 @@ THIN_FILM = {
         "XRR": "XRR",
     },
     # results written into the summary table of the template ("Parameter | d | R | c | a | RRR"),
-    # only into empty cells: technique -> [(result key, column)]
+    # only into empty cells: technique -> [(result key, column)] or [(result key, column, unit)]
+    # (with a unit, only results in that unit: e.g. AFM Sq of a height image, not of a phase image)
     "summary": {
         "XRD": [("c", "c")],
         "RSM": [("a_ip", "a"), ("c", "c")],
         "R(T)": [("RRR*", "RRR")],
+        "XRR": [("total thickness", "d", "nm")],      # sum of the film layers = film thickness
+        "AFM": [("Sq", "R", "nm")],                   # RMS roughness of the height image
     },
+}
+
+# ----------------------------------------------------------------- key results
+# The few main results of a technique, shown
+# * as a label in the plot sent to the lab book (only the main plot is sent, no zoom/residual panels),
+# * in a thin-film entry: in the left cell of the method's row, under the method name.
+# Same pattern rules as "results" above.
+KEY_RESULTS = {
+    "XRD": ["c", "eps_zz"],
+    "XRC": ["FWHM_arcsec"],
+    "RSM": ["a_ip", "c", "relaxation"],
+    "XRR": ["thickness", "roughness"],
+    "AFM": ["Sq"],
+    "R(T)": ["Tc_mid", "Tc_zero", "T_MI*", "RRR*", "rho(300 K)"],
 }
 
 # shown for a technique that is not listed above
