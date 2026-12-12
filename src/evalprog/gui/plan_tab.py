@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
@@ -25,7 +26,8 @@ STATUS_FILTER = ["offen + läuft", "all"] + schema.STATES
 RELOAD_MIN = 10
 STATUS_COLOR = {"läuft": QColor(255, 235, 160), "erledigt": QColor(200, 235, 200),
                 "verworfen": QColor(225, 225, 225)}
-COLS = ["MP", "Titel", "Messart", "T (K)", "Feld (T)", "Priorität", "Zuständig", "Status", "Messeintrag"]
+COLS = ["MP", "Titel", "Methode", "Projekt", "Messart", "T (K)", "Feld (T)", "Priorität", "Zuständig", "Frist",
+        "Status", "Messeintrag", "Auftrag"]
 # data files of a task -> analysis tab (by Messart)
 KIND_TAB = {"R(H)": "R(H)", "Step R(H)": "R(H)", "Relaxation": "R(H)", "R(φ)": "R(H)", "f-Scan": "R(H)",
             "R(T)": "R(T)", "Step R(T)": "R(T)", "Rauschen": "Noise"}
@@ -100,8 +102,9 @@ class TaskDialog(QDialog):
             ("options", "Optionen (YAML)"), ("entry", "Messeintrag (experiment id)"), ("files", "Datei")]
     PARAMS = ("temperature", "field", "angle", "frequency")
 
-    def __init__(self, task: Task, users, title: str, parent=None):
+    def __init__(self, task: Task, users, title: str, parent=None, author: str = ""):
         super().__init__(parent)
+        self.author = author
         self.setWindowTitle(title)
         self.orig = copy.deepcopy(task)
         self.task = copy.deepcopy(task)
@@ -109,8 +112,30 @@ class TaskDialog(QDialog):
         form = QFormLayout()
         lay.addWidget(info_label(f"{task.tid if task.n else 'new task'} · Probe: {task.sample or '–'} · "
                                  f"Quelle: {task.source}"))
+        self.cb_method = QComboBox()
+        self.cb_method.setEditable(True)
+        self.cb_method.addItems(messplan.METHODS)
+        self.cb_method.setCurrentText(task.method or ("Widerstand" if task.kind != "Sonstiges" else ""))
+        form.addRow("Methode", self.cb_method)
+        self.ed_sample = QLineEdit(task.sample)
+        self.ed_sample.setPlaceholderText("sample name (may be a sample that does not exist yet)")
+        form.addRow("Probe", self.ed_sample)
+        self.ed_project = QLineEdit(task.project)
+        form.addRow("Projekt", self.ed_project)
+        self.ed_due = QLineEdit(task.x("Frist"))
+        self.ed_due.setPlaceholderText("YYYY-MM-DD")
+        form.addRow("Frist", self.ed_due)
+        self.ed_details = QPlainTextEdit(task.x("Details"))
+        self.ed_details.setMaximumHeight(70)
+        self.ed_details.setPlaceholderText("what exactly: e.g. next sample to grow (target, substrate, T, p), "
+                                           "FIB lamella (orientation, thickness, position), AFM scan size ...")
+        form.addRow("Details / Konfiguration", self.ed_details)
+        self.ed_hints = QPlainTextEdit(task.x("Hinweise"))
+        self.ed_hints.setMaximumHeight(70)
+        self.ed_hints.setPlaceholderText("what to pay special attention to (appears in the labbook order)")
+        form.addRow("Worauf achten", self.ed_hints)
         self.cb_kind = combo(schema.KINDS, task.kind)
-        form.addRow("Messart", self.cb_kind)
+        form.addRow("Messart (resistance / schema)", self.cb_kind)
         self.ed = {}
         for a, lab in self.TEXT:
             self.ed[a] = QLineEdit(str(getattr(task, a) or ""))
@@ -159,6 +184,10 @@ class TaskDialog(QDialog):
             if err:
                 QMessageBox.warning(self, "Task", err)
                 return
+        due = self.ed_due.text().strip()
+        if due and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
+            QMessageBox.warning(self, "Task", "Frist: YYYY-MM-DD.")
+            return
         e = self.ed["entry"].text().strip()
         if e and not e.isdigit():
             QMessageBox.warning(self, "Task", "Messeintrag: the id of an elabFTW experiment (a number).")
@@ -169,6 +198,17 @@ class TaskDialog(QDialog):
         """The edited task and the names of the changed attributes."""
         t = self.task
         t.kind = self.cb_kind.currentText()
+        method = self.cb_method.currentText().strip()
+        if method and method != "Widerstand":
+            t.kind = "Sonstiges"                  # schema has Messarten for resistance measurements only
+        elif method == "Widerstand" and t.kind == "Sonstiges":
+            t.kind = "R(H)"
+        t.set_x("Methode", method)
+        t.sample = self.ed_sample.text().strip()
+        t.set_x("Projekt", self.ed_project.text().strip())
+        t.set_x("Frist", self.ed_due.text().strip())
+        t.set_x("Details", self.ed_details.toPlainText().strip())
+        t.set_x("Hinweise", self.ed_hints.toPlainText().strip())
         for a, _ in self.TEXT:
             setattr(t, a, self.ed[a].text().strip())
         t.current = self.ed["current"].text().strip().replace(",", ".")
@@ -180,6 +220,10 @@ class TaskDialog(QDialog):
         t.status = self.cb_status.currentText()
         t.note = self.ed_note.toPlainText().strip()
         t.sequence = self.ed_seq.toPlainText().strip()
+        if t.kind == "Sonstiges" and not t.title:
+            t.title = method
+        if not t.x("Von") and not self.orig.n:
+            t.set_x("Von", self.author)
         if t.status == "erledigt" and self.orig.status != "erledigt" and not t.done_at:
             t.done_at = messplan.now_stamp()
         changed = {a for a in schema.ATTRS if getattr(t, a) != getattr(self.orig, a)}
@@ -288,6 +332,11 @@ class PlanTab(QWidget):
         b = QPushButton("Checklist settings …")
         b.clicked.connect(self.on_settings)
         top.addWidget(b)
+        b = QPushButton("New order (group) …")
+        b.setToolTip("Order without a sample or for a colleague, e.g. 'grow this sample next': stored in the "
+                     "shared plan entry; 'Send to labbook' then creates the entry she sees")
+        b.clicked.connect(self.on_group_order)
+        top.addWidget(b)
         self.lbl = QLabel("")
         self.lbl.setWordWrap(True)
         top.addWidget(self.lbl, 1)
@@ -303,6 +352,16 @@ class PlanTab(QWidget):
         self.cb_fuser.addItem("all", None)
         self.cb_fuser.currentIndexChanged.connect(self._refresh)
         filt.addWidget(self.cb_fuser)
+        filt.addWidget(QLabel("Projekt:"))
+        self.cb_fproj = QComboBox()
+        self.cb_fproj.addItem("all", None)
+        self.cb_fproj.currentIndexChanged.connect(self._refresh)
+        filt.addWidget(self.cb_fproj)
+        filt.addWidget(QLabel("Methode:"))
+        self.cb_fmeth = QComboBox()
+        self.cb_fmeth.addItem("all", None)
+        self.cb_fmeth.currentIndexChanged.connect(self._refresh)
+        filt.addWidget(self.cb_fmeth)
         filt.addStretch(1)
         lay.addLayout(filt)
 
@@ -336,7 +395,7 @@ class PlanTab(QWidget):
         row = QHBoxLayout()
         for text, fn in (("New …", self.on_new), ("Edit …", self.on_edit), ("Duplicate", self.on_duplicate),
                          ("Discard (verworfen)", self.on_discard), ("Open entry", self.on_open_entry),
-                         ("Open data files", self.on_open_files)):
+                         ("Open data files", self.on_open_files), ("Send to labbook …", self.on_send_order)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
@@ -370,8 +429,8 @@ class PlanTab(QWidget):
         ol = QVBoxLayout(w)
         ol.addWidget(info_label("Tasks of all loaded samples (filter above), running first, then priority and "
                                 "number; unsaved changes included. Double-click jumps to the sample."))
-        self.tbl_all = self._table(["Priorität", "Probe", "MP", "Titel", "Messart", "T (K)", "Feld (T)",
-                                    "Zuständig", "Status"])
+        self.tbl_all = self._table(["Priorität", "Probe", "MP", "Titel", "Methode", "Projekt", "T (K)", "Feld (T)",
+                                    "Zuständig", "Frist", "Status"])
         self.tbl_all.doubleClicked.connect(self.on_overview_jump)
         ol.addWidget(self.tbl_all)
         self.inner.addTab(w, "Overview")
@@ -416,7 +475,25 @@ class PlanTab(QWidget):
     def dirty(self) -> bool:
         return bool(self.planner) and any(t.dirty for t in self.planner.targets.values())
 
+    def _fill_proj_filter(self):
+        """Projects and methods that occur in the loaded plans."""
+        tasks = [x for tg in self.planner.targets.values() for x in tg.tasks]
+        for cb, vals in ((self.cb_fproj, {x.project for x in tasks}),
+                         (self.cb_fmeth, {x.method or x.kind for x in tasks})):
+            cur = cb.currentData()
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItem("all", None)
+            for v in sorted(v for v in vals if v):
+                cb.addItem(v, v)
+            cb.setCurrentIndex(max(cb.findData(cur), 0))
+            cb.blockSignals(False)
+
     def _show(self, t: Task) -> bool:
+        if self.cb_fproj.currentData() is not None and t.project != self.cb_fproj.currentData():
+            return False
+        if self.cb_fmeth.currentData() is not None and (t.method or t.kind) != self.cb_fmeth.currentData():
+            return False
         f = self.cb_fstatus.currentText()
         if f == STATUS_FILTER[0] and not t.is_open:
             return False
@@ -494,6 +571,9 @@ class PlanTab(QWidget):
                                                      FILM_SCOPES[2]: "all"}[scope])
                 for s in samples:                  # plan entries referenced from the library
                     planner.target(s.target)
+                g = planner.group_sample()
+                if g is not None:
+                    samples.insert(0, g)
         except Exception as exc:
             if quiet:
                 self.lbl.setText(f"elabFTW: {exc}")
@@ -507,6 +587,7 @@ class PlanTab(QWidget):
         self.cur = next((s for s in samples if (s.source, s.probe) == cur), None)
         self._measured.clear()
         self._fill_user_filter()
+        self._fill_proj_filter()
         if not lib:
             notes.append("no sample library chosen (Sample library …)")
         stamp = datetime.datetime.now().strftime("%H:%M")
@@ -522,7 +603,7 @@ class PlanTab(QWidget):
         for s in self.samples:
             t = self.tgt(s)
             n = sum(x.is_open for x in s.tasks(t))
-            tag = "lib" if s.source == "library" else "film"
+            tag = {"library": "lib", "group": "group"}.get(s.source, "film")
             it = QListWidgetItem(f"[{tag}] {s.name}  ({n} open)" + ("  *" if t.dirty else ""))
             it.setToolTip(f"{s.title}\nplan entry: {s.target[0][:-1]} {s.target[1]}"
                           + (" (library entry)" if s.shared else ""))
@@ -562,8 +643,9 @@ class PlanTab(QWidget):
         for task in messplan.sort_tasks(x for x in s.tasks(t) if self._show(x)):
             i = self.tbl.rowCount()
             self.tbl.insertRow(i)
-            vals = [task.tid, task.label(), task.kind, task.temperature, task.field, task.priority,
-                    self.planner.user_name(task.assignee), task.status, task.entry]
+            vals = [task.tid, task.label(), task.method or task.kind, task.project, task.kind, task.temperature,
+                    task.field, task.priority, self.planner.user_name(task.assignee), task.x("Frist"),
+                    task.status, task.entry, "✓ #" + task.x("Auftragseintrag") if task.x("Auftragseintrag") else ""]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 it.setData(Qt.UserRole, task.n)
@@ -585,6 +667,11 @@ class PlanTab(QWidget):
             self.lbl_measured.setText("")
             return
         tasks = s.tasks(self.tgt(s))
+        if s.source == "group":
+            self.lbl_measured.setText("Shared plan for orders without a sample (e.g. next growth) and for "
+                                      "projects. Orders to colleagues: select a task, then "
+                                      "'Send to labbook …'.")
+            return
         k = (s.source, s.probe)
         if k not in self._measured:
             try:
@@ -626,8 +713,9 @@ class PlanTab(QWidget):
         for idx, s, task in rows:
             i = self.tbl_all.rowCount()
             self.tbl_all.insertRow(i)
-            for j, v in enumerate([task.priority, s.name, task.tid, task.label(), task.kind, task.temperature,
-                                   task.field, self.planner.user_name(task.assignee), task.status]):
+            for j, v in enumerate([task.priority, task.sample_name() or s.name, task.tid, task.label(),
+                                   task.method or task.kind, task.project, task.temperature, task.field,
+                                   self.planner.user_name(task.assignee), task.x("Frist"), task.status]):
                 it = QTableWidgetItem(v)
                 it.setData(Qt.UserRole, idx)
                 c = STATUS_COLOR.get(task.status)
@@ -649,6 +737,8 @@ class PlanTab(QWidget):
         self._fill_samples()
         self._fill_tasks(select)
         self._fill_overview()
+        if self.planner is not None:
+            self._fill_proj_filter()
 
     def _selected(self) -> Task | None:
         r = self.tbl.currentRow()
@@ -668,7 +758,7 @@ class PlanTab(QWidget):
 
     # ------------------------------------------------------------ actions
     def _add_task(self, t: Task, title="New task") -> bool:
-        d = TaskDialog(t, self.planner.users(), title, self)
+        d = TaskDialog(t, self.planner.users(), title, self, self.planner.me().get("fullname", ""))
         if d.exec() != QDialog.Accepted:
             return False
         q, _ = d.result_task()
@@ -680,13 +770,14 @@ class PlanTab(QWidget):
 
     def on_new(self):
         if self._ready():
-            self._add_task(Task(0, sample=self.cur.probe, assignee=self.planner.userid()))
+            self._add_task(Task(0, sample=self.cur.probe, assignee=self.planner.userid(), kind="Sonstiges"
+                                if self.cur.source == "group" else "R(H)"))
 
     def on_edit(self):
         t = self._selected()
         if t is None or not self._ready():
             return
-        d = TaskDialog(t, self.planner.users(), f"Task {t.tid}", self)
+        d = TaskDialog(t, self.planner.users(), f"Task {t.tid}", self, self.planner.me().get("fullname", ""))
         if d.exec() == QDialog.Accepted:
             q, changed = d.result_task()
             if changed:
@@ -700,6 +791,65 @@ class PlanTab(QWidget):
         q = copy.deepcopy(t)
         q.n, q.status, q.entry, q.done_at, q.files, q.source = 0, "offen", "", "", "", "manuell"
         self._add_task(q, f"Copy of {t.tid}")
+
+    def on_group_order(self):
+        if self.planner is None:
+            self.on_load()
+        if self.planner is None:
+            return
+        try:
+            with _Wait():
+                g = self.planner.group_sample()
+            if g is None:
+                if QMessageBox.question(self, "Planer", "There is no shared plan entry yet. Create the "
+                                        f"elabFTW experiment '{messplan.GROUP_PLAN_TITLE} – Gruppe'?") \
+                        != QMessageBox.Yes:
+                    return
+                with _Wait():
+                    g = self.planner.group_sample(create=True)
+        except Exception as exc:
+            show_error(self, "elabFTW", exc)
+            return
+        if not any(s.source == "group" for s in self.samples):
+            self.samples.insert(0, g)
+        else:
+            g = next(s for s in self.samples if s.source == "group")
+        self._fill_samples()
+        self.inner.setCurrentIndex(0)
+        self.lst.setCurrentRow(self.samples.index(g))
+        if self._ready():
+            self._add_task(Task(0, kind="Sonstiges", sample="", assignee=self.planner.userid()), "New order")
+
+    def on_send_order(self):
+        """Labbook entry (German) + to-do step for the person the task is assigned to."""
+        t = self._selected()
+        if t is None or not self._ready():
+            return
+        if self.tgt().dirty:
+            QMessageBox.information(self, "Planer", "Save the plan to elabFTW first.")
+            return
+        if t.x("Auftragseintrag"):
+            QMessageBox.information(self, "Planer", f"{t.tid} already has the labbook entry "
+                                    f"#{t.x('Auftragseintrag')}.")
+            return
+        if not str(t.assignee).strip() or str(t.assignee) == self.planner.userid():
+            QMessageBox.information(self, "Planer", "Assign the task to a colleague (Zuständig) first.")
+            return
+        if QMessageBox.question(self, "Planer", f"Create a labbook entry for {t.tid} ({t.label()}) visible to "
+                                f"the team and a to-do for {self.planner.user_name(t.assignee)}?") \
+                != QMessageBox.Yes:
+            return
+        try:
+            with _Wait():
+                eid = self.planner.create_order(t, self._url(*self.cur.target))
+                t.set_x("Auftragseintrag", str(eid))
+                self.tgt().change(t, {"extra"})
+                self.planner.save(self.tgt())
+        except Exception as exc:
+            show_error(self, "elabFTW", exc)
+            return
+        self._changed(t.n)
+        self.lbl.setText(f"{t.tid}: labbook entry #{eid} created.")
 
     def on_discard(self):
         t = self._selected()

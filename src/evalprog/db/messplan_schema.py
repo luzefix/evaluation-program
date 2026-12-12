@@ -49,7 +49,12 @@ FIELDS = [
     ("Notiz", "note", "text", {}),
 ]
 _BY_NAME = {f[0]: f for f in FIELDS}
-ATTRS = [f[1] for f in FIELDS]
+ATTRS = [f[1] for f in FIELDS] + ["extra"]
+
+# Optional extension fields of the evalprog Planer (any method, projects, orders for colleagues). They are
+# MP-NNN fields the schema does not know: the measurement program keeps unknown fields (see Task.extra),
+# so they are only added, never changed in the binding part. name -> default position offset.
+EXT_FIELDS = ["Methode", "Projekt", "Details", "Hinweise", "Frist", "Auftragseintrag", "Von"]
 
 _ALIASES = {
     "priority": {"1": "1 hoch", "hoch": "1 hoch", "high": "1 hoch", "2": "2 normal", "normal": "2 normal",
@@ -84,6 +89,26 @@ class Task:
     files: str = ""
     note: str = ""
     extra: dict = dc_field(default_factory=dict)      # unknown MP fields: kept on writing
+
+    def x(self, name: str) -> str:
+        """Value of an extension field (EXT_FIELDS), '' if not set."""
+        f = self.extra.get(name)
+        return str(f.get("value") or "") if isinstance(f, dict) else ""
+
+    def set_x(self, name: str, value: str):
+        f = self.extra.get(name)
+        if isinstance(f, dict):
+            f["value"] = str(value or "")
+        else:
+            self.extra[name] = {"type": "text", "value": str(value or "")}
+
+    @property
+    def method(self) -> str:
+        return self.x("Methode")
+
+    @property
+    def project(self) -> str:
+        return self.x("Projekt")
 
     @property
     def tid(self) -> str:
@@ -216,7 +241,19 @@ def write(meta: dict, tasks, only: dict | None = None) -> dict:
                 continue
             ef[f"{t.tid}{SEP}{name}"] = _field_dict(t, idx, attr, typ, extra, gid)
         for fname, f in t.extra.items():
-            ef.setdefault(f"{t.tid}{SEP}{fname}", f)
+            key = f"{t.tid}{SEP}{fname}"
+            if fname in EXT_FIELDS:
+                if attrs is not None and "extra" not in attrs:
+                    continue
+                if not str(f.get("value") or "").strip() and key not in ef:
+                    continue                       # empty and not there yet: no clutter in elabFTW
+                d = copy.deepcopy(f)
+                d.setdefault("type", "text")
+                d["group_id"] = gid
+                d.setdefault("position", t.n * 100 + 50 + EXT_FIELDS.index(fname))
+                ef[key] = d
+            else:
+                ef.setdefault(key, f)
     return meta
 
 

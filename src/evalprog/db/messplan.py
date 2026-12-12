@@ -17,9 +17,10 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
+from html import escape
 from html.parser import HTMLParser
 
-from . import elab, messplan_schema as schema
+from . import elab, messplan_schema as schema, todos
 from .messplan_schema import Task
 from .naming import guess_sample
 
@@ -47,6 +48,14 @@ TYPE_PATTERNS = [
 ]
 
 
+# Methods of the Planer (extension field "Methode"). Resistance measurements keep their schema Messart;
+# everything else is Messart "Sonstiges" with the method as default title.
+METHODS = ["Widerstand", "XRD", "XRR", "RSM", "Rocking curve", "AFM", "MPMS", "TEM", "Ellipsometrie", "FIB",
+           "Wachstum", "Präparation", "Kontaktierung", "Sonstiges"]
+GROUP_PLAN_TITLE = "Messplan und Aufträge"          # shared plan entry for orders without a sample
+ORDER_TAG = "Auftrag"
+
+
 def classify(text: str) -> str | None:
     for t, rx in TYPE_PATTERNS:
         if rx.search(text or ""):
@@ -56,7 +65,9 @@ def classify(text: str) -> str | None:
 
 def task_label(t: Task) -> str:
     """What a task measures: the Messart, for 'Sonstiges' its title."""
-    return t.title if t.kind == "Sonstiges" and t.title else t.kind
+    if t.kind == "Sonstiges":
+        return t.title or t.method or t.kind
+    return t.kind
 
 
 def standard_task(meta: dict, name: str, sample: str, assignee: str, source: str) -> Task:
@@ -295,6 +306,62 @@ class Planner:
                     self.targets[key] = t
                 out.append(PlanSample(name, name, "film", key, str(e.get("userid", "")), title=title, entity=e))
         return out
+
+    # ------------------------------------------------------ group plan
+    def group_sample(self, create: bool = False) -> PlanSample | None:
+        """Shared plan entry for orders without a sample (e.g. "grow this sample next") and for projects.
+        Found by its title (cached in elabftw.json as "messplan_group_entry"); created on demand."""
+        ref = self.cfg.get("messplan_group_entry")
+        if not ref:
+            for e in self.client.get_json("experiments", q=GROUP_PLAN_TITLE, limit=50) or []:
+                if (e.get("title") or "").lower().startswith(GROUP_PLAN_TITLE.lower()):
+                    ref = {"kind": "experiments", "id": int(e["id"])}
+                    break
+        if not ref and create:
+            title = f"{GROUP_PLAN_TITLE} – Gruppe"
+            ref = {"kind": "experiments", "id": int(self.client.create_experiment(title, tags=["Messplan"]))}
+        if not ref:
+            return None
+        if self.cfg.get("messplan_group_entry") != ref:
+            self.cfg["messplan_group_entry"] = ref
+            cfg = elab.load_config()
+            cfg["messplan_group_entry"] = ref
+            elab.save_config(cfg)
+        key = (ref["kind"], int(ref["id"]))
+        t = self.target(key, fetch=key not in self.targets)
+        return PlanSample("(Gruppe: Aufträge & Projekte)", "", "group", key, t.entity.get("userid", ""),
+                          title=t.title or GROUP_PLAN_TITLE)
+
+    # ------------------------------------------------- labbook order
+    def order_html(self, t: Task, plan_url: str) -> str:
+        """German labbook text of an order (what to do, what to watch out for)."""
+        rows = [("Auftrag", task_label(t)), ("Methode", t.method), ("Probe", t.sample.split("|")[0]),
+                ("Projekt", t.project), ("Details / Konfiguration", t.x("Details")),
+                ("Worauf achten", t.x("Hinweise")), ("Priorität", t.priority), ("Frist", t.x("Frist")),
+                ("Temperatur (K)", t.temperature), ("Feld (T)", t.field), ("Winkel (°)", t.angle),
+                ("Frequenz (Hz)", t.frequency), ("Notiz", t.note)]
+        body = "".join(f"<tr><th style='text-align:left'>{escape(k)}</th><td>{escape(v).replace(chr(10), '<br>')}"
+                       f"</td></tr>" for k, v in rows if str(v or "").strip())
+        return (f"<h2>Auftrag {t.tid}: {escape(task_label(t))}</h2>"
+                f"<p>Von {escape(self.me().get('fullname', ''))} an {escape(self.user_name(t.assignee))}, "
+                f"{datetime.now():%d.%m.%Y}.</p><table border='1' cellpadding='4'>{body}</table>"
+                f"<p>Bitte Ergebnisse, Besonderheiten und Probleme als Kommentar oder in diesem Eintrag "
+                f"festhalten und den Status im Messplan auf „erledigt“ setzen: "
+                f"<a href='{escape(plan_url)}'>Messplan</a>.</p>")
+
+    def create_order(self, t: Task, plan_url: str) -> int:
+        """Labbook entry for an order to a colleague (visible to the team) plus a to-do step addressed to
+        the person. Returns the id of the new experiment."""
+        title = f"Auftrag {t.tid}: {task_label(t)}" + (f" – {t.sample_name()}" if t.sample_name() else "")
+        eid = self.client.create_experiment(title, tags=[ORDER_TAG])
+        self.client.patch("experiments", eid, {"body": self.order_html(t, plan_url)})
+        try:
+            todos.add(self.client, "experiments", f"{task_label(t)} ({t.tid})",
+                      {"kind": "experiments", "id": eid, "title": title}, deadline=t.x("Frist"),
+                      author=self.me().get("fullname", ""), to=self.user_name(t.assignee))
+        except Exception:
+            pass                      # the entry is the order; the step is a reminder only
+        return int(eid)
 
     # ---------------------------------------------------------- targets
     def target(self, key: tuple, fetch: bool = False) -> Target:
