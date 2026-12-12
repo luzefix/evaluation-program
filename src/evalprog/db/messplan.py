@@ -386,12 +386,15 @@ class Planner:
                            "teamgroups": []})
         self.client.patch("experiments", eid, {"canread": perm, "canwrite": perm})
 
-    def create_order(self, t: Task, plan_url: str, sample_ref: tuple | None = None) -> tuple[int, str]:
+    def create_order(self, t: Task, plan_url: str | None, sample_ref: tuple | None = None,
+                     as_sample: bool = False) -> tuple[int, str]:
         """Labbook entry for an order to a colleague plus a to-do step addressed to the person. Growth
         orders start from the thin-film template. Returns (id of the new experiment, warning or '')."""
         from . import labbook_config as lcfg
         warn = ""
         title = f"Order {t.tid}: {task_label(t)}" + (f" – {t.sample_name()}" if t.sample_name() else "")
+        if as_sample:                                  # the entry IS the new sample (named like it)
+            title = t.sample_name()
         tpl = None
         if t.method.lower() in GROWTH_METHODS:
             tpl = self.template_id(lcfg.THIN_FILM["template"])
@@ -399,6 +402,7 @@ class Planner:
                 warn = f"Template '{lcfg.THIN_FILM['template']}' not found: plain entry created. "
         eid = int(self.client.create_experiment(title, template=tpl, tags=[ORDER_TAG]))
         old = (self.client.entity("experiments", eid).get("body") or "") if tpl else ""
+        plan_url = plan_url or f"{self.client.cfg['url']}/experiments.php?mode=view&id={eid}"
         self.client.patch("experiments", eid, {"body": self.order_html(t, plan_url) + ("<hr>" + old if old else "")})
         for rid, _ in parse_resources(t.x("Ressourcen")):
             try:

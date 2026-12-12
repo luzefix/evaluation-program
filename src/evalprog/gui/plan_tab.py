@@ -862,6 +862,9 @@ class PlanTab(QWidget):
         if d.exec() != QDialog.Accepted:
             return False
         q, _ = d.result_task()
+        if q.method.lower() in messplan.GROWTH_METHODS and q.sample_name() and not any(
+                x.name.lower() == q.sample_name().lower() for x in self.samples if x.source != "group"):
+            return self._new_sample_entry(q, d.followups())
         tgt = self.tgt()
         q.n = schema.next_number(tgt.local)
         tgt.change(q, schema.ATTRS)
@@ -884,6 +887,40 @@ class PlanTab(QWidget):
         else:
             msg += " Not saved yet: 'Save to elabFTW'."
         self.lbl.setText(msg)
+        return True
+
+    def _new_sample_entry(self, q: Task, follow: list[str]) -> bool:
+        """Growth of a sample that does not exist yet: a new labbook entry from the thin-film template named
+        like the sample; the plan (this growth + the follow-up measurements) lives in that entry."""
+        if QMessageBox.question(self, "Planer", f"Create the labbook entry '{q.sample_name()}' from the "
+                                f"thin-film template (assigned to {self.planner.user_name(q.assignee)}, "
+                                f"{'private' if q.x('Privat') else 'visible to the team'}) and a to-do for "
+                                "that person?") != QMessageBox.Yes:
+            return False
+        try:
+            with _Wait():
+                eid, warn = self.planner.create_order(q, None, None, as_sample=True)
+                key = ("experiments", eid)
+                tgt = self.planner.target(key, fetch=True)
+                q.n = schema.next_number(tgt.local)
+                q.sample = q.sample_name()
+                q.set_x("Auftragseintrag", str(eid))
+                tgt.change(q, schema.ATTRS)
+                for name in follow:
+                    f = messplan.standard_task(tgt.local, name, q.sample, q.assignee, "manuell")
+                    f.set_x("Projekt", q.project)
+                    tgt.change(f, schema.ATTRS)
+                self.planner.save(tgt)
+        except Exception as exc:
+            show_error(self, "elabFTW", exc)
+            return False
+        s = messplan.PlanSample(q.sample, q.sample, "film", key, self.planner.userid(), title=tgt.title)
+        self.samples.append(s)
+        self._fill_samples()
+        self.lst.setCurrentRow(self.samples.index(s))
+        self.lbl.setText(f"New labbook entry #{eid} '{q.sample}' created with the plan." + (f" {warn}" if warn else ""))
+        if warn:
+            QMessageBox.warning(self, "Planer", warn)
         return True
 
     def _ask_method(self) -> str | None:
