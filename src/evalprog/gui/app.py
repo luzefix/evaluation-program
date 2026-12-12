@@ -114,6 +114,9 @@ class MainWindow(QMainWindow):
         if not os.environ.get("EVALPROG_SMOKE") and not os.environ.get("EVALPROG_NO_SYNC"):
             QTimer.singleShot(5000, self.auto_sync)
             self.sync_timer.start()
+            # elabFTW resources (chemicals for the precursor dialog): refresh the cache once per start
+            from evalprog.db import precursors
+            QTimer.singleShot(8000, lambda: precursors.refresh_in_background())
         # shared database: notice changes by others, drive lost / back, local copy, daily backup
         from .db_widgets import SharedWatch
         self.shared_watch = SharedWatch(lambda msg: self.statusBar().showMessage(msg, 60000))
