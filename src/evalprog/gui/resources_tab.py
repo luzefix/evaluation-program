@@ -1,25 +1,34 @@
-"""Resources tab: substrates and precursors from the elabFTW inventory (read only), with storage place,
-eLab quantity and an estimate of what is left after the growths in the sample database."""
+"""Resources tab: substrates and precursors from the elabFTW inventory, with storage place and quantity.
+
+Growths from :data:`evalprog.db.resources.BOOKING_START` on are subtracted in elabFTW automatically
+(precursor masses once weighed, one substrate per growth); transfers (terminating substrates), uses and
+deliveries are booked by hand. See :mod:`evalprog.db.bookings`."""
 
 from __future__ import annotations
 
 import os
+import threading
+from datetime import datetime
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                               QDoubleSpinBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
 
+from evalprog.db import bookings as B
 from evalprog.db import elab
 from evalprog.db import resources as R
 
-from .widgets import combo, info_label
+from .widgets import combo, info_label, settings, show_error
 
 SCOPES = ["Substrates + precursors", "Substrates", "Precursors (chemicals)", "All inventory"]
-COLS = ["Name", "Category", "Location", "eLab qty", "Unit", "eLab since", "Used since then", "Growths",
-        "Est. left", "CAS", "Status"]
+COLS = ["Name", "Category", "Location", "eLab qty", "Unit", "Not booked yet", "Growths", "Est. left",
+        "CAS", "Status"]
 LEVEL_COLOR = {"empty": QColor(245, 190, 190), "low": QColor(255, 225, 160)}
-USE_COLS = ["Sample", "Date", "Amount", "Slot", "counted"]
+USE_COLS = ["Sample", "Date", "Amount", "Slot", "Booking"]
+AUTO_KEY = "resources/auto_book"
 
 
 def _n(v, unit=""):
@@ -28,6 +37,13 @@ def _n(v, unit=""):
     if unit == R.PIECES or float(v).is_integer():
         return f"{v:.0f}"
     return f"{v:.3g}" if abs(v) < 100 else f"{v:.0f}"
+
+
+def _de(d: str) -> str:
+    try:
+        return datetime.strptime(d, "%Y-%m-%d").strftime("%d.%m.%Y")
+    except ValueError:
+        return d
 
 
 class _Item(QTableWidgetItem):
@@ -43,9 +59,107 @@ class _Item(QTableWidgetItem):
 
 
 class _Done(QObject):
-    done = Signal(object, object)
+    fetched = Signal(object, object)
+    booked = Signal(object, object, object)       # done texts, [(booking, error)], booked keys
 
 
+# ---------------------------------------------------------------- dialogs
+class ChangeDialog(QDialog):
+    """One dialog for the three manual changes: transfer, use, delivery."""
+
+    def __init__(self, mode: str, stock: list[R.StockItem], item: R.StockItem | None, places, parent=None):
+        super().__init__(parent)
+        self.mode, self.stock = mode, stock
+        self.setWindowTitle({"transfer": "Transfer substrates (e.g. terminate)", "use": "Book a use",
+                             "delivery": "New delivery"}[mode])
+        form = QFormLayout(self)
+        subs = [s for s in stock if s.kind == "substrate"]
+        pool = subs if mode == "transfer" else [s for s in stock if s.kind != "other"]
+        self.cb_item = QComboBox()
+        for s in pool:
+            self.cb_item.addItem(f"{s.title}  ({_n(s.quantity, s.unit)} {s.unit})", s.id)
+        if item is not None and self.cb_item.findData(item.id) >= 0:
+            self.cb_item.setCurrentIndex(self.cb_item.findData(item.id))
+        elif mode == "transfer":
+            for i, s in enumerate(pool):
+                if s.title.strip().lower() == "sto (001)":
+                    self.cb_item.setCurrentIndex(i)
+        form.addRow("From" if mode == "transfer" else "Resource", self.cb_item)
+        self.cb_dst = QComboBox()
+        if mode == "transfer":
+            for s in subs:
+                self.cb_dst.addItem(s.title, s.id)
+            src = self.item()
+            guess = next((s for s in subs if src and s.id != src.id and s.title.lower().startswith(
+                src.title.lower()) and "boe" in s.title.lower()), None)
+            if guess is not None:
+                self.cb_dst.setCurrentIndex(self.cb_dst.findData(guess.id))
+            form.addRow("To", self.cb_dst)
+        self.amount = QDoubleSpinBox()
+        self.amount.setRange(0, 1e6)
+        self.amount.setDecimals(0 if mode == "transfer" else 3)
+        self.amount.setValue(1)
+        self.unit = QComboBox()
+        self.unit.addItems([R.PIECES] if mode == "transfer" else [R.PIECES, "mg", "g", "kg", "mL", "L"])
+        self.cb_item.currentIndexChanged.connect(self._default_unit)
+        self._default_unit()
+        row = QHBoxLayout()
+        row.addWidget(self.amount, 1)
+        row.addWidget(self.unit)
+        form.addRow("Amount", row)
+        self.cb_place = QComboBox()
+        if mode == "delivery":
+            for sid, path in places:
+                self.cb_place.addItem(path, sid)
+            form.addRow("Storage place", self.cb_place)
+        self.note = QLineEdit()
+        self.note.setPlaceholderText("e.g. batch OD071, BOE 30 s" if mode == "transfer" else "optional")
+        form.addRow("Note", self.note)
+        form.addRow(info_label("This changes the quantity in elabFTW and leaves a comment on the resource."))
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Write to elabFTW")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        form.addRow(bb)
+
+    def item(self) -> R.StockItem | None:
+        iid = self.cb_item.currentData()
+        return next((s for s in self.stock if s.id == iid), None)
+
+    def dst(self) -> R.StockItem | None:
+        iid = self.cb_dst.currentData()
+        return next((s for s in self.stock if s.id == iid), None)
+
+    def _default_unit(self):
+        it = self.item()
+        if it is not None and it.unit and self.unit.findText(it.unit) >= 0:
+            self.unit.setCurrentText(it.unit)
+
+    def summary(self) -> str:
+        it, a, u, note = self.item(), self.amount.value(), self.unit.currentText(), self.note.text().strip()
+        if self.mode == "transfer":
+            return f"{a:g} pieces from {it.title} to {self.dst().title}" + (f" ({note})" if note else "")
+        if self.mode == "use":
+            return f"−{a:g} {u} from {it.title}" + (f" ({note})" if note else "")
+        return f"+{a:g} {u} of {it.title} into {self.cb_place.currentText()}" + (f" ({note})" if note else "")
+
+    def run(self, client: elab.Client) -> str:
+        it, a, u, note = self.item(), self.amount.value(), self.unit.currentText(), self.note.text().strip()
+        if it is None or a <= 0:
+            raise ValueError("Pick a resource and an amount above zero.")
+        if self.mode == "transfer":
+            dst = self.dst()
+            if dst is None or dst.id == it.id:
+                raise ValueError("Pick two different substrates.")
+            return "; ".join(B.transfer(client, it, dst, a, note))
+        if self.mode == "use":
+            if u not in (R.PIECES, *R.MASS_MG):
+                raise ValueError("Uses can be booked in pieces or in mg / g / kg.")
+            return "; ".join(B.use(client, it, a, u, note))
+        return B.deliver(client, it, a, u, int(self.cb_place.currentData()), note)
+
+
+# ---------------------------------------------------------------- the tab
 class ResourcesTab(QWidget):
     def __init__(self, db=None, parent=None):
         super().__init__(parent)
@@ -55,8 +169,14 @@ class ResourcesTab(QWidget):
         self.rows: list[R.Row] = []
         self._shown: list[R.Row] = []
         self._sig = _Done()
-        self._sig.done.connect(self._fetched)
+        self._sig.fetched.connect(self._fetched)
+        self._sig.booked.connect(self._booked)
         self._busy = False
+        self._booking = False
+        self._failed: set[str] = set()       # bookings that failed in this session: not retried
+        self.client_factory = B.writer        # tests replace it
+        # automatic booking: not in tests / smoke runs (they set these variables)
+        self.auto_allowed = not (os.environ.get("EVALPROG_SMOKE") or os.environ.get("EVALPROG_NO_SYNC"))
 
         lay = QVBoxLayout(self)
         bar = QHBoxLayout()
@@ -71,6 +191,20 @@ class ResourcesTab(QWidget):
             bar.addWidget(w)
         bar.setStretchFactor(self.search, 1)
         lay.addLayout(bar)
+        bar2 = QHBoxLayout()
+        self.b_transfer = QPushButton("Terminate / transfer substrates …")
+        self.b_use = QPushButton("Book a use …")
+        self.b_delivery = QPushButton("New delivery …")
+        self.b_book = QPushButton("Book growths now")
+        self.chk_auto = QCheckBox(f"Book new growths automatically (from {_de(R.BOOKING_START)})")
+        self.chk_auto.setChecked(str(settings().value(AUTO_KEY, "true")).lower() == "true")
+        self.chk_auto.setToolTip("Precursor masses (once weighed) and one substrate per growth entry dated on or "
+                                 "after the start are subtracted in elabFTW, each only once (marked by a "
+                                 "comment on the resource). Older growths are ignored.")
+        for w in (self.b_transfer, self.b_use, self.b_delivery, self.b_book, self.chk_auto):
+            bar2.addWidget(w)
+        bar2.addStretch(1)
+        lay.addLayout(bar2)
         self.status = info_label("")
         lay.addWidget(self.status)
 
@@ -101,32 +235,40 @@ class ResourcesTab(QWidget):
         split.setSizes([600, 220])
         lay.addWidget(split, 1)
         lay.addWidget(info_label(
-            "Read only: elabFTW stays the source. 'eLab qty' is what the containers say; 'Est. left' subtracts "
-            "the weighed precursor masses and one substrate per growth entry dated on or after the last change "
-            "of the quantity in elabFTW ('eLab since'). Correct the quantity in elabFTW when you take a new "
-            "bottle or count the substrates."))
+            f"elabFTW stays the source. 'eLab qty' is what the containers say. Growths from "
+            f"{_de(R.BOOKING_START)} on are subtracted there automatically (precursors once weighed, one "
+            "substrate per growth); 'Not booked yet' and 'Est. left' show what is still waiting. Older growths "
+            "are not counted. Every change leaves a comment on the resource in elabFTW."))
 
         self.scope.currentIndexChanged.connect(self.fill)
         self.search.textChanged.connect(self.fill)
         self.low_only.toggled.connect(self.fill)
         self.b_reload.clicked.connect(self.reload)
         self.b_open.clicked.connect(self.open_in_elab)
+        self.b_transfer.clicked.connect(lambda: self.change("transfer"))
+        self.b_use.clicked.connect(lambda: self.change("use"))
+        self.b_delivery.clicked.connect(lambda: self.change("delivery"))
+        self.b_book.clicked.connect(lambda: self.book_now(ask=True))
+        self.chk_auto.toggled.connect(lambda on: settings().setValue(AUTO_KEY, "true" if on else "false"))
         self.table.itemSelectionChanged.connect(self.show_uses)
         self.table.itemDoubleClicked.connect(lambda *_: self.open_in_elab())
+
+        # database changed (elabFTW sync, new sample): recompute and book new growths
+        self._db_timer = QTimer(self, singleShot=True, interval=3000)
+        self._db_timer.timeout.connect(self._db_changed)
+        try:
+            from .db_widgets import BUS
+            BUS.changed.connect(self._db_timer.start)
+        except Exception:
+            pass
 
         self.stock, fetched = R.load_cache()
         self._fetched_at = fetched
         self.recompute()
-        self._started = False
+        if not os.environ.get("EVALPROG_SMOKE") and not os.environ.get("EVALPROG_NO_SYNC"):
+            QTimer.singleShot(10000, self.reload)         # program start: inventory + automatic booking
 
     # ------------------------------------------------------------ data
-    def showEvent(self, ev):
-        super().showEvent(ev)
-        if not self._started:              # first time shown: refresh from eLab in the background
-            self._started = True
-            if not os.environ.get("EVALPROG_SMOKE") and not os.environ.get("EVALPROG_NO_SYNC"):
-                QTimer.singleShot(200, self.reload)
-
     def _database(self):
         if self._db is not None:
             return self._db()
@@ -154,19 +296,105 @@ class ResourcesTab(QWidget):
         self._busy = True
         self.b_reload.setEnabled(False)
         self.status.setText("Reading the inventory from elabFTW …")
-        R.refresh_in_background(lambda st, err: self._sig.done.emit(st, err))
+        R.refresh_in_background(lambda st, err: self._sig.fetched.emit(st, err))
 
-    def _fetched(self, stock, err):
+    def _fetched(self, stock, err, auto=True):
         self._busy = False
         self.b_reload.setEnabled(True)
         if err is not None:
             self.status.setText(f"elabFTW not reachable ({err}). Showing the cache"
                                 + (f" from {self._fetched_at}." if self._fetched_at else "."))
             return
-        from datetime import datetime
         self.stock = stock
         self._fetched_at = datetime.now().isoformat(timespec="seconds")
         self.recompute()
+        if auto:
+            self.book_now(ask=False)
+
+    def _db_changed(self):
+        self.recompute()
+        self.book_now(ask=False)
+
+    # ------------------------------------------------------------ booking
+    def pending(self) -> list[B.Booking]:
+        try:
+            todo = B.pending(self._database(), self.stock)
+        except Exception:
+            return []
+        return [b for b in todo if b.key not in self._failed]
+
+    def book_now(self, ask: bool = True):
+        """Subtract the pending growths in elabFTW (automatic: only if switched on)."""
+        if self._booking or self._busy or not self.stock:
+            return
+        if not ask and not (self.auto_allowed and self.chk_auto.isChecked()):
+            return
+        try:
+            if self._database().readonly:
+                return
+        except Exception:
+            return
+        todo = self.pending()
+        if not todo:
+            if ask:
+                QMessageBox.information(self, "Book growths", "Nothing to book: every growth from "
+                                        f"{_de(R.BOOKING_START)} on is booked in elabFTW.")
+            return
+        if ask:
+            lst = "\n".join("• " + b.text() for b in todo[:30]) + ("\n…" if len(todo) > 30 else "")
+            if QMessageBox.question(self, "Book growths", f"Subtract in elabFTW:\n\n{lst}") != QMessageBox.Yes:
+                return
+        try:
+            client = self.client_factory()
+        except Exception as exc:
+            self.status.setText(f"Booking not possible: {exc}")
+            return
+        self._booking = True
+        self.status.setText(f"Booking {len(todo)} growth(s) in elabFTW …")
+
+        def run():
+            try:
+                self._sig.booked.emit(*B.book_all(client, todo))
+            except Exception as exc:
+                self._sig.booked.emit([], [(None, str(exc))], [])
+
+        threading.Thread(target=run, name="elab-booking", daemon=True).start()
+
+    def _booked(self, done, errors, keys):
+        self._booking = False
+        for b, _err in errors:              # not retried in this session
+            if b is not None:
+                self._failed.add(b.key)
+        B.mark_booked(self.stock, keys)      # right away; the reload confirms it
+        msg = f"Booked {len(done)} growth(s) in elabFTW."
+        if errors:
+            msg += f" {len(errors)} failed: " + " | ".join(
+                (f"{b.text()}: {e}" if b is not None else e) for b, e in errors[:3])
+        self._after_booking_msg = msg
+        self.recompute()
+        if done:                           # show the new quantities (pending is empty, no booking loop)
+            self._busy = True
+            R.refresh_in_background(lambda st, err: self._sig.fetched.emit(st, err))
+
+    def change(self, mode: str):
+        if not self.stock:
+            QMessageBox.information(self, "Resources", "Load the inventory from elabFTW first.")
+            return
+        r = self._current()
+        places = sorted({(c.storage_id, c.location) for s in self.stock for c in s.containers if c.storage_id},
+                        key=lambda t: t[1].lower())
+        dlg = ChangeDialog(mode, self.stock, r.item if r else None, places, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        if QMessageBox.question(self, dlg.windowTitle(), f"Write to elabFTW?\n\n{dlg.summary()}") != QMessageBox.Yes:
+            return
+        try:
+            txt = dlg.run(self.client_factory())
+        except Exception as exc:
+            show_error(self, dlg.windowTitle(), exc)
+            return
+        self.status.setText(f"Written to elabFTW: {dlg.summary()}. {txt}")
+        self.reload()
 
     # ------------------------------------------------------------ view
     def _visible(self, r: R.Row) -> bool:
@@ -189,13 +417,13 @@ class ResourcesTab(QWidget):
         t.setRowCount(len(self._shown))
         for i, r in enumerate(self._shown):
             it, u = r.item, r.item.unit
-            vals = [it.title, it.category, "; ".join(it.locations) or "—", _n(it.quantity, u), u, it.since,
+            vals = [it.title, it.category, "; ".join(it.locations) or "—", _n(it.quantity, u), u,
                     _n(r.used, u) if r.n_used else "", str(r.n_used) if r.n_used else "",
                     _n(r.remaining, u), it.cas, it.status]
             for j, v in enumerate(vals):
                 cell = _Item(v)
-                if j in (3, 6, 7, 8):
-                    num = {3: it.quantity, 6: r.used, 7: r.n_used, 8: r.remaining}[j]
+                if j in (3, 5, 6, 7):
+                    num = {3: it.quantity, 5: r.used, 6: r.n_used, 7: r.remaining}[j]
                     if num is not None:
                         cell.setData(Qt.UserRole, float(num))
                     cell.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -203,8 +431,8 @@ class ResourcesTab(QWidget):
                 if r.level in LEVEL_COLOR:
                     cell.setBackground(LEVEL_COLOR[r.level])
                     cell.setForeground(QColor(0, 0, 0))
-                if j == 8 and r.level == "empty":
-                    cell.setToolTip("Below zero: the quantity in elabFTW is probably out of date.")
+                if j == 7 and r.level == "empty":
+                    cell.setToolTip("Zero or below: the quantity in elabFTW is probably out of date.")
                 elif j == 2 and not it.containers:
                     cell.setToolTip("No container in elabFTW: neither place nor quantity is known.")
                 t.setItem(i, j, cell)
@@ -214,8 +442,11 @@ class ResourcesTab(QWidget):
             t.setColumnWidth(j, min(t.columnWidth(j), 340))
         n_low = sum(r.level in ("low", "empty") for r in self._shown)
         src = f"elabFTW, read {self._fetched_at.replace('T', ' ')}" if self._fetched_at else "no data yet"
-        if not self._busy:
-            self.status.setText(f"{len(self._shown)} resources shown, {n_low} low or empty  ·  {src}")
+        if not self._busy and not self._booking:
+            extra = getattr(self, "_after_booking_msg", "")
+            self._after_booking_msg = ""
+            self.status.setText((extra + "  ·  " if extra else "") +
+                                f"{len(self._shown)} resources shown, {n_low} low or empty  ·  {src}")
         self.show_uses()
 
     def _current(self) -> R.Row | None:
@@ -228,14 +459,20 @@ class ResourcesTab(QWidget):
     def show_uses(self):
         r = self._current()
         uses = self.uses.get(r.item.id, []) if r else []
-        since = r.item.since if r else ""
         self.use_label.setText(f"Growths that used “{r.item.title}”" if r else
                                "Growths that used the selected resource")
         self.use_table.setRowCount(len(uses))
         for i, u in enumerate(uses):
             amount = "1 piece" if u.what == "substrate" else (f"{u.amount:g} mg" if u.amount else "mass missing")
-            counted = "yes" if (not since or (u.date and u.date >= since)) else "before eLab qty"
-            for j, v in enumerate([u.sample, u.date, amount, u.what, counted]):
+            if not R.counts(u):
+                state = f"before {_de(R.BOOKING_START)}: not counted"
+            elif R.booking_key(u.sample, u.what) in r.item.booked:
+                state = "booked in elabFTW"
+            elif u.what != "substrate" and not u.amount:
+                state = "waits for the weighed mass"
+            else:
+                state = "not booked yet"
+            for j, v in enumerate([u.sample, u.date, amount, u.what, state]):
                 self.use_table.setItem(i, j, QTableWidgetItem(v))
         self.use_table.resizeColumnsToContents()
 

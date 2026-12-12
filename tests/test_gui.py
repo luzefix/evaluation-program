@@ -799,15 +799,16 @@ def test_tem_tab(window, tmp_path):
 
 
 def test_resources_tab(window):
-    from test_resources import ITEMS, UNITS
+    import time
+    from test_resources import ITEMS, UNITS, FakeClient
     from evalprog.db import resources as R
     from evalprog.gui.db_widgets import current_db
     tab = window.resources
     db = current_db()
     db.ensure_sample("RES1", material="CIO", substrate="STO", orientation="(001)")
     db.set_params("RES1", {"Prec1": "Kupfer(II)-acetylacetonat", "Prec1 m": 15.7,
-                           "Substrate": "STO (001) BOE terminated", "elab: date": "2026-08-01"}, source="elabFTW")
-    tab._fetched(R.build(ITEMS, UNITS), None)
+                           "Substrate": "STO (001) BOE terminated", "elab: date": "2026-12-15"}, source="elabFTW")
+    tab._fetched(R.build(ITEMS, UNITS), None)            # automatic booking is off in tests
     window.sidebar.select("Resources")
     assert tab.table.rowCount() == 6                     # substrates + chemicals, not the PPMS
     tab.scope.setCurrentIndex(1)
@@ -817,12 +818,27 @@ def test_resources_tab(window):
     assert tab.table.rowCount() == 2
     tab.search.setText("")
     tab.low_only.setChecked(True)
-    names = {tab.table.item(i, 0).text() for i in range(tab.table.rowCount())}
-    assert names == {"STO (001) BOE terminated", "Kupfer(II)-acetylacetonat"}
-    tab.table.selectRow([tab.table.item(i, 0).text() for i in range(tab.table.rowCount())]
-                        .index("Kupfer(II)-acetylacetonat"))
-    assert "RES1" in {tab.use_table.item(i, 0).text() for i in range(tab.use_table.rowCount())}
+    names = [tab.table.item(i, 0).text() for i in range(tab.table.rowCount())]
+    assert set(names) == {"STO (001) BOE terminated", "Kupfer(II)-acetylacetonat"}
+    tab.table.selectRow(names.index("Kupfer(II)-acetylacetonat"))
+    states = {tab.use_table.item(i, 0).text(): tab.use_table.item(i, 4).text()
+              for i in range(tab.use_table.rowCount())}
+    assert states["RES1"] == "not booked yet"
     tab.low_only.setChecked(False)
+    # automatic booking with a fake elabFTW
+    fc = FakeClient(UNITS)
+    tab.client_factory = lambda: fc
+    tab.auto_allowed = True
+    tab.chk_auto.setChecked(True)
+    tab.book_now(ask=False)
+    t0 = time.time()
+    while tab._booking and time.time() - t0 < 10:
+        QApplication.processEvents()
+        time.sleep(0.02)
+    QApplication.processEvents()
+    assert any("RES1/substrate" in c for c in fc.comments.get(231, []))
+    assert any("RES1/Prec1" in c for c in fc.comments.get(241, []))
+    tab.auto_allowed = False
     tab._fetched(None, RuntimeError("offline"))          # keeps what is shown
     assert "not reachable" in tab.status.text() and tab.table.rowCount() == 6
 

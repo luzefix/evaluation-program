@@ -1,13 +1,14 @@
-"""Lab resources (substrates, precursors, ...) from the elabFTW inventory, read only.
+"""Lab resources (substrates, precursors, ...) from the elabFTW inventory.
 
 elabFTW keeps stock in *containers*: an item (resource) can sit in several storage places, each with
 a quantity and a unit (``GET /api/v2/storage_units`` lists all of them with the full storage path and the
-CAS number). The quantities are typed in by hand and rarely updated, so this module also estimates
-what is left: the eLab quantity minus what the growth entries in the sample database used since the
-quantity was last changed in eLab (weighed precursor masses, one substrate piece per sample).
+CAS number). Growths dated on or after :data:`BOOKING_START` are subtracted from these containers in
+elabFTW (see :mod:`evalprog.db.bookings`); each booking leaves a comment ``[evalprog booking SAMPLE/SLOT]``
+on the resource, which is how a booking is recognised and never done twice. Growths before
+:data:`BOOKING_START` are ignored.
 
-eLab stays the source of truth. Nothing here writes to eLab; the inventory is cached in
-``~/.evaluation_program/elab_inventory.json`` so the tab works offline.
+eLab stays the source of truth; the inventory is cached in ``~/.evaluation_program/elab_inventory.json``
+so the tab works offline.
 """
 
 from __future__ import annotations
@@ -33,6 +34,14 @@ LOW_FRACTION = 0.2
 MASS_MG = {"mg": 1.0, "g": 1000.0, "kg": 1e6}
 
 RE_PREC = re.compile(r"^(?:(L\d+|cap) )?Prec(\d+)$")
+# growths from this date on are booked (subtracted in elabFTW); older ones are ignored
+BOOKING_START = "2026-12-14"
+BOOKING_TAG = "evalprog booking"
+RE_BOOKED = re.compile(r"\[" + BOOKING_TAG + r" ([^\]]+)\]")
+
+
+def booking_key(sample: str, slot: str) -> str:
+    return f"{sample}/{slot}"
 
 
 # ------------------------------------------------------------------ model
@@ -44,6 +53,7 @@ class Container:
     location: str
     created: str = ""
     modified: str = ""
+    storage_id: int = 0
 
 
 @dataclass
@@ -54,6 +64,7 @@ class StockItem:
     status: str = ""
     cas: str = ""
     containers: list[Container] = field(default_factory=list)
+    booked: list[str] = field(default_factory=list)     # booking keys found in the comments
 
     @property
     def kind(self) -> str:
@@ -141,8 +152,16 @@ def build(items: list[dict], units: list[dict]) -> list[StockItem]:
         seen.add((iid, cid))
         si.containers.append(Container(int(cid or 0), _f(u.get("qty_stored")), _unit(u.get("qty_unit")),
                                        (u.get("full_path") or u.get("storage_name") or "").strip(),
-                                       u.get("created_at") or "", u.get("modified_at") or ""))
+                                       u.get("created_at") or "", u.get("modified_at") or "",
+                                       int(u.get("storage_id") or 0)))
     return sorted(out.values(), key=lambda s: (s.category.lower(), s.title.lower()))
+
+
+def booked_keys(comments) -> list[str]:
+    out = []
+    for c in comments or []:
+        out += RE_BOOKED.findall(str(c.get("comment") or ""))
+    return out
 
 
 def fetch(client: elab.Client) -> list[StockItem]:
@@ -151,7 +170,14 @@ def fetch(client: elab.Client) -> list[StockItem]:
         units = client.get_json("storage_units")
     except Exception:                       # elabFTW < 5.1: no inventory
         units = []
-    return build(items, units if isinstance(units, list) else [])
+    stock = build(items, units if isinstance(units, list) else [])
+    for s in stock:                         # bookings already done (comments of substrates and chemicals)
+        if s.kind != "other":
+            try:
+                s.booked = booked_keys(client.get_json(f"items/{s.id}/comments"))
+            except Exception:
+                pass
+    return stock
 
 
 # ------------------------------------------------------------------ cache
@@ -293,15 +319,29 @@ def usage(db, stock: list[StockItem]) -> dict[int, list[Use]]:
 @dataclass
 class Row:
     item: StockItem
-    used: float | None          # in the item's unit, since item.since
+    used: float | None          # pending: counted uses not booked in eLab yet (item unit)
     n_used: int
     remaining: float | None
     level: str                  # 'ok', 'low', 'empty', 'unknown'
 
 
+def counts(u: Use, start: str = None) -> bool:
+    """Is this use after the start of booking (older growths are ignored)?"""
+    return bool(u.date) and u.date >= (start or BOOKING_START)
+
+
+def to_unit(amount: float, what: str, unit: str) -> float | None:
+    """A use (mg, or pieces for a substrate) in the unit of a container."""
+    if what == "substrate":
+        return amount if unit == PIECES else None
+    if unit in MASS_MG:
+        return amount / MASS_MG[unit]
+    return None
+
+
 def _used_in_unit(item: StockItem, uses: list[Use]) -> tuple[float | None, int]:
-    since = item.since
-    new = [u for u in uses if not since or (u.date and u.date >= since)]
+    """Uses that count but are not booked in eLab yet ('pending'), in the item's unit."""
+    new = [u for u in uses if counts(u) and booking_key(u.sample, u.what) not in item.booked]
     if not new:
         return 0.0, 0
     if item.kind == "substrate" or item.unit == PIECES:
