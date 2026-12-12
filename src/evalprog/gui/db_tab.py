@@ -22,6 +22,7 @@ from evalprog.db.store import BASE_COLUMNS, SAMPLE_TYPES, TECHNIQUES, ConflictEr
 from .db_widgets import BUS, archive_root, current_db, db_path, db_status
 from .widgets import PlotWidget, combo, fmt, group, hbox, info_label, scroll_panel, settings, show_error, spin
 
+PRECURSOR_COL = "precursors"
 OPS = ["=", "≠", "<", "≤", ">", "≥", "contains", "is set", "is empty"]
 NORMALISE = ["none", "max = 1", "min-max", "at x (value below)"]
 COLORS = ["tab:blue", "tab:red", "tab:green", "tab:purple", "tab:orange", "tab:brown", "tab:pink",
@@ -583,8 +584,14 @@ class DatabaseTab(QWidget):
         b_cfg.clicked.connect(self.on_elab_settings)
         b_imp = QPushButton("Import elabFTW JSON export …")
         b_imp.clicked.connect(self.on_import_json)
+        b_prec = QPushButton("Precursors of sample …")
+        b_prec.setToolTip("Enter missing precursors (chemical from the elabFTW resources) and weighed masses "
+                          "into the elabFTW entry of the selected sample. Double-click a cell of the "
+                          "'precursors' column does the same.")
+        b_prec.clicked.connect(self.on_precursors)
         self.lbl_sync = info_label("")
-        lay.addWidget(group("elabFTW (synthesis parameters)", [hbox(b_sync, b_cfg), b_imp, self.lbl_sync]))
+        lay.addWidget(group("elabFTW (synthesis parameters)", [hbox(b_sync, b_cfg), b_imp, b_prec,
+                                                                self.lbl_sync]))
 
         self.model = FrameModel()
         self.view = QTableView()
@@ -595,7 +602,7 @@ class DatabaseTab(QWidget):
         self.view.setAlternatingRowColors(True)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.view.horizontalHeader().setSectionsMovable(True)
-        self.view.doubleClicked.connect(lambda *_: self.on_edit_sample())
+        self.view.doubleClicked.connect(self._on_double_click)
         self.view.selectionModel().selectionChanged.connect(self._update_curve_names)
         self.lbl_count = QLabel("")
         self.plot = PlotWidget(figsize=(8, 5))
@@ -619,6 +626,7 @@ class DatabaseTab(QWidget):
         try:
             db = current_db()
             self.full = db.table()
+            self._add_precursor_status(db)
             where = getattr(db, "shared_path", None) or db.path
             self.lbl_db.setText(f"{where}<br>{db_status(db)}<br>{len(db.sample_names())} samples, "
                                 f"{len(self.full)} measurements")
@@ -856,6 +864,51 @@ class DatabaseTab(QWidget):
             QMessageBox.information(self, what, "Select a row first.")
             return None
         return sel.iloc[0]
+
+    # ------------------------------------------------------- precursors
+    def _add_precursor_status(self, db):
+        """Column 'precursors': 'complete' / 'missing: ...' for samples from elabFTW."""
+        from evalprog.db import precursors
+        try:
+            st = precursors.status_by_sample(db)
+        except Exception:
+            return
+        if not st or self.full.empty:
+            return
+        attrs = dict(self.full.attrs)
+        self.full[PRECURSOR_COL] = self.full["sample"].map(st)     # appended: base columns keep their place
+        attrs["syn_key"] = [PRECURSOR_COL] + list(attrs.get("syn_key", []))   # shown by default
+        self.full.attrs.update(attrs)
+
+    def _on_double_click(self, index):
+        col = str(self.model.df.columns[index.column()]) if index.isValid() else ""
+        if col == PRECURSOR_COL:
+            self.on_precursors()
+        else:
+            self.on_edit_sample()
+
+    def on_precursors(self):
+        from .precursor_dialog import open_for
+        db = current_db()
+        sel = self.selected_rows()
+        name = str(sel.iloc[0]["sample"]) if len(sel) else ""
+        if not name:
+            st = {}
+            try:
+                from evalprog.db import precursors
+                st = precursors.status_by_sample(db)
+            except Exception:
+                pass
+            names = sorted(st, key=lambda n: (st[n] == "complete", n))
+            if not names:
+                QMessageBox.information(self, "Precursors", "No samples from elabFTW in the database (sync first).")
+                return
+            items = [f"{n}  —  {st[n]}" for n in names]
+            item, ok = QInputDialog.getItem(self, "Precursors", "Sample:", items, 0, False)
+            if not ok:
+                return
+            name = names[items.index(item)]
+        open_for(self, db, name)
 
     def on_edit_sample(self):
         r = self._one("Edit sample")

@@ -647,3 +647,61 @@ def test_help_for_every_page(window):
     assert "Help" in dlg.windowTitle()
     dlg.close()
     window.tabs.setCurrentIndex(0)
+
+
+def test_precursor_dialog(window, tmp_path, monkeypatch):
+    """Database column 'precursors' and the dialog writing into a fake elabFTW entry."""
+    import json as _json
+
+    from evalprog.db import elab, elab_users
+    from evalprog.db import precursors as P
+    from evalprog.db.store import Measurement
+    from evalprog.gui import precursor_dialog as pd_mod
+    from evalprog.gui.db_tab import PRECURSOR_COL
+    from evalprog.gui.db_widgets import current_db
+    from test_precursors import BODY
+
+    db = current_db()
+    ent = {"id": 872, "title": "LSCO77_LSAO", "body": BODY, "category_title": "Thin Film Growth",
+           "modified_at": "t0", "locked": 0, "items_links": []}
+    elab.apply_entry(db, elab.entry_from_entity(ent))
+    db.save_measurement(Measurement(sample="LSCO77", technique="XRD", raw_path=str(tmp_path / "x.xy")))
+    tab = window.database
+    tab.reload()
+    assert tab.full.loc[tab.full["sample"] == "LSCO77", PRECURSOR_COL].iloc[0] == "missing: Prec2 m"
+
+    calls = []
+
+    class Fake:
+        def _get(self, path, **_):
+            return dict(ent)
+
+        def _request(self, method, path, data=None, ctype=None):
+            calls.append((method, path))
+            if method == "PATCH":
+                ent["body"] = _json.loads(data)["body"]
+                ent["modified_at"] = "t1"
+            return 200, {}, ""
+
+    monkeypatch.setattr(elab_users, "client_for", lambda user: Fake())
+    monkeypatch.setattr(elab_users.Users, "names", lambda self: ["tester"])
+    monkeypatch.setattr(elab_users.Users, "save", lambda self: None)
+    monkeypatch.setattr(P, "load_cache", lambda path=None: ([P.Resource(224, "Strontium (II) acetylacetonate",
+                                                                         "Chemicals")], "today"))
+    monkeypatch.setattr(pd_mod.QMessageBox, "question", lambda *a, **k: pd_mod.QMessageBox.Yes)
+    monkeypatch.setattr(pd_mod.QMessageBox, "information", lambda *a, **k: None)
+    dlg = pd_mod.PrecursorDialog(db, "LSCO77", window)
+    keys = [s.key for s, *_ in dlg._editors]
+    assert keys == ["Prec1", "Prec2", "Prec3"]           # capping layer unused -> hidden
+    s3, cb3, ed3 = dlg._editors[2]
+    cb3.setCurrentIndex(1)
+    ed3.setText("5,2")
+    dlg._editors[1][2].setText("74.6")
+    assert not dlg._editors[0][2].isEnabled()           # filled mass is not editable
+    dlg.on_write(dry=False)
+    assert [m for m, _ in calls] == ["PATCH", "POST"]
+    tab.reload()
+    assert tab.full.loc[tab.full["sample"] == "LSCO77", PRECURSOR_COL].iloc[0] == "complete"
+    p = db.get_params("LSCO77").set_index("key")
+    assert float(p.loc["Prec3 m", "value"]) == 5.2
+    dlg.close()
