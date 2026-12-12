@@ -809,6 +809,7 @@ def test_resources_tab(window):
     db.set_params("RES1", {"Prec1": "Kupfer(II)-acetylacetonat", "Prec1 m": 15.7,
                            "Substrate": "STO (001) BOE terminated", "elab: date": "2026-12-15"}, source="elabFTW")
     tab._fetched(R.build(ITEMS, UNITS), None)            # automatic booking is off in tests
+    assert len(R.load_from_db(db)[0]) == len(ITEMS)       # kept in the (shared) database
     window.sidebar.select("Resources")
     assert tab.table.rowCount() == 6                     # substrates + chemicals, not the PPMS
     tab.scope.setCurrentIndex(1)
