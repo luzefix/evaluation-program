@@ -81,6 +81,8 @@ def si(values, unit: str):
             break
     if base == "m" and p in ("k", "M", "G"):
         step, p = 1.0, ""
+    if base == "m" and p == "p":                     # film thickness / roughness: 0.4 nm, not 400 pm
+        step, p = 1e-9, "n"
     return [v * f / step if _is_num(v) else v for v in values], p + base
 
 
@@ -128,6 +130,7 @@ class Row:
     day: str = ""                                   # JJJJ-MM-TT of the measurement
     summary: dict = field(default_factory=dict)     # column of the thin-film summary table -> [(label, text)]
     placed: str = ""                                # where the row went (set when written)
+    key: list = field(default_factory=list)         # main results 'name = value unit' (KEY_RESULTS)
 
     @property
     def section(self) -> str:
@@ -219,8 +222,8 @@ def params_of(technique: str, ms) -> list:
     return out
 
 
-def _results_of_one(technique: str, m, prefix: str) -> list:
-    pats = cfg.technique(technique)["results"]
+def _results_of_one(technique: str, m, prefix: str, pats=None) -> list:
+    pats = cfg.technique(technique)["results"] if pats is None else pats
     hide = set(cfg.technique(technique).get("hide") or ())
     have = {(r.key, r.label) for r in m.results}
 
@@ -277,22 +280,52 @@ def build_row(technique: str, ms, title: str, note: str = "", user: str = "", da
                results=results_of(technique, ms) if with_results else [], note=note, user=user,
                data=list(dict.fromkeys(str(d) for d in data if d)), figures=list(figures),
                ref=ref or new_ref(when), when=when, day=day_of(ms, when.date()),
-               summary=summary_of(technique, tech_ms))
+               summary=summary_of(technique, tech_ms),
+               key=key_lines(technique, tech_ms) if with_results else [])
 
 
 def summary_of(technique: str, ms) -> dict:
     """Values for the summary table of the thin-film template: column -> [(label, text)]."""
     out: dict = {}
-    for pat, col in cfg.THIN_FILM["summary"].get(technique, []):
+    for rule in cfg.THIN_FILM["summary"].get(technique, []):
+        pat, col, unit = (tuple(rule) + (None,))[:3]
         for m in ms:
             have = {(r.key, r.label) for r in m.results}
             for r in m.results:
                 if not _match(r.key, pat) or not _is_num(r.value):
                     continue
+                if unit is not None and (r.unit or "") != unit:
+                    continue
                 if r.label and "(" in r.label and (r.key, r.label.split(" (")[0]) in have:
                     continue                    # single reflection; the mean is used
                 out.setdefault(col, []).append((r.label, value_error(r.value, r.error)))
     return out
+
+
+def key_results(technique: str, ms) -> list:
+    """(name, value text, unit) of the main results (``labbook_config.KEY_RESULTS``) of the
+    measurements of ``technique``; [] for a technique without key results."""
+    pats = cfg.KEY_RESULTS.get(technique)
+    if not pats:
+        return []
+    ms = [m for m in ms if (m.technique or technique) == technique]
+    out = []
+    for m in ms:
+        prefix = ""
+        if len(ms) > 1:
+            lab = m.label or (Path(str(m.raw_path)).stem if m.raw_path else "")
+            prefix = f"{lab}: " if lab else ""
+        out += [r for r in _results_of_one(technique, m, prefix, pats) if _is_num_text(r[1])]
+    return out
+
+
+def _is_num_text(text: str) -> bool:
+    return bool(re.match(r"^\(?[-+−]?\d", str(text).strip()))
+
+
+def key_lines(technique: str, ms) -> list:
+    """Key results as short lines 'name = value unit' (plot label, left cell of a thin-film entry)."""
+    return [f"{n} = {t}" + (f" {u}" if u else "") for n, t, u in key_results(technique, ms)]
 
 
 # ------------------------------------------------------------------ HTML
@@ -488,8 +521,9 @@ def _slot_re(label: str):
     return re.compile(rf"(?<![\w(]){re.escape(label)}(?![\w)])", re.I)
 
 
-def find_slot(body: str, label: str):
-    """(start, end) of the right cell of the row of method ``label`` in the characterisation table."""
+def find_slot(body: str, label: str, left: bool = False):
+    """(start, end) of the right cell (``left``: the left cell) of the row of method ``label``
+    in the characterisation table."""
     t = find_char_table(body)
     if t is None:
         return None
@@ -497,8 +531,18 @@ def find_slot(body: str, label: str):
     for rs, re_ in _top_rows(body, *t):
         cells = _top_cells(body, rs, re_)
         if len(cells) >= 2 and pat.search(_text(body[cells[0][0]:cells[0][1]])):
-            return cells[1]
+            return cells[0] if left else cells[1]
     return None
+
+
+def key_html(row: Row) -> str:
+    """Main results of an export for the left cell of its method row (thin-film entry)."""
+    if not row.key:
+        return ""
+    when = row.when or datetime.now()
+    lines = "<br />".join(_esc(x) for x in row.key)
+    return (f"<p><strong>{when:%Y-%m-%d}</strong><br />{lines}<br />"
+            f"<span style=\"font-size: 70%; color: #888888;\">Ref: {_esc(row.ref)}</span></p>")
 
 
 def _empty_slot_row(label: str) -> str:
@@ -568,6 +612,10 @@ def insert_thin_film(body: str, label: str, row: Row, template_table: str | None
     An export with the same Ref is replaced; text written by hand stays as it is."""
     body = remove_ref(body or "", row.ref) if row.ref else (body or "")
     body = ensure_slot(body, label, template_table)
+    key = key_html(row)
+    if key:                                          # main results under the method name (left cell)
+        ls, le = find_slot(body, label, left=True)
+        body = body[:le - len("</td>")] + key + body[le - len("</td>"):]
     cs, ce = find_slot(body, label)
     overview, detail = thin_film_html(row)
     det = None

@@ -207,10 +207,12 @@ def _sample_info(db: Database, sample: str) -> bytes:
     out = io.StringIO()
     w = csv.writer(out, lineterminator="\n")
     w.writerow(["field", "value", "unit", "source"])
-    for k in ("name", "sample_type", "material", "substrate", "orientation", "thickness_nm", "parent",
-              "series", "notes", "elab_kind", "elab_id"):
+    from .store import CHAR_FIELDS
+    for k in ("name", "sample_type", "material", "substrate", "orientation", "thickness_nm", *CHAR_FIELDS,
+              "parent", "series", "notes", "elab_kind", "elab_id"):
         if s.get(k) not in (None, ""):
-            w.writerow([k, s[k], "nm" if k == "thickness_nm" else "", "sample"])
+            unit = "nm" if k == "thickness_nm" else "Å" if k.startswith("bulk_") else ""
+            w.writerow([k, s[k], unit, "sample"])
     for _, r in db.get_params(sample).iterrows():
         w.writerow([r["key"], r["value"], r["unit"] or "", r["source"]])
     return out.getvalue().encode("utf-8-sig")

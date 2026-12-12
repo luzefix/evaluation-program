@@ -219,7 +219,8 @@ class XRRTab(QWidget):
         b_save.clicked.connect(self.on_save)
         self.export = ExportGroup(self._out_folder, [b_save])
         lay.addWidget(self.export.group)
-        self.db = SaveToDB("XRR", self.db_record, self, figure=lambda: self.plot.figure)
+        self.db = SaveToDB("XRR", self.db_record, self, figure=lambda: self.plot.figure,
+                           main_axes=lambda: self.plot.figure.axes[0] if self.plot.figure.axes else None)
         lay.addWidget(self.db.group)
 
         # right side
@@ -848,7 +849,12 @@ class XRRTab(QWidget):
                 key = {"d": "thickness", "rho": "density", "sigma": "roughness"}[p]
                 res.append(Result(key, float(v * k), float(e * k) if e is not None and np.isfinite(e) else None,
                                   unit, L.name))
-        res.append(Result("total thickness", sum(L.d for L in self.model.layers[:-1]) / 10, None, "nm"))
+        films = self.model.layers[:-1]
+        errs = [self.errors.get(f"{L.name}.d") for L in films]
+        tot_err = (float(np.sqrt(sum(e * e for e in errs))) / 10
+                   if films and all(e is not None and np.isfinite(e) for e in errs) else None)
+        # film thickness of the sample (sum of the film layers): also goes into the thin-film summary table
+        res.append(Result("total thickness", sum(L.d for L in films) / 10, tot_err, "nm"))
         if self.kiessig:
             res.append(Result("Kiessig thickness", self.kiessig[0] / 10, self.kiessig[1] / 10, "nm"))
         if getattr(self, "last_fit", None) is not None:
