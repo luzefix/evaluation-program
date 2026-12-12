@@ -24,11 +24,13 @@ def per_sample(df: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for sample, g in df.groupby("sample", sort=False):
         first = g.iloc[0]
+        meas = g[g["id"].notna()]          # samples without measurements: one row with empty id
         row = {"sample": sample, "sample_type": first["sample_type"], "material": first["material"],
                "substrate": first["substrate"], "orientation": first["orientation"],
                "thickness_nm": first["thickness_nm"],
-               **{c: first[c] for c in CHARACTERIZATION if c in g.columns}, "measurements": len(g),
-               "techniques": ", ".join(sorted(g["technique"].unique())), "ids": list(g["id"])}
+               **{c: first[c] for c in CHARACTERIZATION if c in g.columns}, "measurements": len(meas),
+               "techniques": ", ".join(sorted(meas["technique"].dropna().unique())),
+               "ids": [int(i) for i in meas["id"]]}
         for c in res_cols + syn_cols:
             s = g[c].dropna()
             if len(s):

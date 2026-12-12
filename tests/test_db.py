@@ -326,3 +326,17 @@ def test_parser_change_forces_resync(tmp_path, monkeypatch):
     assert elab.due(db)
     rep = elab.sync(db, cfg=cfg, log=None)
     assert rep.updated == ["CIO41"] and db.get_meta("elab_parser") == elab.PARSER_VERSION
+
+
+def test_table_all_samples(tmp_path):
+    from evalprog.db.overview import per_sample
+    db = Database(tmp_path / "t.sqlite")
+    e = {"id": 1, "title": "CIO42_STO(001)", "body": BODY, "category_title": "Thin Film Growth", "modified_at": "x"}
+    elab.apply_entry(db, elab.entry_from_entity(e))          # lab-book sample, no measurement
+    db.save_measurement(Measurement(sample="CIO9", technique="XRD", raw_path="a.xy"))
+    assert list(db.table()["sample"]) == ["CIO9"]
+    t = db.table(all_samples=True)
+    assert sorted(t["sample"]) == ["CIO42", "CIO9"] and t["id"].isna().sum() == 1
+    ps = per_sample(t).set_index("sample")
+    assert ps.loc["CIO42", "measurements"] == 0 and ps.loc["CIO42", "ids"] == []
+    assert ps.loc["CIO42", "syn: T_Dep (°C)"] == 720 and ps.loc["CIO9", "measurements"] == 1
