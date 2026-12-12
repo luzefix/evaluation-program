@@ -172,6 +172,66 @@ def save_canvas(fig, path, dpi: int, size=None, **kw) -> Path:
     return path
 
 
+def save_main_axes(fig, ax, path, dpi: int, lines=(), size=None, **kw) -> Path:
+    """Save only the main panel ``ax`` of a figure shown in the GUI (other panels such as zoom,
+    residual or derivative plots are hidden for the export), optionally with the text ``lines``
+    (key results) as a label in the panel. The on-screen figure is restored afterwards."""
+    from matplotlib.legend import Legend
+    from matplotlib.lines import Line2D
+    spec = ax.get_subplotspec()
+    keep = [a for a in fig.axes if a is ax or (spec is not None and a.get_subplotspec() == spec)]
+    others = [(a, a.get_visible()) for a in fig.axes if a not in keep]
+    specs = [(a, a.get_subplotspec()) for a in keep]
+    tick = [t.label1.get_visible() for t in ax.xaxis.get_major_ticks()[:1]]
+    xlabel = ax.get_xlabel()
+    label = hidden_leg = None
+    try:
+        if others and spec is not None:
+            full = fig.add_gridspec(1, 1)[0]
+            for a in keep:
+                a.set_subplotspec(full)
+            for a, _ in others:
+                a.set_visible(False)
+            ax.tick_params(axis="x", labelbottom=True)
+            if not xlabel:      # x label shown only under the lowest panel: take it from there
+                below = [a.get_xlabel() for a, _ in others if a.get_xlabel()
+                         and a in ax.get_shared_x_axes().get_siblings(ax)]
+                if below:
+                    ax.set_xlabel(below[-1])
+        lines = [str(x) for x in lines if x]
+        if lines:
+            handles = [Line2D([], [], ls="none") for _ in lines]
+            old_leg = ax.get_legend()
+            if old_leg is not None and old_leg.get_visible():
+                # one box: the curve legend of the panel with the key results below it
+                old_h = list(getattr(old_leg, "legend_handles", None) or old_leg.legendHandles)
+                old_t = [t.get_text() for t in old_leg.get_texts()]
+                label = Legend(ax, old_h + handles, old_t + lines, loc=old_leg._loc,
+                               fontsize="small", framealpha=0.85)
+                old_leg.set_visible(False)
+                hidden_leg = old_leg
+            else:
+                label = Legend(ax, handles, lines, loc="best", handlelength=0, handletextpad=0,
+                               fontsize="small", framealpha=0.85)
+            ax.add_artist(label)
+        return save_canvas(fig, path, dpi, size=size or EXPORT_SIZE, **kw)
+    finally:
+        if label is not None:
+            label.remove()
+        if hidden_leg is not None:
+            hidden_leg.set_visible(True)
+        for a, sp in specs:
+            if sp is not None:
+                a.set_subplotspec(sp)
+        for a, vis in others:
+            a.set_visible(vis)
+        if tick:
+            ax.tick_params(axis="x", labelbottom=tick[0])
+        ax.set_xlabel(xlabel)
+        if fig.canvas is not None:
+            fig.canvas.draw_idle()
+
+
 def save_figure(path: Path, dpi: int, draw, *args, figsize=None, **kw):
     """Draw ``draw(fig, *args, **kw)`` into an off-screen figure and save it; the size is
     ``figsize`` or, by default, :func:`export_size` of the drawn layout."""

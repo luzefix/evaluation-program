@@ -99,7 +99,8 @@ class RTTab(QWidget):
         self.export = ExportGroup(self._out_folder, [self.btn_save_data, self.btn_save_res, self.btn_save_fig])
         self.grp_export = self.export.group
         lay.addWidget(self.grp_export)
-        self.db = SaveToDB("R(T)", self.db_record, self, figure=self._current_figure)
+        self.db = SaveToDB("R(T)", self.db_record, self, figure=self._current_figure,
+                           main_axes=lambda: self.ax1)
         self.ed_name = self.db.ed_sample          # sample name (used for file names and the table)
         lay.addWidget(self.db.group)
         self.analysed = {}     # (dataset, channel) -> {"values": {...}, "mode": str, "branch": str}
