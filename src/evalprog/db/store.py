@@ -39,8 +39,13 @@ SAMPLE_TYPES = ["thin film", "bulk crystal", "lamella", "powder", "other"]
 TECHNIQUES = ["XRD", "XRC", "RSM", "R(T)", "R(H)", "AFM", "MPMS", "Noise", "Relaxation", "f-Scan", "other"]
 
 # sample columns that the GUI exposes; film-specific ones are optional (NULL)
+# characterization of a sample (structure; bulk literature lattice parameters in Angstrom);
+# empty fields are shown with the defaults of materials/data/structures.json
+CHAR_FIELDS = ["structure_type", "crystal_system", "space_group", "bulk_a", "bulk_b", "bulk_c",
+               "growth_method", "cap_layer"]
+CHAR_TYPES = {"bulk_a": "REAL", "bulk_b": "REAL", "bulk_c": "REAL"}
 SAMPLE_FIELDS = ["name", "sample_type", "material", "substrate", "orientation", "thickness_nm",
-                 "parent", "notes", "series"]
+                 "parent", "notes", "series"] + CHAR_FIELDS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS samples (
@@ -54,6 +59,14 @@ CREATE TABLE IF NOT EXISTS samples (
     parent       TEXT,
     notes        TEXT,
     series       TEXT,
+    structure_type TEXT,
+    crystal_system TEXT,
+    space_group  TEXT,
+    bulk_a       REAL,
+    bulk_b       REAL,
+    bulk_c       REAL,
+    growth_method TEXT,
+    cap_layer    TEXT,
     elab_kind    TEXT,
     elab_id      INTEGER,
     elab_modified TEXT,
@@ -116,7 +129,10 @@ CREATE INDEX IF NOT EXISTS ix_res_key ON results(key);
 # version of the table layout; a program that finds a newer one opens the database read-only
 SCHEMA_VERSION = 2
 # columns added after the first version: (table, column, type)
-_ADDED = [("samples", "series", "TEXT"), ("samples", "updated_by", "TEXT"), ("measurements", "saved_by", "TEXT")]
+# Adding columns keeps the schema version: programs of older versions ignore them and can
+# still write (they name the columns they insert). A copy of the file is made before.
+_ADDED = [("samples", "series", "TEXT"), ("samples", "updated_by", "TEXT"), ("measurements", "saved_by", "TEXT")] + \
+    [("samples", c, CHAR_TYPES.get(c, "TEXT")) for c in CHAR_FIELDS]
 
 
 class ReadOnlyError(RuntimeError):
@@ -160,8 +176,11 @@ def _ro_uri(path) -> str:
     return ("file:" + "//" + p if p.startswith("//") else "file:///" + p) + "?mode=ro"
 
 
+# computed from material, substrate and orientation (materials database)
+MISMATCH_COLUMN = "mismatch (%)"
 BASE_COLUMNS = ["id", "sample", "sample_type", "technique", "label", "measured_at", "saved_at",
-                "material", "substrate", "orientation", "thickness_nm", "raw_path", "files"]
+                "material", "substrate", "orientation", "thickness_nm"] + CHAR_FIELDS + \
+               [MISMATCH_COLUMN, "raw_path", "files"]
 
 
 def _now() -> str:
@@ -266,11 +285,25 @@ class Database:
             if str(mode).lower() == "wal":
                 self.con.execute("PRAGMA journal_mode = DELETE")
             self.con.execute("PRAGMA synchronous = FULL")
+        self.migration_note = ""
         with self.lock:
+            missing = [(t, c, typ) for t, c, typ in _ADDED
+                       if c not in {r[1] for r in self.con.execute(f"PRAGMA table_info({t})")}]
+            if missing and self._has_samples():
+                # database of an older program version: copy it before the layout changes
+                try:
+                    self.migration_note = f"backup before adding columns: {self._backup_before_migration()}"
+                except Exception as exc:
+                    missing = []
+                    self.migration_note = f"columns not added, backup failed: {exc}"
+            backed_up = bool(missing)
             self.con.executescript(SCHEMA)
-            for table, col, typ in _ADDED:                 # databases of older program versions
-                if col not in {r[1] for r in self.con.execute(f"PRAGMA table_info({table})")}:
-                    self.con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+            for table, col, typ in _ADDED:
+                if col in {r[1] for r in self.con.execute(f"PRAGMA table_info({table})")}:
+                    continue
+                if not backed_up and self._has_samples():
+                    continue                              # backup failed: leave the layout as it is
+                self.con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
             ver = self.con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
             ver = int(ver[0]) if ver and str(ver[0]).isdigit() else 1
             if ver < SCHEMA_VERSION:
@@ -281,6 +314,22 @@ class Database:
             self.readonly = True
             self.readonly_reason = ("The database was written by a newer version of the program. "
                                     "Update the program to save into it.")
+
+    def _has_samples(self) -> bool:
+        try:
+            return self.con.execute("SELECT 1 FROM samples LIMIT 1").fetchone() is not None
+        except sqlite3.OperationalError:          # new, empty file
+            return False
+
+    def _backup_before_migration(self) -> Path:
+        """Copy to <folder of the database>/backups/<name>_before-columns_<time>.sqlite
+        (not removed by the daily backup rotation)."""
+        target = self.path.parent / "backups" / f"{self.path.stem}_before-columns_{datetime.now():%Y-%m-%d_%H%M%S}.sqlite"
+        self.copy_to(target)
+        return target
+
+    def sample_columns(self) -> set[str]:
+        return {r[1] for r in self.con.execute("PRAGMA table_info(samples)")}
 
     def close(self):
         self.con.close()
@@ -348,8 +397,9 @@ class Database:
         now = _now()
         cols = {"name": name, "sample_type": sample_type or "thin film", "created": now, "updated": now,
                 "updated_by": user_tag()}
+        have = self.sample_columns()
         cols.update({k: v for k, v in fields.items() if k in SAMPLE_FIELDS + ["elab_kind", "elab_id",
-                                                                             "elab_modified"]})
+                                                                             "elab_modified"] and k in have})
         with self.con:
             cur = self.con.execute(
                 f"INSERT INTO samples ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
@@ -360,7 +410,7 @@ class Database:
     def update_sample(self, name: str, expected_updated: str | None = None, **fields):
         """Change fields of a sample. With ``expected_updated`` (its 'updated' time when it was
         read) a :class:`ConflictError` is raised if someone else changed it in between."""
-        allowed = SAMPLE_FIELDS + ["elab_kind", "elab_id", "elab_modified"]
+        allowed = set(SAMPLE_FIELDS + ["elab_kind", "elab_id", "elab_modified"]) & self.sample_columns()
         fields = {k: v for k, v in fields.items() if k in allowed}
         if not fields:
             return
@@ -537,10 +587,14 @@ class Database:
 
         ``df.attrs`` holds the column groups: ``main``, ``detail``, ``syn_key``, ``syn``.
         """
+        have = self.sample_columns()
+        char = ", ".join(f"s.{c}" if c in have else f"NULL AS {c}" for c in CHAR_FIELDS)
         base = pd.read_sql_query(
             "SELECT m.id, s.name AS sample, s.sample_type, m.technique, m.label, m.measured_at, m.saved_at, "
-            "s.material, s.substrate, s.orientation, s.thickness_nm, m.raw_path, m.sample_id "
-            "FROM measurements m JOIN samples s ON s.id = m.sample_id ORDER BY m.saved_at", self.con)
+            f"s.material, s.substrate, s.orientation, s.thickness_nm, {char}, NULL AS \"{MISMATCH_COLUMN}\", "
+            "m.raw_path, m.sample_id FROM measurements m JOIN samples s ON s.id = m.sample_id ORDER BY m.saved_at",
+            self.con)
+        base = fill_structure_defaults(base)
         res = pd.read_sql_query("SELECT r.measurement_id, m.technique, r.key, r.label, r.value, r.text, r.unit "
                                 "FROM results r JOIN measurements m ON m.id = r.measurement_id", self.con)
         main_cols, detail_cols = [], []
@@ -591,6 +645,33 @@ class Database:
                 base[c] = conv
         base.attrs.update(main=main_cols, detail=detail_cols, syn_key=syn_key, syn=syn)
         return base
+
+
+def fill_structure_defaults(df: pd.DataFrame) -> pd.DataFrame:
+    """Empty characterization fields from the materials database (by material), and the
+    lattice mismatch to the substrate. Values typed in for a sample are kept."""
+    from evalprog.materials.structure import lattice_mismatch, structure_info
+    if df.empty or "material" not in df.columns:
+        return df
+    df = df.copy()
+    keys = df[["material", "substrate", "orientation"]].astype(object).where(
+        df[["material", "substrate", "orientation"]].notna(), None)
+    info = {m: structure_info(m) for m in keys["material"].unique()}
+    for c in CHAR_FIELDS:
+        if c not in df.columns:
+            continue
+        default = keys["material"].map(lambda m: info.get(m, {}).get(c))
+        if c in CHAR_TYPES:
+            df[c] = pd.to_numeric(df[c], errors="coerce").fillna(pd.to_numeric(default, errors="coerce"))
+        else:
+            df[c] = df[c].astype(object).where(df[c].notna() & (df[c].astype(str) != ""), default)
+    if MISMATCH_COLUMN in df.columns:
+        trip = list(dict.fromkeys(zip(keys["material"], keys["substrate"], keys["orientation"])))
+        mm = {t: lattice_mismatch(*t) for t in trip}
+        df[MISMATCH_COLUMN] = pd.to_numeric(pd.Series([mm[t] for t in zip(keys["material"], keys["substrate"],
+                                                                          keys["orientation"])],
+                                                      index=df.index, dtype=object), errors="coerce")
+    return df
 
 
 _DB: Database | None = None
