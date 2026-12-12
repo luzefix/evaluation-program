@@ -92,16 +92,27 @@ def column_group(col, attrs: dict) -> str:
     return "Other"
 
 
+# columns that identify a row; always shown, also with a saved choice that lacks them
+ESSENTIAL = {"sample", "technique", "techniques"}
+
+
 def chosen_columns(default: list, available: list, saved: list | None, known: list | None) -> list:
-    """Visible columns from a saved choice: the ticked ones in their saved order, plus columns
-    that did not exist when the choice was saved and are shown by default (new results,
-    new columns of a newer program version). ``known`` None (choice saved by an older
-    version): only the ticked ones."""
-    if saved is None:
-        return [c for c in default if c in available]
+    """Visible columns from a saved choice: the ticked ones in their saved order, plus
+
+    * columns that did not exist when the choice was saved and are shown by default (new
+      results, new columns of a newer program version). A choice saved by an older version
+      (``known`` None) did not know the characterization columns: their default ones are added;
+    * the row identifiers of :data:`ESSENTIAL` that the view has, at their default place.
+    """
     avail = set(available)
+    if saved is None:
+        return [c for c in default if c in avail]
     out = [c for c in saved if c in avail]
-    if known is not None:
-        known = set(known)
-        out += [c for c in default if c in avail and c not in known and c not in out]
+    known = set(known) if known is not None else set(available) - set(CHARACTERIZATION)
+    out += [c for c in default if c in avail and c not in known and c not in out]
+    for c in default:
+        if c in ESSENTIAL and c in avail and c not in out:
+            i = default.index(c)
+            before = [d for d in default[:i] if d in out]
+            out.insert(out.index(before[-1]) + 1 if before else 0, c)
     return out

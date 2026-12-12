@@ -93,5 +93,11 @@ def test_column_groups_and_choice():
     assert chosen_columns(default, avail, ["material", "sample"], ["sample", "material", "XRD c mean (Å)",
                                                                     "syn: foo"]) == \
         ["material", "sample", "R(T) Tc_mid (K)"]
-    # old settings without the list of known columns: only the ticked ones
-    assert chosen_columns(default, avail, ["sample"], None) == ["sample"]
+    # settings of an older version (no list of known columns): the ticked ones, the new default
+    # characterization columns and the row identifiers
+    default = ["sample", "technique", "material", "space_group", MISMATCH_COLUMN, "XRD c mean (Å)"]
+    avail = default + ["bulk_a"]
+    assert chosen_columns(default, avail, ["material"], None) == \
+        ["sample", "technique", "material", "space_group", MISMATCH_COLUMN]
+    assert chosen_columns(["sample", "techniques"], ["sample", "techniques", "x"], ["x", "sample"],
+                          ["sample", "techniques", "x"]) == ["x", "sample", "techniques"]
