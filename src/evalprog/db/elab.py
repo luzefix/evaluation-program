@@ -511,8 +511,11 @@ class SyncReport:
     updated: list = field(default_factory=list)
     created: list = field(default_factory=list)
     skipped: int = 0
+    note: str = ""
 
     def __str__(self):
+        if self.note:
+            return self.note
         return (f"{self.seen} entries checked, {len(self.created)} new sample(s), "
                 f"{len(self.updated)} updated, {self.skipped} unchanged/ignored")
 
@@ -544,6 +547,24 @@ def sync(db: Database | None = None, cfg: dict | None = None, force: bool = Fals
     if not is_configured(cfg):
         raise RuntimeError(f"elabFTW is not configured: create {CONFIG_PATH} with url and api_key")
     db = db or get_db()
+    from .shared import claim_sync, release_sync
+    other = claim_sync(db)              # shared database: one computer syncs for everybody
+    if other:
+        rep = SyncReport()
+        rep.note = f"skipped, {other} is syncing right now"
+        if log:
+            log(str(rep))
+        return rep
+    try:
+        rep = _sync(db, cfg, force)
+    finally:
+        release_sync(db)
+    if log:
+        log(str(rep))
+    return rep
+
+
+def _sync(db: Database, cfg: dict, force: bool) -> SyncReport:
     client = Client(cfg)
     cats = [c.lower() for c in cfg.get("categories") or []]
     rep = SyncReport()
@@ -575,8 +596,6 @@ def sync(db: Database | None = None, cfg: dict | None = None, force: bool = Fals
             else:
                 rep.skipped += 1
     db.set_meta("elab_last_sync", datetime.now().isoformat(timespec="seconds"))
-    if log:
-        log(str(rep))
     return rep
 
 

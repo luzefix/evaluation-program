@@ -62,8 +62,170 @@ def db_path() -> str | None:
     return str(p) if p else None
 
 
+_CUR: tuple | None = None   # (path setting, Database) of the GUI thread
+
+
 def current_db() -> Database:
-    return get_db(db_path())
+    """The database of the GUI thread. A shared one that cannot be reached opens as its local
+    read-only copy (see evalprog.db.shared); :class:`SharedWatch` switches back and forth."""
+    global _CUR
+    p = db_path() or ""
+    if _CUR is None or _CUR[0] != p:
+        from evalprog.db import shared
+        if _CUR is not None:
+            try:
+                _CUR[1].close()
+            except Exception:
+                pass
+        _CUR = (p, shared.open_database(p) if p else get_db(None))
+    return _CUR[1]
+
+
+def _set_current(db: Database):
+    global _CUR
+    old = _CUR[1] if _CUR else None
+    _CUR = (db_path() or "", db)
+    if old is not None and old is not db:
+        try:
+            old.close()
+        except Exception:
+            pass
+
+
+def db_status(db: Database | None = None) -> str:
+    """One line for the GUI: shared / local, read-only, waiting measurements."""
+    from evalprog.db import shared
+    db = db or current_db()
+    if getattr(db, "offline", False):
+        n = shared.pending(db.shared_path)
+        return (f"<b>Drive not reachable</b> – read-only copy from {db.since or '?'}"
+                + (f"; {n} measurement(s) waiting to be added" if n else ""))
+    if db.readonly:
+        return f"<b>read-only</b>: {db.readonly_reason}"
+    return "shared database (several users)" if db.network else "on this computer only"
+
+
+class SharedWatch:
+    """Keeps an eye on a shared database without ever blocking the window.
+
+    A background thread checks every ``interval`` s whether the drive is reachable and whether
+    someone else changed the database (PRAGMA data_version of its own read-only connection),
+    refreshes the local copy, makes the daily backup and adds measurements saved while offline.
+    A timer in the GUI thread only reads its results and switches the database / reloads."""
+
+    def __init__(self, on_message=None, interval: float = 20.0):
+        import threading
+        self.on_message = on_message or (lambda msg: None)
+        self.interval = interval
+        self._lock = threading.Lock()
+        self._changed = False
+        self._online = None
+        self._messages = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="shared-db-watch", daemon=True)
+        self._timer = QTimer()
+        self._timer.setInterval(2000)
+        self._timer.timeout.connect(self._poll)
+        self._path = db_path() or ""
+
+    def start(self):
+        self._thread.start()
+        self._timer.start()
+
+    def stop(self):
+        self._stop.set()
+        self._timer.stop()
+
+    # --------------------------------------------------- background thread
+    def _say(self, msg):
+        with self._lock:
+            self._messages.append(msg)
+
+    def _loop(self):
+        import sqlite3
+        from datetime import datetime, timedelta
+        from evalprog.db import shared
+        con, version, last_cache = None, None, None
+        while not self._stop.is_set():
+            path = self._path
+            if not path or not shared.is_network_path(path):
+                self._stop.wait(self.interval)
+                continue
+            online = shared.reachable(path)
+            if online:
+                try:
+                    if con is None:
+                        con = Database(path, readonly=True)
+                        version = con.data_version()
+                    v = con.data_version()
+                    if v != version:
+                        version = v
+                        with self._lock:
+                            self._changed = True
+                except (sqlite3.Error, OSError):
+                    online = False
+                    con = None
+            if not online and con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+                con = None
+            with self._lock:
+                self._online = online
+            if online:
+                try:
+                    if shared.pending(path):
+                        db = Database(path)
+                        try:
+                            rep = shared.flush_outbox(db)
+                        finally:
+                            db.close()
+                        if rep is not None:
+                            self._say(f"Drive back: measurements saved meanwhile were added ({rep}).")
+                            with self._lock:
+                                self._changed = True
+                except Exception as exc:          # noqa: BLE001 – try again next round
+                    self._say(f"Shared database: measurements saved offline not added yet ({exc})")
+                if last_cache is None or datetime.now() - last_cache > timedelta(hours=2):
+                    try:
+                        shared.daily_backup(path)
+                        shared.refresh_cache(path)    # fails while the GUI still has the old copy open
+                        last_cache = datetime.now()
+                    except Exception:                 # noqa: BLE001 – next round
+                        pass
+            self._stop.wait(self.interval)
+
+    # ---------------------------------------------------------- GUI thread
+    def _poll(self):
+        from evalprog.db import shared
+        p = db_path() or ""
+        if p != self._path:
+            self._path = p
+            return
+        with self._lock:
+            changed, online, msgs = self._changed, self._online, self._messages
+            self._changed, self._messages = False, []
+        for m in msgs:
+            self.on_message(m)
+        if not p or online is None:
+            return
+        db = current_db()
+        offline = getattr(db, "offline", False)
+        if offline and online:
+            try:
+                _set_current(Database(p))
+            except Exception:
+                return
+            self.on_message("Shared database reachable again.")
+            changed = True
+        elif not offline and not online and shared.cache_path(p).exists():
+            _set_current(shared.OfflineDatabase(p, shared.cache_time(p)))
+            self.on_message("Shared database not reachable: working with the read-only copy; "
+                            "new measurements are kept and added later.")
+            changed = True
+        if changed:
+            changed_soon()
 
 
 DEFAULT_ARCHIVE = "G:\\LUS"
@@ -242,8 +404,12 @@ class SaveToDB:
         if files:
             what += f", file {Path(files[-1][1]).name}"
         from datetime import datetime
-        self.lbl.setText(f"{datetime.now():%H:%M:%S} saved {what} for <b>{name}</b>"
-                         + (" (new sample)" if new_sample else "") + ".")
+        if getattr(db, "offline", False):
+            self.lbl.setText(f"{datetime.now():%H:%M:%S} kept {what} for <b>{name}</b> on this computer: "
+                             "the shared database cannot be reached; it is added automatically later.")
+        else:
+            self.lbl.setText(f"{datetime.now():%H:%M:%S} saved {what} for <b>{name}</b>"
+                             + (" (new sample)" if new_sample else "") + ".")
         self._on_name()
         changed_soon()
 

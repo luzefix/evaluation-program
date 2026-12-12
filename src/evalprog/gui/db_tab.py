@@ -17,9 +17,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogBut
 
 from evalprog.db import elab
 from evalprog.db.overview import SAMPLE_BASE, default_columns, per_sample
-from evalprog.db.store import BASE_COLUMNS, SAMPLE_TYPES, TECHNIQUES, Database
+from evalprog.db.store import BASE_COLUMNS, SAMPLE_TYPES, TECHNIQUES, ConflictError, Database
 
-from .db_widgets import BUS, archive_root, current_db, db_path
+from .db_widgets import BUS, archive_root, current_db, db_path, db_status
 from .widgets import PlotWidget, combo, fmt, group, hbox, info_label, scroll_panel, settings, show_error, spin
 
 OPS = ["=", "≠", "<", "≤", ">", "≥", "contains", "is set", "is empty"]
@@ -199,6 +199,7 @@ class SampleDialog(QDialog):
         self.db = db
         self.name = name
         s = db.get_sample(name) or {}
+        self._updated = s.get("updated")         # to detect edits by someone else meanwhile
         self.setWindowTitle(f"Sample {name}")
         self.resize(560, 640)
         form = QFormLayout()
@@ -254,14 +255,24 @@ class SampleDialog(QDialog):
     def accept(self):
         try:
             t = self.ed_t.text().strip().replace(",", ".")
-            self.db.update_sample(self.name, sample_type=self.cb_type.currentText(),
-                                  material=self.ed_mat.text().strip() or None,
-                                  substrate=self.ed_sub.text().strip() or None,
-                                  orientation=self.ed_or.text().strip() or None,
-                                  thickness_nm=float(t) if t else None,
-                                  series=self.ed_series.text().strip() or None,
-                                  parent=self.ed_parent.text().strip() or None,
-                                  notes=self.ed_notes.toPlainText().strip() or None)
+            fields = dict(sample_type=self.cb_type.currentText(),
+                          material=self.ed_mat.text().strip() or None,
+                          substrate=self.ed_sub.text().strip() or None,
+                          orientation=self.ed_or.text().strip() or None,
+                          thickness_nm=float(t) if t else None,
+                          series=self.ed_series.text().strip() or None,
+                          parent=self.ed_parent.text().strip() or None,
+                          notes=self.ed_notes.toPlainText().strip() or None)
+            try:
+                self.db.update_sample(self.name, expected_updated=self._updated, **fields)
+            except ConflictError as exc:
+                if QMessageBox.question(self, "Sample changed meanwhile",
+                                        f"{exc}\n\nSave your version anyway (overwrites the other changes)? "
+                                        "Choose No to keep the other version and close this window.") \
+                        != QMessageBox.Yes:
+                    super().reject()
+                    return
+                self.db.update_sample(self.name, **fields)
             old = self.db.get_params(self.name)
             keep = set()
             by_src: dict[str, dict] = {}
@@ -338,14 +349,16 @@ class ElabDialog(QDialog):
 class SyncWorker(QObject):
     finished = Signal(str, bool)     # message, ok
 
-    def __init__(self, path, force=False):
+    def __init__(self, opener, force=False):
         super().__init__()
-        self.path, self.force = path, force
+        self.opener, self.force = opener, force
 
     def run(self):
         db = None
         try:
-            db = Database(self.path)      # own connection: sqlite objects are per thread
+            db = self.opener()            # own connection: sqlite objects are per thread
+            if db.readonly:
+                raise RuntimeError(db.readonly_reason)
             rep = elab.sync(db, force=self.force, log=None)
             self.finished.emit(f"elabFTW sync: {rep}", True)
         except Exception as exc:
@@ -360,7 +373,7 @@ def start_sync(owner, force=False, on_done=None):
     if getattr(owner, "_sync_thread", None) is not None:
         return False
     th = QThread(owner)
-    w = SyncWorker(current_db().path, force)
+    w = SyncWorker(current_db().reopen, force)
     w.moveToThread(th)
     th.started.connect(w.run)
 
@@ -385,9 +398,9 @@ class PushWorker(QObject):
     progress = Signal(int, int, str)        # done, total, current item
     finished = Signal(list, str)            # reports, error message ('' if ok)
 
-    def __init__(self, path, samples, root):
+    def __init__(self, opener, samples, root):
         super().__init__()
-        self.path, self.samples, self.root = path, list(samples), root
+        self.opener, self.samples, self.root = opener, list(samples), root
         self.cancel = False
 
     def run(self):
@@ -396,7 +409,7 @@ class PushWorker(QObject):
         db = None
         reports, err = [], ""
         try:
-            db = Database(self.path)      # own connection: sqlite objects are per thread
+            db = self.opener()            # own connection: sqlite objects are per thread
             t = push.FolderTransport(self.root)
             write_loc = str(_settings().value("archive_write_location", "true")).lower() == "true"
             for k, name in enumerate(self.samples):
@@ -476,8 +489,9 @@ class DatabaseTab(QWidget):
         b_db.clicked.connect(self.on_change_db)
         b_reload = QPushButton("Reload")
         b_reload.clicked.connect(self.reload)
-        b_move = QPushButton("Move database to the archive drive …")
-        b_move.setToolTip("Copies the database to a shared folder (e.g. on the chair drive) and uses it from there")
+        b_move = QPushButton("Database location (shared / this computer) …")
+        b_move.setToolTip("Use a database shared with others on the chair drive (your database is copied "
+                          "or merged there, with a backup), or one only on this computer")
         b_move.clicked.connect(self.on_move_db)
         self.lbl_arch = info_label("")
         b_arch = QPushButton("Change archive folder …")
@@ -605,7 +619,9 @@ class DatabaseTab(QWidget):
         try:
             db = current_db()
             self.full = db.table()
-            self.lbl_db.setText(f"{db.path}<br>{len(db.sample_names())} samples, {len(self.full)} measurements")
+            where = getattr(db, "shared_path", None) or db.path
+            self.lbl_db.setText(f"{where}<br>{db_status(db)}<br>{len(db.sample_names())} samples, "
+                                f"{len(self.full)} measurements")
             ar_root = archive_root(self, ask=False)
             self.lbl_arch.setText(ar_root or "not set (asked at the first archiving)")
             last = db.get_meta("elab_last_sync")
@@ -973,7 +989,7 @@ class DatabaseTab(QWidget):
         dlg.setAutoClose(False)
         dlg.setAutoReset(False)
         th = QThread(self)
-        w = PushWorker(db.path, names, root)
+        w = PushWorker(db.reopen, names, root)
         w.moveToThread(th)
         th.started.connect(w.run)
 
@@ -1027,33 +1043,10 @@ class DatabaseTab(QWidget):
             self.reload()
 
     def on_move_db(self):
-        """Copy the database into a shared folder and switch to the copy."""
-        start = archive_root(self, ask=False) or str(Path.home())
-        d = QFileDialog.getExistingDirectory(self, "Folder for the shared database", start)
-        if not d:
-            return
-        db = current_db()
-        target = Path(d) / "evalprog.sqlite"
-        if target.resolve() == Path(db.path).resolve():
-            return
-        try:
-            if target.exists():
-                if QMessageBox.question(self, "Database exists",
-                                        f"{target} exists already.\nUse that database from now on? "
-                                        f"(Your current database is left untouched.)") != QMessageBox.Yes:
-                    return
-            else:
-                db.copy_to(target)
-        except Exception as exc:
-            show_error(self, "Move database", exc)
-            return
-        settings().setValue("db_path", str(target))
-        BUS.changed.emit()
-        QMessageBox.information(
-            self, "Database moved",
-            f"The program now uses\n{target}\n\nThe previous file {db.path} is unchanged (backup). "
-            "Several people can use the shared database one after the other; avoid saving from two "
-            "computers at the same time.")
+        """Choose a shared (chair drive) or local database; copies / merges with a backup."""
+        from .db_location import ask_location
+        if ask_location(self):
+            BUS.changed.emit()
 
     def on_change_db(self):
         p, _ = QFileDialog.getSaveFileName(self, "Database file (existing or new)", str(current_db().path),

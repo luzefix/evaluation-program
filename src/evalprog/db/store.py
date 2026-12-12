@@ -15,6 +15,8 @@ schema change. :meth:`Database.table` pivots everything into one flat
 
 from __future__ import annotations
 
+import functools
+import os
 import io
 import json
 import math
@@ -29,6 +31,7 @@ import pandas as pd
 from evalprog.materials import USER_DIR
 
 from . import columns as cols
+from .lock import WriteLock, user_tag
 
 DEFAULT_PATH = USER_DIR / "evalprog.sqlite"
 
@@ -55,7 +58,8 @@ CREATE TABLE IF NOT EXISTS samples (
     elab_id      INTEGER,
     elab_modified TEXT,
     created      TEXT NOT NULL,
-    updated      TEXT NOT NULL
+    updated      TEXT NOT NULL,
+    updated_by   TEXT
 );
 CREATE TABLE IF NOT EXISTS sample_params (
     sample_id INTEGER NOT NULL REFERENCES samples(id) ON DELETE CASCADE,
@@ -75,7 +79,8 @@ CREATE TABLE IF NOT EXISTS measurements (
     measured_at TEXT,
     saved_at    TEXT NOT NULL,
     settings    TEXT,
-    notes       TEXT
+    notes       TEXT,
+    saved_by    TEXT
 );
 CREATE TABLE IF NOT EXISTS results (
     measurement_id INTEGER NOT NULL REFERENCES measurements(id) ON DELETE CASCADE,
@@ -108,6 +113,53 @@ CREATE INDEX IF NOT EXISTS ix_res_key ON results(key);
 """
 
 # fixed columns of Database.table(); everything else is a result or parameter
+# version of the table layout; a program that finds a newer one opens the database read-only
+SCHEMA_VERSION = 2
+# columns added after the first version: (table, column, type)
+_ADDED = [("samples", "series", "TEXT"), ("samples", "updated_by", "TEXT"), ("measurements", "saved_by", "TEXT")]
+
+
+class ReadOnlyError(RuntimeError):
+    """Write to a database that is open read-only (drive unreachable, newer program version)."""
+
+
+class ConflictError(RuntimeError):
+    """The entry was changed by someone else since it was read."""
+
+
+def _writes(fn):
+    """Run a writing method under the database's write lock (see evalprog.db.lock)."""
+    @functools.wraps(fn)
+    def wrapper(self, *a, **k):
+        if self.readonly:
+            raise ReadOnlyError(self.readonly_reason or "The database is open read-only.")
+        with self.lock:
+            return fn(self, *a, **k)
+    return wrapper
+
+
+def is_network_path(path) -> bool:
+    """True for UNC paths and mapped network drives (Windows)."""
+    s = str(path)
+    if s.startswith(("\\\\", "//")):
+        return True
+    if os.name == "nt" and len(s) >= 2 and s[1] == ":":
+        try:
+            import ctypes
+            return ctypes.windll.kernel32.GetDriveTypeW(s[:2] + "\\") == 4     # DRIVE_REMOTE
+        except Exception:
+            return False
+    return False
+
+
+def _ro_uri(path) -> str:
+    """SQLite URI that opens ``path`` read-only (also UNC paths: empty URI authority)."""
+    from urllib.parse import quote
+    p = str(Path(path).absolute()).replace("\\", "/")
+    p = quote(p, safe="/:")
+    return ("file:" + "//" + p if p.startswith("//") else "file:///" + p) + "?mode=ro"
+
+
 BASE_COLUMNS = ["id", "sample", "sample_type", "technique", "label", "measured_at", "saved_at",
                 "material", "substrate", "orientation", "thickness_nm", "raw_path", "files"]
 
@@ -165,6 +217,8 @@ class Measurement:
     notes: str = ""
     sample_type: str | None = None   # used only when the sample is created
     files: list = field(default_factory=list)   # (role, path) of evaluated / exported files
+    saved_at: str | None = None      # kept when copying between databases; else now
+    saved_by: str | None = None
 
 
 def _pack(x, y, single=False) -> bytes:
@@ -180,21 +234,73 @@ def _unpack(blob: bytes):
 
 
 class Database:
-    def __init__(self, path: str | Path | None = None):
+    """One connection to a database file.
+
+    ``readonly`` opens the file without write access (writes raise :class:`ReadOnlyError`).
+    A database on a network drive (e.g. shared on the chair drive) is opened in the classic
+    rollback-journal mode (WAL needs shared memory and does not work across computers), and
+    every write additionally takes the lock file of :mod:`evalprog.db.lock`.
+    """
+
+    def __init__(self, path: str | Path | None = None, readonly: bool = False, reason: str = ""):
         self.path = Path(path) if path else DEFAULT_PATH
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.con = sqlite3.connect(str(self.path))
+        self.readonly = bool(readonly)
+        self.readonly_reason = reason
+        self.network = is_network_path(self.path)
+        self.lock = WriteLock(self.path)
+        if self.readonly:
+            self.con = sqlite3.connect(_ro_uri(self.path), uri=True)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.con = sqlite3.connect(str(self.path))
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA foreign_keys = ON")
-        self.con.execute("PRAGMA busy_timeout = 30000")      # database may lie on a network share
-        self.con.executescript(SCHEMA)
-        cols_ = {r[1] for r in self.con.execute("PRAGMA table_info(samples)")}
-        if "series" not in cols_:                              # databases from before the archive
-            self.con.execute("ALTER TABLE samples ADD COLUMN series TEXT")
-        self.con.commit()
+        self.con.execute("PRAGMA busy_timeout = 30000")      # another computer may be writing
+        # keep read pages between transactions: SQLite re-reads them only when the file was
+        # changed, so reloading the table does not fetch the whole file over the network again
+        self.con.execute("PRAGMA cache_size = -131072")       # 128 MB
+        if self.readonly:
+            return
+        if self.network:
+            mode = self.con.execute("PRAGMA journal_mode").fetchone()[0]
+            if str(mode).lower() == "wal":
+                self.con.execute("PRAGMA journal_mode = DELETE")
+            self.con.execute("PRAGMA synchronous = FULL")
+        with self.lock:
+            self.con.executescript(SCHEMA)
+            for table, col, typ in _ADDED:                 # databases of older program versions
+                if col not in {r[1] for r in self.con.execute(f"PRAGMA table_info({table})")}:
+                    self.con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+            ver = self.con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+            ver = int(ver[0]) if ver and str(ver[0]).isdigit() else 1
+            if ver < SCHEMA_VERSION:
+                self.con.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)",
+                                 (str(SCHEMA_VERSION),))
+            self.con.commit()
+        if ver > SCHEMA_VERSION:
+            self.readonly = True
+            self.readonly_reason = ("The database was written by a newer version of the program. "
+                                    "Update the program to save into it.")
 
     def close(self):
         self.con.close()
+
+    def reopen(self) -> "Database":
+        """A new connection to the same file (sqlite connections belong to one thread)."""
+        return Database(self.path, readonly=self.readonly, reason=self.readonly_reason)
+
+    def data_version(self) -> int:
+        """Changes whenever *another* connection (another computer, a background thread)
+        has committed a change since the last call; cheap enough to poll."""
+        return int(self.con.execute("PRAGMA data_version").fetchone()[0])
+
+    def check(self) -> str:
+        """'ok' or the problems SQLite finds in the file."""
+        return "; ".join(r[0] for r in self.con.execute("PRAGMA quick_check"))
+
+    def counts(self) -> dict:
+        return {t: self.con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                for t in ("samples", "sample_params", "measurements", "results", "curves", "files")}
 
     def copy_to(self, path):
         """Consistent copy of the whole database (works while it is open)."""
@@ -211,6 +317,7 @@ class Database:
         r = self.con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return r[0] if r else default
 
+    @_writes
     def set_meta(self, key, value):
         with self.con:
             self.con.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, str(value)))
@@ -231,8 +338,16 @@ class Database:
         s = self.get_sample(name)
         if s is not None:
             return s["id"]
+        return self._insert_sample(name, sample_type, **fields)
+
+    @_writes
+    def _insert_sample(self, name, sample_type=None, **fields) -> int:
+        s = self.get_sample(name)           # created by someone else meanwhile
+        if s is not None:
+            return s["id"]
         now = _now()
-        cols = {"name": name, "sample_type": sample_type or "thin film", "created": now, "updated": now}
+        cols = {"name": name, "sample_type": sample_type or "thin film", "created": now, "updated": now,
+                "updated_by": user_tag()}
         cols.update({k: v for k, v in fields.items() if k in SAMPLE_FIELDS + ["elab_kind", "elab_id",
                                                                              "elab_modified"]})
         with self.con:
@@ -241,16 +356,34 @@ class Database:
                 list(cols.values()))
         return cur.lastrowid
 
-    def update_sample(self, name: str, **fields):
+    @_writes
+    def update_sample(self, name: str, expected_updated: str | None = None, **fields):
+        """Change fields of a sample. With ``expected_updated`` (its 'updated' time when it was
+        read) a :class:`ConflictError` is raised if someone else changed it in between."""
         allowed = SAMPLE_FIELDS + ["elab_kind", "elab_id", "elab_modified"]
         fields = {k: v for k, v in fields.items() if k in allowed}
         if not fields:
             return
+        if expected_updated is not None:
+            self._check_unchanged(name, expected_updated)
         fields["updated"] = _now()
+        fields["updated_by"] = user_tag()
         sets = ", ".join(f"{k} = ?" for k in fields)
         with self.con:
             self.con.execute(f"UPDATE samples SET {sets} WHERE name = ?", [*fields.values(), name])
 
+    def _check_unchanged(self, name, expected_updated):
+        s = self.get_sample(name)
+        if s is None:
+            raise ConflictError(f"Sample {name} was renamed or deleted by someone else meanwhile.")
+        if s["updated"] != expected_updated:
+            raise ConflictError(f"Sample {name} was changed by {s.get('updated_by') or 'someone else'} "
+                                f"at {s['updated']} while you were editing it.")
+
+    def _touch(self, sid):
+        self.con.execute("UPDATE samples SET updated = ?, updated_by = ? WHERE id = ?", (_now(), user_tag(), sid))
+
+    @_writes
     def rename_sample(self, old: str, new: str):
         """Rename, or merge into ``new`` if that sample already exists."""
         new = new.strip()
@@ -259,8 +392,8 @@ class Database:
             return
         with self.con:
             if dst is None or dst["id"] == src["id"]:
-                self.con.execute("UPDATE samples SET name = ?, updated = ? WHERE id = ?",
-                                 (new, _now(), src["id"]))
+                self.con.execute("UPDATE samples SET name = ?, updated = ?, updated_by = ? WHERE id = ?",
+                                 (new, _now(), user_tag(), src["id"]))
             else:
                 self.con.execute("UPDATE measurements SET sample_id = ? WHERE sample_id = ?",
                                  (dst["id"], src["id"]))
@@ -268,6 +401,7 @@ class Database:
                                  "FROM sample_params WHERE sample_id = ?", (dst["id"], src["id"]))
                 self.con.execute("DELETE FROM samples WHERE id = ?", (src["id"],))
 
+    @_writes
     def delete_sample(self, name: str):
         with self.con:
             self.con.execute("DELETE FROM samples WHERE name = ?", (name,))
@@ -283,6 +417,7 @@ class Database:
         return df
 
     # ----------------------------------------------------------- parameters
+    @_writes
     def set_params(self, sample: str, params: dict, source: str = "manual", units: dict | None = None,
                    replace_source: bool = False):
         """Store key/value parameters of a sample. ``replace_source`` first removes
@@ -299,6 +434,7 @@ class Database:
                     continue
                 self.con.execute("INSERT OR REPLACE INTO sample_params VALUES (?, ?, ?, ?, ?, ?)",
                                  (sid, k, str(v), _num(v), units.get(k, ""), source))
+            self._touch(sid)
 
     def get_params(self, sample: str) -> pd.DataFrame:
         return pd.read_sql_query(
@@ -306,6 +442,7 @@ class Database:
             "WHERE s.name = ? ORDER BY p.key", self.con, params=(sample,))
 
     # --------------------------------------------------------- measurements
+    @_writes
     def save_measurement(self, m: Measurement, replace: bool = False) -> int:
         """Insert a measurement. With ``replace`` an earlier entry with the same sample,
         technique, raw file and label is overwritten (re-analysis of the same file)."""
@@ -323,9 +460,9 @@ class Database:
                     (sid, m.technique, m.raw_path or "", m.label or ""))
             cur = self.con.execute(
                 "INSERT INTO measurements (sample_id, technique, raw_path, label, measured_at, saved_at, "
-                "settings, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (sid, m.technique, m.raw_path, m.label, m.measured_at, _now(),
-                 json.dumps(m.settings, default=str), m.notes))
+                "settings, notes, saved_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (sid, m.technique, m.raw_path, m.label, m.measured_at, m.saved_at or _now(),
+                 json.dumps(m.settings, default=str), m.notes, m.saved_by or user_tag()))
             mid = cur.lastrowid
             for r in m.results:
                 num = _num(r.value)
@@ -338,6 +475,7 @@ class Database:
         self.add_files(mid, [tuple(f) for f in keep_files] + list(m.files))
         return mid
 
+    @_writes
     def add_files(self, mid: int, files):
         """Attach evaluated / exported files: iterable of (role, path)."""
         with self.con:
@@ -358,10 +496,12 @@ class Database:
             (sample, technique, raw_path or "", label or "")).fetchone()
         return r[0] if r else None
 
+    @_writes
     def delete_measurement(self, mid: int):
         with self.con:
             self.con.execute("DELETE FROM measurements WHERE id = ?", (int(mid),))
 
+    @_writes
     def set_measurement_sample(self, mid: int, sample: str):
         sid = self.ensure_sample(sample)
         with self.con:
