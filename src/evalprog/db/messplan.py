@@ -58,6 +58,16 @@ OLD_GROUP_PLAN_TITLE = "Messplan und Aufträge"
 ORDER_TAG = "Order"
 
 
+def parse_resources(v: str) -> list[tuple[int, str]]:
+    """'12:PPMS; 15:MPMS-3' -> [(12, 'PPMS'), (15, 'MPMS-3')] (field 'Ressourcen')."""
+    out = []
+    for part in (v or "").split(";"):
+        i, _, n = part.strip().partition(":")
+        if i.strip().isdigit():
+            out.append((int(i), n.strip() or f"#{i.strip()}"))
+    return out
+
+
 def classify(text: str) -> str | None:
     for t, rx in TYPE_PATTERNS:
         if rx.search(text or ""):
@@ -343,6 +353,8 @@ class Planner:
         rows = [("Task", task_label(t)), ("Method", t.method), ("Sample", t.sample.split("|")[0]),
                 ("Project", t.project), ("Details / configuration", t.x("Details")),
                 ("Please pay attention to", t.x("Hinweise")), ("Priority", t.priority.split(" ", 1)[-1]),
+                ("Resources", ", ".join(f"<a href='{escape(self.client.cfg['url'])}/database.php?mode=view&id={i}'>"
+                                        f"{escape(n)}</a>" for i, n in parse_resources(t.x("Ressourcen")))),
                 ("Due", t.x("Frist")), ("Temperature (K)", t.temperature), ("Field (T)", t.field),
                 ("Angle (°)", t.angle), ("Frequency (Hz)", t.frequency), ("Note", t.note)]
         body = "".join(f"<tr><th style='text-align:left'>{escape(k)}</th><td>{escape(v).replace(chr(10), '<br>')}"
@@ -353,6 +365,14 @@ class Planner:
                 f"<p>Please write results, observations and problems into this entry (or as a comment) and "
                 f"set the status in the measurement plan to 'erledigt' when done: "
                 f"<a href='{escape(plan_url)}'>measurement plan</a>.</p>")
+
+    def resources(self) -> list[dict]:
+        """Resources (eLab database items: devices, chemicals, ...) to link, cached: [{id, title, cat}]."""
+        if getattr(self, "_res", None) is None:
+            self._res = sorted(({"id": int(e["id"]), "title": elab._clean(e.get("title") or ""),
+                                 "cat": e.get("category_title") or ""} for e in self.client.entities("items")),
+                               key=lambda r: (r["cat"].lower(), r["title"].lower()))
+        return self._res
 
     def template_id(self, title: str):
         for tp in self.client.get_json("experiments_templates") or []:
@@ -366,7 +386,7 @@ class Planner:
                            "teamgroups": []})
         self.client.patch("experiments", eid, {"canread": perm, "canwrite": perm})
 
-    def create_order(self, t: Task, plan_url: str) -> tuple[int, str]:
+    def create_order(self, t: Task, plan_url: str, sample_ref: tuple | None = None) -> tuple[int, str]:
         """Labbook entry for an order to a colleague plus a to-do step addressed to the person. Growth
         orders start from the thin-film template. Returns (id of the new experiment, warning or '')."""
         from . import labbook_config as lcfg
@@ -380,6 +400,18 @@ class Planner:
         eid = int(self.client.create_experiment(title, template=tpl, tags=[ORDER_TAG]))
         old = (self.client.entity("experiments", eid).get("body") or "") if tpl else ""
         self.client.patch("experiments", eid, {"body": self.order_html(t, plan_url) + ("<hr>" + old if old else "")})
+        for rid, _ in parse_resources(t.x("Ressourcen")):
+            try:
+                self.client._request("POST", f"experiments/{eid}/items_links/{rid}", b"{}", "application/json")
+            except Exception as exc:
+                warn += f"Link to resource {rid} failed ({exc}). "
+        if sample_ref:
+            try:
+                path = "experiments_links" if sample_ref[0] == "experiments" else "items_links"
+                self.client._request("POST", f"experiments/{eid}/{path}/{int(sample_ref[1])}", b"{}",
+                                     "application/json")
+            except Exception as exc:
+                warn += f"Link to the sample entry failed ({exc}). "
         if t.x("Privat"):
             try:
                 self.restrict(eid, [self.userid(), t.assignee])

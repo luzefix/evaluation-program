@@ -94,6 +94,42 @@ class UsersDialog(QDialog):
             self._fill()
 
 
+class ResourceDialog(QDialog):
+    """Pick elabFTW resources (database items) with a search filter."""
+
+    def __init__(self, items: list[dict], chosen: list[tuple], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Resources")
+        self.resize(520, 520)
+        lay = QVBoxLayout(self)
+        self.ed = QLineEdit()
+        self.ed.setPlaceholderText("filter (e.g. PPMS)")
+        self.ed.textChanged.connect(self._filter)
+        lay.addWidget(self.ed)
+        self.lst = QListWidget()
+        have = {i for i, _ in chosen}
+        for r in items:
+            it = QListWidgetItem(f"{r['title']}  [{r['cat']}]")
+            it.setData(Qt.UserRole, (r["id"], r["title"]))
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if r["id"] in have else Qt.Unchecked)
+            self.lst.addItem(it)
+        lay.addWidget(self.lst)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def _filter(self, text):
+        for i in range(self.lst.count()):
+            it = self.lst.item(i)
+            it.setHidden(bool(text) and text.lower() not in it.text().lower() and it.checkState() != Qt.Checked)
+
+    def value(self) -> str:
+        return "; ".join(f"{d[0]}:{d[1]}" for d in (self.lst.item(i).data(Qt.UserRole) for i in range(self.lst.count())
+                                                    if self.lst.item(i).checkState() == Qt.Checked))
+
+
 class TaskDialog(QDialog):
     """Edit one task. Values are stored exactly as the schema prescribes (German option names)."""
 
@@ -102,9 +138,11 @@ class TaskDialog(QDialog):
             ("options", "Optionen (YAML)"), ("entry", "Messeintrag (experiment id)"), ("files", "Datei")]
     PARAMS = ("temperature", "field", "angle", "frequency")
 
-    def __init__(self, task: Task, users, title: str, parent=None, author: str = ""):
+    def __init__(self, task: Task, users, title: str, parent=None, author: str = "", items_fn=None):
         super().__init__(parent)
         self.author = author
+        self.items_fn = items_fn
+        self.resources = task.x("Ressourcen")
         self.setWindowTitle(title)
         self.orig = copy.deepcopy(task)
         self.task = copy.deepcopy(task)
@@ -122,6 +160,15 @@ class TaskDialog(QDialog):
         form.addRow("Probe", self.ed_sample)
         self.ed_project = QLineEdit(task.project)
         form.addRow("Projekt", self.ed_project)
+        self.lbl_res = QLabel("")
+        b_res = QPushButton("Resources …")
+        b_res.setToolTip("Devices / chemicals from the elabFTW database; linked in the labbook entry of an order")
+        b_res.clicked.connect(self.on_resources)
+        row = QHBoxLayout()
+        row.addWidget(self.lbl_res, 1)
+        row.addWidget(b_res)
+        form.addRow("Ressourcen", row)
+        self._show_res()
         self.chk_private = QCheckBox("Private: only I and the assigned person can see the labbook entry")
         self.chk_private.setChecked(bool(task.x("Privat")))
         form.addRow("", self.chk_private)
@@ -181,6 +228,22 @@ class TaskDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
 
+    def _show_res(self):
+        self.lbl_res.setText(", ".join(n for _, n in messplan.parse_resources(self.resources)) or "–")
+
+    def on_resources(self):
+        if self.items_fn is None:
+            return
+        try:
+            items = self.items_fn()
+        except Exception as exc:
+            show_error(self, "elabFTW", exc)
+            return
+        d = ResourceDialog(items, messplan.parse_resources(self.resources), self)
+        if d.exec() == QDialog.Accepted:
+            self.resources = d.value()
+            self._show_res()
+
     def on_ok(self):
         for a in self.PARAMS:
             err = schema.check_param(self.ed[a].text())
@@ -210,6 +273,7 @@ class TaskDialog(QDialog):
         t.sample = self.ed_sample.text().strip()
         t.set_x("Projekt", self.ed_project.text().strip())
         t.set_x("Frist", self.ed_due.text().strip())
+        t.set_x("Ressourcen", self.resources)
         t.set_x("Privat", "ja" if self.chk_private.isChecked() else "")
         t.set_x("Details", self.ed_details.toPlainText().strip())
         t.set_x("Hinweise", self.ed_hints.toPlainText().strip())
@@ -762,7 +826,8 @@ class PlanTab(QWidget):
 
     # ------------------------------------------------------------ actions
     def _add_task(self, t: Task, title="New task") -> bool:
-        d = TaskDialog(t, self.planner.users(), title, self, self.planner.me().get("fullname", ""))
+        d = TaskDialog(t, self.planner.users(), title, self, self.planner.me().get("fullname", ""),
+                       self.planner.resources)
         if d.exec() != QDialog.Accepted:
             return False
         q, _ = d.result_task()
@@ -781,7 +846,8 @@ class PlanTab(QWidget):
         t = self._selected()
         if t is None or not self._ready():
             return
-        d = TaskDialog(t, self.planner.users(), f"Task {t.tid}", self, self.planner.me().get("fullname", ""))
+        d = TaskDialog(t, self.planner.users(), f"Task {t.tid}", self, self.planner.me().get("fullname", ""),
+                       self.planner.resources)
         if d.exec() == QDialog.Accepted:
             q, changed = d.result_task()
             if changed:
@@ -845,7 +911,8 @@ class PlanTab(QWidget):
             return
         try:
             with _Wait():
-                eid, warn = self.planner.create_order(t, self._url(*self.cur.target))
+                eid, warn = self.planner.create_order(
+                    t, self._url(*self.cur.target), self.cur.target if self.cur.source == "film" else None)
                 t.set_x("Auftragseintrag", str(eid))
                 self.tgt().change(t, {"extra"})
                 self.planner.save(self.tgt())
