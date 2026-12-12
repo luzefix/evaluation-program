@@ -27,6 +27,7 @@ from . import elab
 CACHE_PATH = USER_DIR / "elab_inventory.json"
 SUBSTRATE_CATEGORIES = ("Substrate", "Substrates")
 CHEMICAL_CATEGORIES = ("Chemicals", "Chemical")
+CONSUMABLE_CATEGORIES = ("Consumables", "Consumable")
 PIECES = "pcs"
 # below this (in the item's unit) the stock counts as low, besides the 20 % rule
 LOW_ABS = {PIECES: 3, "g": 1.0, "mg": 1000.0, "kg": 0.001, "L": 0.2, "mL": 50.0, "l": 0.2, "ml": 50.0}
@@ -73,6 +74,8 @@ class StockItem:
             return "substrate"
         if self.category in CHEMICAL_CATEGORIES:
             return "chemical"
+        if self.category in CONSUMABLE_CATEGORIES:
+            return "consumable"
         return "other"
 
     @property

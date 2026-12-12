@@ -20,7 +20,7 @@ notebooks without the GUI.
 | Phase diagram | H–T diagram from the transitions saved in the database |
 | Ellipsometry | in-situ polarisation-modulation log, calibration baseline, Ψ/Δ |
 | Database, Planer | sample database, chair-drive archive, elabFTW labbook, measurement plan per sample |
-| Resources | substrates and precursors from the elabFTW inventory: storage place, quantity, estimated rest, low-stock marks |
+| Resources | substrates, precursors and consumables from the elabFTW inventory: storage place, quantity, estimated rest, low-stock marks |
 | TEM | Gatan `.dm3` / `.dm4` cross sections (STEM / TEM images, EDS / EELS maps, spectrum images): scale bar, profile across the interfaces, film thickness and interface width (erf fit), lattice repeats ⊥ / ∥ per layer and strain relative to the substrate, FFT |
 
 ## Installation
@@ -504,7 +504,7 @@ schtasks /Create /SC DAILY /ST 07:00 /TN evalprog-elab /TR "pythonw -m evalprog.
 ## Resources
 
 The **Resources** tab (sidebar → Lab) lists the substrates and precursors (elabFTW categories
-*Substrate* and *Chemicals*, or all inventory) from the elabFTW inventory: storage place, quantity and
+*Substrate*, *Chemicals* and *Consumables*, or all inventory) from the elabFTW inventory: storage place, quantity and
 unit of every container, CAS number and status, laid out like the Database tab (controls on the left).
 elabFTW stays the source; the inventory read from it is kept in the sample database, i.e. on the chair
 drive when the database is shared (write lock, backups and offline copy as for the samples), and in

@@ -23,7 +23,9 @@ from evalprog.db import resources as R
 
 from .widgets import combo, group, hbox, info_label, scroll_panel, settings, show_error
 
-SCOPES = ["Substrates + precursors", "Substrates", "Precursors (chemicals)", "All inventory"]
+SCOPES = ["Substrates + precursors + consumables", "Substrates", "Precursors (chemicals)", "Consumables",
+          "All inventory"]
+SCOPE_KINDS = [("substrate", "chemical", "consumable"), ("substrate",), ("chemical",), ("consumable",), None]
 COLS = ["Name", "Category", "Location", "eLab qty", "Unit", "Not booked yet", "Growths", "Est. left",
         "CAS", "Status"]
 LEVEL_COLOR = {"empty": QColor(245, 190, 190), "low": QColor(255, 225, 160)}
@@ -433,9 +435,8 @@ class ResourcesTab(QWidget):
 
     # ------------------------------------------------------------ view
     def _visible(self, r: R.Row) -> bool:
-        i = self.scope.currentIndex()
-        k = r.item.kind
-        if (i == 0 and k == "other") or (i == 1 and k != "substrate") or (i == 2 and k != "chemical"):
+        kinds = SCOPE_KINDS[max(self.scope.currentIndex(), 0)]
+        if kinds is not None and r.item.kind not in kinds:
             return False
         if self.low_only.isChecked() and r.level not in ("low", "empty"):
             return False

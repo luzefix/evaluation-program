@@ -56,7 +56,7 @@ DESCRIPTIONS = {
     "Database": "Every evaluated measurement and sample, synced with elabFTW",
     "Planer": "Measurement plan per sample, synced with elabFTW",
     "To-dos": "To-dos and problems of samples, measurements and devices, kept in elabFTW",
-    "Resources": "Substrates and precursors from the elabFTW inventory: place, quantity, estimated rest",
+    "Resources": "Substrates, precursors and consumables from the elabFTW inventory: place, quantity, bookings",
 }
 LOGO = Path(__file__).resolve().parents[3] / "assets" / "evalprog.png"
 
