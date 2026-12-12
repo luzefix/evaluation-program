@@ -114,6 +114,11 @@ class MainWindow(QMainWindow):
         if not os.environ.get("EVALPROG_SMOKE") and not os.environ.get("EVALPROG_NO_SYNC"):
             QTimer.singleShot(5000, self.auto_sync)
             self.sync_timer.start()
+        # shared database: notice changes by others, drive lost / back, local copy, daily backup
+        from .db_widgets import SharedWatch
+        self.shared_watch = SharedWatch(lambda msg: self.statusBar().showMessage(msg, 60000))
+        if not os.environ.get("EVALPROG_SMOKE"):
+            self.shared_watch.start()
 
     def _frame(self):
         """Sidebar | (page header over the tabs). The tab bar of self.tabs is hidden by the sidebar."""
@@ -324,7 +329,8 @@ class MainWindow(QMainWindow):
     def auto_sync(self):
         try:
             cfg = elab.load_config()
-            if not (elab.is_configured(cfg) and cfg.get("auto_sync", True) and elab.due(current_db())):
+            db = current_db()
+            if db.readonly or not (elab.is_configured(cfg) and cfg.get("auto_sync", True) and elab.due(db)):
                 return
         except Exception:
             return
@@ -416,6 +422,7 @@ class MainWindow(QMainWindow):
         s = settings()
         s.setValue("geometry", self.saveGeometry())
         s.setValue("tab", self.tabs.currentIndex())
+        self.shared_watch.stop()
         super().closeEvent(ev)
 
 
@@ -464,6 +471,8 @@ def run(argv=None) -> int:
     app.setApplicationName("Evaluation Program")
     app.setOrganizationName("EvaluationProgram")
     theme.apply(app, theme.saved_mode())
+    from .db_location import first_start_check
+    first_start_check()                       # shared (chair drive) or local database? asked once
     w = MainWindow()
     w.show()
     if setup_dialog.needed():
