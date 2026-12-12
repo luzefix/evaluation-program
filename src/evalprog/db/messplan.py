@@ -68,6 +68,17 @@ def parse_resources(v: str) -> list[tuple[int, str]]:
     return out
 
 
+def parse_precursors(v: str) -> list[tuple[int, str, str]]:
+    """'12|Copper acac|15.7; 14|Nickel acac|' -> [(12, 'Copper acac', '15.7'), ...] (field 'Vorläufer', Prec1..)."""
+    out = []
+    for part in (v or "").split(";"):
+        i, n, m = (part.split("|") + ["", "", ""])[:3]
+        out.append((int(i), n.strip(), m.strip()) if i.strip().isdigit() else (0, "", ""))
+    while out and not out[-1][0]:
+        out.pop()
+    return out
+
+
 def classify(text: str) -> str | None:
     for t, rx in TYPE_PATTERNS:
         if rx.search(text or ""):
@@ -352,14 +363,14 @@ class Planner:
         """English labbook text of an order (what to do, what to watch out for)."""
         rows = [("Task", task_label(t)), ("Method", t.method), ("Sample", t.sample.split("|")[0]),
                 ("Project", t.project), ("Details / configuration", t.x("Details")),
-                ("Please pay attention to", t.x("Hinweise")), ("Priority", t.priority.split(" ", 1)[-1]),
+                ("Priority", t.priority.split(" ", 1)[-1]),
                 ("Resources", ", ".join(f"<a href='{escape(self.client.cfg['url'])}/database.php?mode=view&id={i}'>"
                                         f"{escape(n)}</a>" for i, n in parse_resources(t.x("Ressourcen")))),
                 ("Due", t.x("Frist")), ("Temperature (K)", t.temperature), ("Field (T)", t.field),
                 ("Angle (°)", t.angle), ("Frequency (Hz)", t.frequency), ("Note", t.note)]
         body = "".join(f"<tr><th style='text-align:left'>{escape(k)}</th><td>{escape(v).replace(chr(10), '<br>')}"
                        f"</td></tr>" for k, v in rows if str(v or "").strip())
-        return (f"<h2>Order {t.tid}: {escape(task_label(t))}</h2>"
+        return (f"<h2>Order: {escape(task_label(t))}</h2>"
                 f"<p>From {escape(self.me().get('fullname', ''))} to {escape(self.user_name(t.assignee))}, "
                 f"{datetime.now():%Y-%m-%d}.</p><table border='1' cellpadding='4'>{body}</table>"
                 f"<p>Please write results, observations and problems into this entry (or as a comment) and "
@@ -386,15 +397,92 @@ class Planner:
                            "teamgroups": []})
         self.client.patch("experiments", eid, {"canread": perm, "canwrite": perm})
 
-    def create_order(self, t: Task, plan_url: str | None, sample_ref: tuple | None = None,
-                     as_sample: bool = False) -> tuple[int, str]:
+    def _hint_field(self, eid: int, t: Task, instructions: bool = False):
+        """Extra fields of the entry: what to pay attention to (and, for a sample entry, the instructions
+        and the due date) - one field each, no MP fields."""
+        ef = {}
+        if t.x("Hinweise"):
+            ef["Please pay attention to"] = {"type": "text", "value": t.x("Hinweise"), "position": 1}
+        if instructions and t.x("Details"):
+            ef["Instructions"] = {"type": "text", "value": t.x("Details"), "position": 2}
+        if instructions and t.x("Frist"):
+            ef["Due"] = {"type": "date", "value": t.x("Frist"), "position": 3}
+        if not ef:
+            return
+        meta = schema.get_meta(self.client.entity("experiments", eid))
+        meta.setdefault("extra_fields", {}).update(ef)
+        self.client.patch("experiments", eid, {"metadata": json.dumps(meta, ensure_ascii=False)})
+
+    def _finish_entry(self, eid: int, t: Task, instructions: bool = False) -> str:
+        """Hint field, resource links, privacy; returns warnings."""
+        warn = ""
+        try:
+            self._hint_field(eid, t, instructions)
+        except Exception as exc:
+            warn += f"Extra field not written ({exc}). "
+        if t.x("Privat"):
+            try:
+                self.restrict(eid, [self.userid(), t.assignee])
+            except Exception as exc:
+                warn += f"Entry is still visible to the team (restricting failed: {exc}). "
+        return warn
+
+    def create_sample_entry(self, t: Task, follow: list[str], plan_url=None) -> tuple[int, str]:
+        """New growth: an entry named like the sample, from the thin-film template (category of the
+        template), precursors and material in the template's growth table, the hint in ONE extra field,
+        to-dos (steps) for the growth and the planned measurements; no MP plan fields."""
+        from . import labbook_config as lcfg, precursors
+        warn = ""
+        tname = lcfg.THIN_FILM["template"]
+        tpl = self.template_id(tname)
+        cat = None
+        if tpl is None:
+            warn += f"Template '{tname}' not found: plain entry created. "
+        else:
+            cat = (self.client.get_json(f"experiments_templates/{tpl}") or {}).get("category")
+        eid = int(self.client.create_experiment(t.sample_name(), template=tpl, category=cat))
+        # material + precursors into the growth table
+        try:
+            body = self.client.entity("experiments", eid).get("body") or ""
+            cells = {(c.layer, c.label): c for r in precursors.growth_table(body) for c in r}
+            edits = []
+            mat = cells.get(("", "Material"))
+            if mat is not None and t.x("Material"):
+                edits.append(precursors.Edit(mat.row, mat.col, mat.text, {"value": t.x("Material")}))
+            for n, (cid, title, mass) in enumerate(parse_precursors(t.x("Vorläufer")), 1):
+                c = cells.get(("", f"Prec{n}"))
+                if c is None or not cid:
+                    continue
+                vals = {"mass": float(mass.replace(",", "."))} if mass else {}
+                edits.append(precursors.Edit(c.row, c.col, c.text, vals,
+                                             precursors.Resource(cid, title, precursors.CHEM_CATEGORY)))
+            if edits:
+                precursors.write(self.client, "experiments", eid, edits=edits)
+        except Exception as exc:
+            warn += f"Material/precursors not written into the table ({exc}). "
+        done = {cid for cid, _, _ in parse_precursors(t.x("Vorläufer"))}
+        for rid, _ in parse_resources(t.x("Ressourcen")):
+            if rid not in done:
+                try:
+                    self.client._request("POST", f"experiments/{eid}/items_links/{rid}", b"{}", "application/json")
+                except Exception as exc:
+                    warn += f"Link to resource {rid} failed ({exc}). "
+        warn += self._finish_entry(eid, t, instructions=True)
+        ent = {"kind": "experiments", "id": eid, "title": t.sample_name()}
+        who, me = self.user_name(t.assignee), self.me().get("fullname", "")
+        for text, due in [(f"Grow {t.sample_name()}", t.x("Frist"))] + [(f, "") for f in follow]:
+            try:
+                todos.add(self.client, "experiments", text, ent, deadline=due, author=me, to=who)
+            except Exception as exc:
+                warn += f"To-do '{text}' not created ({exc}). "
+        return eid, warn.strip()
+
+    def create_order(self, t: Task, plan_url: str | None, sample_ref: tuple | None = None) -> tuple[int, str]:
         """Labbook entry for an order to a colleague plus a to-do step addressed to the person. Growth
         orders start from the thin-film template. Returns (id of the new experiment, warning or '')."""
         from . import labbook_config as lcfg
         warn = ""
-        title = f"Order {t.tid}: {task_label(t)}" + (f" – {t.sample_name()}" if t.sample_name() else "")
-        if as_sample:                                  # the entry IS the new sample (named like it)
-            title = t.sample_name()
+        title = f"Order: {task_label(t)}" + (f" – {t.sample_name()}" if t.sample_name() else "")
         tpl = None
         if t.method.lower() in GROWTH_METHODS:
             tpl = self.template_id(lcfg.THIN_FILM["template"])
@@ -416,13 +504,9 @@ class Planner:
                                      "application/json")
             except Exception as exc:
                 warn += f"Link to the sample entry failed ({exc}). "
-        if t.x("Privat"):
-            try:
-                self.restrict(eid, [self.userid(), t.assignee])
-            except Exception as exc:
-                warn += f"Entry is still visible to the team (restricting failed: {exc}). "
+        warn += self._finish_entry(eid, t)
         try:
-            todos.add(self.client, "experiments", f"{task_label(t)} ({t.tid})",
+            todos.add(self.client, "experiments", task_label(t) + (f" – {t.sample_name()}" if t.sample_name() else ""),
                       {"kind": "experiments", "id": eid, "title": title}, deadline=t.x("Frist"),
                       author=self.me().get("fullname", ""), to=self.user_name(t.assignee))
         except Exception as exc:

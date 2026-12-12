@@ -54,7 +54,7 @@ ATTRS = [f[1] for f in FIELDS] + ["extra"]
 # Optional extension fields of the evalprog Planer (any method, projects, orders for colleagues). They are
 # MP-NNN fields the schema does not know: the measurement program keeps unknown fields (see Task.extra),
 # so they are only added, never changed in the binding part. name -> default position offset.
-EXT_FIELDS = ["Methode", "Projekt", "Details", "Hinweise", "Frist", "Auftragseintrag", "Von", "Privat", "Ressourcen"]
+EXT_FIELDS = ["Methode", "Projekt", "Details", "Hinweise", "Frist", "Auftragseintrag", "Von", "Privat", "Ressourcen", "Material", "Vorläufer"]
 
 _ALIASES = {
     "priority": {"1": "1 hoch", "hoch": "1 hoch", "high": "1 hoch", "2": "2 normal", "normal": "2 normal",

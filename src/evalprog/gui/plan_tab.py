@@ -169,6 +169,27 @@ class TaskDialog(QDialog):
         row.addWidget(b_res)
         form.addRow("Ressourcen", row)
         self._show_res()
+        # growth: material + precursors (written into the growth table of the new sample entry)
+        self.ed_material = QLineEdit(task.x("Material"))
+        self.ed_material.setPlaceholderText("e.g. CIO")
+        form.addRow("Material", self.ed_material)
+        self.prec = []
+        have = messplan.parse_precursors(task.x("Vorläufer"))
+        for n in range(3):
+            cb = QComboBox()
+            cb.setEditable(True)
+            cb.setInsertPolicy(QComboBox.NoInsert)
+            ed = QLineEdit(have[n][2] if n < len(have) else "")
+            ed.setPlaceholderText("m (mg)")
+            ed.setMaximumWidth(90)
+            w = QWidget()
+            hl = QHBoxLayout(w)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.addWidget(cb, 1)
+            hl.addWidget(ed)
+            form.addRow(f"Prec{n + 1}", w)
+            self.prec.append((w, cb, ed, have[n] if n < len(have) else None))
+        self._chem_loaded = False
         self.chk_private = QCheckBox("Private: only I and the assigned person can see the labbook entry")
         self.chk_private.setChecked(bool(task.x("Privat")))
         form.addRow("", self.chk_private)
@@ -249,9 +270,36 @@ class TaskDialog(QDialog):
         for w in [self.ed[a] for a in ("temperature", "field", "angle", "frequency", "rate_T", "rate_H",
                                         "options")] + [self._cur_row, self.cb_kind, self.ed_seq]:
             self.form.setRowVisible(w, res)
-        grow = m in messplan.GROWTH_METHODS and not self.orig.n
+        isg = m in messplan.GROWTH_METHODS
+        for w in [self.ed_material] + [p[0] for p in self.prec]:
+            self.form.setRowVisible(w, isg)
+        if isg and not self._chem_loaded:
+            self._load_chemicals()
+        grow = isg and not self.orig.n
         self.lbl_follow.setVisible(grow)
         self.lst_follow.setVisible(grow)
+
+    def _load_chemicals(self):
+        self._chem_loaded = True
+        try:
+            items = [r for r in (self.items_fn() if self.items_fn else []) if r["cat"] == "Chemicals"]
+        except Exception as exc:
+            show_error(self, "elabFTW", exc)
+            return
+        for _, cb, _, cur in self.prec:
+            cb.addItem("", 0)
+            for r in items:
+                cb.addItem(r["title"], r["id"])
+            cb.setCurrentIndex(max(cb.findData(cur[0]), 0) if cur else 0)
+
+    def precursors_value(self) -> str:
+        out = []
+        for _, cb, ed, _ in self.prec:
+            i = cb.currentData() if cb.findText(cb.currentText()) >= 0 else None
+            out.append(f"{i}|{cb.currentText().strip()}|{ed.text().strip()}" if i else "")
+        while out and not out[-1]:
+            out.pop()
+        return ";".join(out)
 
     def followups(self) -> list[str]:
         if self.lst_follow.isHidden():
@@ -285,6 +333,10 @@ class TaskDialog(QDialog):
         if due and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
             QMessageBox.warning(self, "Task", "Frist: YYYY-MM-DD.")
             return
+        for _, _, ed, _ in self.prec:
+            if ed.text().strip() and not re.fullmatch(r"\d+([.,]\d+)?", ed.text().strip()):
+                QMessageBox.warning(self, "Task", "Precursor mass in mg (a number).")
+                return
         e = self.ed["entry"].text().strip()
         if e and not e.isdigit():
             QMessageBox.warning(self, "Task", "Messeintrag: the id of an elabFTW experiment (a number).")
@@ -305,6 +357,9 @@ class TaskDialog(QDialog):
         t.set_x("Projekt", self.ed_project.text().strip())
         t.set_x("Frist", self.ed_due.text().strip())
         t.set_x("Ressourcen", self.resources)
+        t.set_x("Material", self.ed_material.text().strip() if method.lower() in messplan.GROWTH_METHODS else "")
+        if method.lower() in messplan.GROWTH_METHODS and self._chem_loaded:
+            t.set_x("Vorläufer", self.precursors_value())
         t.set_x("Privat", "ja" if self.chk_private.isChecked() else "")
         t.set_x("Details", self.ed_details.toPlainText().strip())
         t.set_x("Hinweise", self.ed_hints.toPlainText().strip())
@@ -891,34 +946,28 @@ class PlanTab(QWidget):
 
     def _new_sample_entry(self, q: Task, follow: list[str]) -> bool:
         """Growth of a sample that does not exist yet: a new labbook entry from the thin-film template named
-        like the sample; the plan (this growth + the follow-up measurements) lives in that entry."""
+        like the sample (material, precursors in its table, hint in one extra field); the growth and the
+        planned measurements become to-dos of that entry. The entry stays a normal sample entry for the
+        other evaluation methods."""
         if QMessageBox.question(self, "Planer", f"Create the labbook entry '{q.sample_name()}' from the "
-                                f"thin-film template (assigned to {self.planner.user_name(q.assignee)}, "
-                                f"{'private' if q.x('Privat') else 'visible to the team'}) and a to-do for "
-                                "that person?") != QMessageBox.Yes:
+                                f"thin-film template (to-dos for {self.planner.user_name(q.assignee)}, "
+                                f"{'private' if q.x('Privat') else 'visible to the team'})?") != QMessageBox.Yes:
             return False
         try:
             with _Wait():
-                eid, warn = self.planner.create_order(q, None, None, as_sample=True)
+                eid, warn = self.planner.create_sample_entry(q, follow)
                 key = ("experiments", eid)
                 tgt = self.planner.target(key, fetch=True)
-                q.n = schema.next_number(tgt.local)
-                q.sample = q.sample_name()
-                q.set_x("Auftragseintrag", str(eid))
-                tgt.change(q, schema.ATTRS)
-                for name in follow:
-                    f = messplan.standard_task(tgt.local, name, q.sample, q.assignee, "manuell")
-                    f.set_x("Projekt", q.project)
-                    tgt.change(f, schema.ATTRS)
-                self.planner.save(tgt)
         except Exception as exc:
             show_error(self, "elabFTW", exc)
             return False
-        s = messplan.PlanSample(q.sample, q.sample, "film", key, self.planner.userid(), title=tgt.title)
+        name = q.sample_name()
+        s = messplan.PlanSample(name, name, "film", key, self.planner.userid(), title=tgt.title)
         self.samples.append(s)
         self._fill_samples()
         self.lst.setCurrentRow(self.samples.index(s))
-        self.lbl.setText(f"New labbook entry #{eid} '{q.sample}' created with the plan." + (f" {warn}" if warn else ""))
+        self.lbl.setText(f"Labbook entry #{eid} '{name}' created; to-dos: growth"
+                         + (f" + {', '.join(follow)}" if follow else "") + (f". {warn}" if warn else ""))
         if warn:
             QMessageBox.warning(self, "Planer", warn)
         return True
