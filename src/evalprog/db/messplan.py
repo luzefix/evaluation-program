@@ -50,10 +50,12 @@ TYPE_PATTERNS = [
 
 # Methods of the Planer (extension field "Methode"). Resistance measurements keep their schema Messart;
 # everything else is Messart "Sonstiges" with the method as default title.
-METHODS = ["Widerstand", "XRD", "XRR", "RSM", "Rocking curve", "AFM", "MPMS", "TEM", "Ellipsometrie", "FIB",
-           "Wachstum", "Präparation", "Kontaktierung", "Sonstiges"]
-GROUP_PLAN_TITLE = "Messplan und Aufträge"          # shared plan entry for orders without a sample
-ORDER_TAG = "Auftrag"
+METHODS = ["Widerstand", "XRD", "XRR", "RSM", "Rocking curve", "AFM", "MPMS", "TEM", "Ellipsometry", "FIB",
+           "Growth", "Preparation", "Contacting", "Other"]
+GROWTH_METHODS = ("growth", "wachstum")
+GROUP_PLAN_TITLE = "Measurement plan and orders"    # shared plan entry for orders without a sample
+OLD_GROUP_PLAN_TITLE = "Messplan und Aufträge"
+ORDER_TAG = "Order"
 
 
 def classify(text: str) -> str | None:
@@ -313,12 +315,15 @@ class Planner:
         Found by its title (cached in elabftw.json as "messplan_group_entry"); created on demand."""
         ref = self.cfg.get("messplan_group_entry")
         if not ref:
-            for e in self.client.get_json("experiments", q=GROUP_PLAN_TITLE, limit=50) or []:
-                if (e.get("title") or "").lower().startswith(GROUP_PLAN_TITLE.lower()):
-                    ref = {"kind": "experiments", "id": int(e["id"])}
+            for q in (GROUP_PLAN_TITLE, OLD_GROUP_PLAN_TITLE):
+                for e in self.client.get_json("experiments", q=q, limit=50) or []:
+                    if (e.get("title") or "").lower().startswith(q.lower()):
+                        ref = {"kind": "experiments", "id": int(e["id"])}
+                        break
+                if ref:
                     break
         if not ref and create:
-            title = f"{GROUP_PLAN_TITLE} – Gruppe"
+            title = f"{GROUP_PLAN_TITLE} – group"
             ref = {"kind": "experiments", "id": int(self.client.create_experiment(title, tags=["Messplan"]))}
         if not ref:
             return None
@@ -329,39 +334,64 @@ class Planner:
             elab.save_config(cfg)
         key = (ref["kind"], int(ref["id"]))
         t = self.target(key, fetch=key not in self.targets)
-        return PlanSample("(Gruppe: Aufträge & Projekte)", "", "group", key, t.entity.get("userid", ""),
+        return PlanSample("(Group: orders & projects)", "", "group", key, t.entity.get("userid", ""),
                           title=t.title or GROUP_PLAN_TITLE)
 
     # ------------------------------------------------- labbook order
     def order_html(self, t: Task, plan_url: str) -> str:
-        """German labbook text of an order (what to do, what to watch out for)."""
-        rows = [("Auftrag", task_label(t)), ("Methode", t.method), ("Probe", t.sample.split("|")[0]),
-                ("Projekt", t.project), ("Details / Konfiguration", t.x("Details")),
-                ("Worauf achten", t.x("Hinweise")), ("Priorität", t.priority), ("Frist", t.x("Frist")),
-                ("Temperatur (K)", t.temperature), ("Feld (T)", t.field), ("Winkel (°)", t.angle),
-                ("Frequenz (Hz)", t.frequency), ("Notiz", t.note)]
+        """English labbook text of an order (what to do, what to watch out for)."""
+        rows = [("Task", task_label(t)), ("Method", t.method), ("Sample", t.sample.split("|")[0]),
+                ("Project", t.project), ("Details / configuration", t.x("Details")),
+                ("Please pay attention to", t.x("Hinweise")), ("Priority", t.priority.split(" ", 1)[-1]),
+                ("Due", t.x("Frist")), ("Temperature (K)", t.temperature), ("Field (T)", t.field),
+                ("Angle (°)", t.angle), ("Frequency (Hz)", t.frequency), ("Note", t.note)]
         body = "".join(f"<tr><th style='text-align:left'>{escape(k)}</th><td>{escape(v).replace(chr(10), '<br>')}"
                        f"</td></tr>" for k, v in rows if str(v or "").strip())
-        return (f"<h2>Auftrag {t.tid}: {escape(task_label(t))}</h2>"
-                f"<p>Von {escape(self.me().get('fullname', ''))} an {escape(self.user_name(t.assignee))}, "
-                f"{datetime.now():%d.%m.%Y}.</p><table border='1' cellpadding='4'>{body}</table>"
-                f"<p>Bitte Ergebnisse, Besonderheiten und Probleme als Kommentar oder in diesem Eintrag "
-                f"festhalten und den Status im Messplan auf „erledigt“ setzen: "
-                f"<a href='{escape(plan_url)}'>Messplan</a>.</p>")
+        return (f"<h2>Order {t.tid}: {escape(task_label(t))}</h2>"
+                f"<p>From {escape(self.me().get('fullname', ''))} to {escape(self.user_name(t.assignee))}, "
+                f"{datetime.now():%Y-%m-%d}.</p><table border='1' cellpadding='4'>{body}</table>"
+                f"<p>Please write results, observations and problems into this entry (or as a comment) and "
+                f"set the status in the measurement plan to 'erledigt' when done: "
+                f"<a href='{escape(plan_url)}'>measurement plan</a>.</p>")
 
-    def create_order(self, t: Task, plan_url: str) -> int:
-        """Labbook entry for an order to a colleague (visible to the team) plus a to-do step addressed to
-        the person. Returns the id of the new experiment."""
-        title = f"Auftrag {t.tid}: {task_label(t)}" + (f" – {t.sample_name()}" if t.sample_name() else "")
-        eid = self.client.create_experiment(title, tags=[ORDER_TAG])
-        self.client.patch("experiments", eid, {"body": self.order_html(t, plan_url)})
+    def template_id(self, title: str):
+        for tp in self.client.get_json("experiments_templates") or []:
+            if (tp.get("title") or "").strip().lower() == title.strip().lower():
+                return int(tp["id"])
+        return None
+
+    def restrict(self, eid: int, userids):
+        """Only the owner and ``userids`` may read and write the experiment."""
+        perm = json.dumps({"base": 10, "teams": [], "users": [int(u) for u in userids if str(u).isdigit()],
+                           "teamgroups": []})
+        self.client.patch("experiments", eid, {"canread": perm, "canwrite": perm})
+
+    def create_order(self, t: Task, plan_url: str) -> tuple[int, str]:
+        """Labbook entry for an order to a colleague plus a to-do step addressed to the person. Growth
+        orders start from the thin-film template. Returns (id of the new experiment, warning or '')."""
+        from . import labbook_config as lcfg
+        warn = ""
+        title = f"Order {t.tid}: {task_label(t)}" + (f" – {t.sample_name()}" if t.sample_name() else "")
+        tpl = None
+        if t.method.lower() in GROWTH_METHODS:
+            tpl = self.template_id(lcfg.THIN_FILM["template"])
+            if tpl is None:
+                warn = f"Template '{lcfg.THIN_FILM['template']}' not found: plain entry created. "
+        eid = int(self.client.create_experiment(title, template=tpl, tags=[ORDER_TAG]))
+        old = (self.client.entity("experiments", eid).get("body") or "") if tpl else ""
+        self.client.patch("experiments", eid, {"body": self.order_html(t, plan_url) + ("<hr>" + old if old else "")})
+        if t.x("Privat"):
+            try:
+                self.restrict(eid, [self.userid(), t.assignee])
+            except Exception as exc:
+                warn += f"Entry is still visible to the team (restricting failed: {exc}). "
         try:
             todos.add(self.client, "experiments", f"{task_label(t)} ({t.tid})",
                       {"kind": "experiments", "id": eid, "title": title}, deadline=t.x("Frist"),
                       author=self.me().get("fullname", ""), to=self.user_name(t.assignee))
-        except Exception:
-            pass                      # the entry is the order; the step is a reminder only
-        return int(eid)
+        except Exception as exc:
+            warn += f"To-do step not created ({exc}). "
+        return eid, warn.strip()
 
     # ---------------------------------------------------------- targets
     def target(self, key: tuple, fetch: bool = False) -> Target:

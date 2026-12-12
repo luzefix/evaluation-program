@@ -122,6 +122,9 @@ class TaskDialog(QDialog):
         form.addRow("Probe", self.ed_sample)
         self.ed_project = QLineEdit(task.project)
         form.addRow("Projekt", self.ed_project)
+        self.chk_private = QCheckBox("Private: only I and the assigned person can see the labbook entry")
+        self.chk_private.setChecked(bool(task.x("Privat")))
+        form.addRow("", self.chk_private)
         self.ed_due = QLineEdit(task.x("Frist"))
         self.ed_due.setPlaceholderText("YYYY-MM-DD")
         form.addRow("Frist", self.ed_due)
@@ -207,6 +210,7 @@ class TaskDialog(QDialog):
         t.sample = self.ed_sample.text().strip()
         t.set_x("Projekt", self.ed_project.text().strip())
         t.set_x("Frist", self.ed_due.text().strip())
+        t.set_x("Privat", "ja" if self.chk_private.isChecked() else "")
         t.set_x("Details", self.ed_details.toPlainText().strip())
         t.set_x("Hinweise", self.ed_hints.toPlainText().strip())
         for a, _ in self.TEXT:
@@ -835,13 +839,13 @@ class PlanTab(QWidget):
         if not str(t.assignee).strip() or str(t.assignee) == self.planner.userid():
             QMessageBox.information(self, "Planer", "Assign the task to a colleague (Zuständig) first.")
             return
-        if QMessageBox.question(self, "Planer", f"Create a labbook entry for {t.tid} ({t.label()}) visible to "
-                                f"the team and a to-do for {self.planner.user_name(t.assignee)}?") \
+        if QMessageBox.question(self, "Planer", f"Create an English labbook entry for {t.tid} ({t.label()}) "
+                                f"({'private' if t.x('Privat') else 'visible to the team'}) and a to-do for {self.planner.user_name(t.assignee)}?") \
                 != QMessageBox.Yes:
             return
         try:
             with _Wait():
-                eid = self.planner.create_order(t, self._url(*self.cur.target))
+                eid, warn = self.planner.create_order(t, self._url(*self.cur.target))
                 t.set_x("Auftragseintrag", str(eid))
                 self.tgt().change(t, {"extra"})
                 self.planner.save(self.tgt())
@@ -850,6 +854,8 @@ class PlanTab(QWidget):
             return
         self._changed(t.n)
         self.lbl.setText(f"{t.tid}: labbook entry #{eid} created.")
+        if warn:
+            QMessageBox.warning(self, "Planer", warn)
 
     def on_discard(self):
         t = self._selected()

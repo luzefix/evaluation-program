@@ -133,7 +133,7 @@ def compose(kind: str, text: str, created: str = "", solution: str = "", author:
         out += f" ({created}" + (f", {author.strip()}" if author.strip() else "") + \
                (f" → {to.strip()}" if to.strip() else "") + ")"
     if solution and solution.strip():
-        out += " — Lösung: " + " ".join(solution.split())
+        out += " — Solution: " + " ".join(solution.split())
     return out
 
 
