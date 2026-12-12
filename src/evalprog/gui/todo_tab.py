@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdi
 from evalprog.db import elab, elab_users
 from evalprog.db import todos as T
 
-from .widgets import combo, info_label, show_error
+from .widgets import combo, group, hbox, info_label, scroll_panel, show_error
 
 COLS = ["Kind", "Text", "Entry (sample / measurement / device)", "Written", "Deadline", "Status", "Done"]
 SCOPES = ["My entries", "Whole team"]
@@ -161,23 +161,24 @@ class TodoTab(QWidget):
         self._started = False
         self.users = elab_users.Users()
 
-        lay = QVBoxLayout(self)
-        bar = QHBoxLayout()
+        # same layout as the Database tab: control panel left, table right
+        panel, lay = scroll_panel(400)
         self.cb_user = QComboBox()
         self.cb_user.setToolTip("elabFTW user whose key is used (users: Planer tab → Users …)")
+        self.b_reload = QPushButton("Reload")
+        self.lbl_src = info_label("Everything is stored in elabFTW, nothing on this computer or the chair drive.")
+        lay.addWidget(group("elabFTW", [("User", self.cb_user), self.b_reload, self.lbl_src]))
+
         self.scope = combo(SCOPES)
         self.scope.setToolTip("Steps in your own entries, or in all entries of the team")
         self.show_sel = combo(SHOW)
         self.kind = combo(KINDS)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search text, sample, entry …")
+        self.search.setPlaceholderText("text, sample, entry, e.g. CIO38, PPMS")
         self.search.setClearButtonEnabled(True)
-        self.b_reload = QPushButton("Reload")
-        for w in (QLabel("User:"), self.cb_user, self.scope, self.show_sel, self.kind, self.search, self.b_reload):
-            bar.addWidget(w)
-        bar.setStretchFactor(self.search, 1)
-        lay.addLayout(bar)
-        acts = QHBoxLayout()
+        lay.addWidget(group("Filter", [("Entries", self.scope), ("Status", self.show_sel), ("Kind", self.kind),
+                                       ("Search", self.search)]))
+
         self.b_new = QPushButton("New to-do …")
         self.b_problem = QPushButton("New problem …")
         self.b_done = QPushButton("Done / solved …")
@@ -185,29 +186,35 @@ class TodoTab(QWidget):
         self.b_edit = QPushButton("Edit text …")
         self.b_dead = QPushButton("Deadline …")
         self.b_open = QPushButton("Open in elabFTW")
-        for w in (self.b_new, self.b_problem, self.b_done, self.b_reopen, self.b_edit, self.b_dead, self.b_open):
-            acts.addWidget(w)
-        acts.addStretch(1)
-        lay.addLayout(acts)
-        self.status = info_label("")
-        lay.addWidget(self.status)
+        lay.addWidget(group("To-dos and problems", [hbox(self.b_new, self.b_problem), hbox(self.b_done, self.b_reopen),
+                                                    hbox(self.b_edit, self.b_dead), self.b_open]))
+        lay.addWidget(group("Where they are stored", [info_label(
+            "To-dos and problems of a sample, measurement or device are steps of that elabFTW entry (also on "
+            "elabFTW's own to-do page); others go to your personal elabFTW to-do list. A problem is a step whose "
+            "text starts with 'Problem:'; the solution is added to its text when it is closed. Done steps are "
+            "listed for entries with open steps or that were written from here.")]))
 
+        self.status = QLabel("")
         self.table = QTableWidget(0, len(COLS))
         self.table.setHorizontalHeaderLabels(COLS)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setAlternatingRowColors(True)
         self.table.setSortingEnabled(True)
         self.table.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)   # own order until a click
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.horizontalHeader().setSectionsMovable(True)
         self.table.setWordWrap(True)
-        lay.addWidget(self.table, 1)
-        lay.addWidget(info_label(
-            "Everything lives in elabFTW: to-dos and problems of a sample, measurement or device are steps of "
-            "that entry (also shown on elabFTW's to-do page), others go to your personal elabFTW to-do list. "
-            "A problem is a step whose text starts with 'Problem:'; the solution is added to its text when it is "
-            "closed. Done steps are only listed for entries with open steps or that were written from here."))
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(self.status)
+        rl.addWidget(self.table, 1)
+        main = QHBoxLayout(self)
+        main.addWidget(panel)
+        main.addWidget(right, 1)
 
         self._fill_users()
         self.scope.currentIndexChanged.connect(self.reload)
