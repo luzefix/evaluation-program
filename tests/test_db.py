@@ -293,3 +293,36 @@ def test_library_rows_and_orientation():
     o2 = hh.orientation_from_library(rows[1])                                  # field along x = current
     assert o2.relation().startswith("H ∥ j (longitudinal)") and o2.out_of_plane is False
     assert hh.orientation_from_library(rows[2]).label() == ""                 # no crystal data
+
+
+HETERO = """<table>
+<tr><td>Stack</td><td>Substrate: STO</td></tr>
+<tr><td>&nbsp;</td><td><strong>Material</strong>: LSCO overdoped</td><td><strong>Dep</strong>: 450 µl in 1000 sps</td></tr>
+<tr><td>&nbsp;</td><td><strong>Material</strong>: CIO</td><td><strong>Dep</strong>: 75 µl in 200 sps</td></tr>
+<tr><td>Capping layer?:</td><td><strong>Material</strong>:</td><td><strong>Dep</strong>: µl in sps</td></tr>
+<tr><td>LSCO overdoped</td><td>T<sub>Dep</sub>= 901 °C</td><td>T<sub>Shutter</sub>= 860 °C</td></tr>
+<tr><td>&nbsp;</td><td>V<sub>Heater</sub>= 21,5 V</td></tr>
+<tr><td>CIO</td><td>T<sub>Dep</sub>= 721 °C</td></tr>
+<tr><td>CIO</td><td>V<sub>Heater</sub>= 18,7 V</td></tr>
+</table>"""
+
+
+def test_parse_body_heterostructure_temperatures():
+    p, _ = elab.parse_body(HETERO)
+    assert p["T_Dep"] == 901 and p["T_Shutter"] == 860 and p["V_Heater"] == 21.5
+    assert p["L2 T_Dep"] == 721 and p["L2 V_Heater"] == pytest.approx(18.7)
+    assert p["L2 Dep volume"] == 75 and "cap Dep volume" not in p
+
+
+def test_parser_change_forces_resync(tmp_path, monkeypatch):
+    ents = [{"id": 1, "title": "CIO41_STO(001)", "body": BODY, "category_title": "Thin Film Growth",
+             "modified_at": "x"}]
+    monkeypatch.setattr(elab.Client, "entities", lambda self, kind: iter(ents))
+    cfg = {"url": "https://x", "api_key": "k", "categories": ["Thin Film Growth"]}
+    db = Database(tmp_path / "t.sqlite")
+    elab.sync(db, cfg=cfg, log=None)
+    assert db.get_meta("elab_parser") == elab.PARSER_VERSION and not elab.due(db)
+    db.set_meta("elab_parser", "1")                   # synced with the old parser
+    assert elab.due(db)
+    rep = elab.sync(db, cfg=cfg, log=None)
+    assert rep.updated == ["CIO41"] and db.get_meta("elab_parser") == elab.PARSER_VERSION

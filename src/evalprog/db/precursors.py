@@ -360,27 +360,19 @@ def _classify(text: str, inner: str, col: int) -> tuple[str, str, str, dict, boo
 
 
 def _growth_rows(body: str):
-    """The growth table: list of rows of (Cell, inner_start, inner_end, inner). Empty if none."""
-    layer = 0
-    for rows in _cells(body):
-        if rows and rows[0] and rows[0][0][0].lower() == "parameter":
-            continue
+    """The growth table: list of rows of (Cell, inner_start, inner_end, inner). Empty if none.
+    Layer prefixes as in :func:`evalprog.db.elab.parse_body` (:func:`elab.row_prefixes`)."""
+    tables = [rows for rows in _cells(body) if not (rows and rows[0] and rows[0][0][0].lower() == "parameter" and len(rows) > 1)]
+    prefixes = iter(elab.row_prefixes([[[c[0] for c in r] for r in rows] for rows in tables]))
+    for rows in tables:
+        pres = [next(prefixes) if cells else "" for cells in rows]
         texts = [c[0] for r in rows for c in r]
         if not any(RE_PREC_CELL.match(t) or t.lower().startswith("material") for t in texts):
             continue
         out = []
-        for i, cells in enumerate(rows):
+        for i, (cells, pre) in enumerate(zip(rows, pres)):
             tx = [c[0] for c in cells]
             has_mat = any(t.lower().startswith("material") for t in tx)
-            if has_mat:
-                layer += 1
-            # layer prefix exactly as elab.parse_body numbers the parameters
-            if tx and tx[0].lower().startswith("capping"):
-                pre = "cap "
-            elif has_mat and layer > 1:
-                pre = f"L{layer} "
-            else:
-                pre = ""
             mat = next((re.sub(r"^material\s*:\s*", "", t, flags=re.I) for t in tx
                         if t.lower().startswith("material")), "")
             used = bool(mat.strip()) if has_mat else True
