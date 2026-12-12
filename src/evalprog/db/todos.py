@@ -243,9 +243,20 @@ def me(client) -> dict:
     return {"userid": int(u.get("userid") or 0), "fullname": name}
 
 
+def team_users(client) -> list[dict]:
+    """Users of the own team only (GET users lists the whole institute)."""
+    us = client.get_json("users") or []
+    m = client.get_json("users/me") or {}
+    tid = m.get("team")
+    if tid is None:
+        return us
+    mine = [u for u in us if any(t.get("id") == tid and not t.get("is_archived") for t in u.get("teams") or [])]
+    return mine or us
+
+
 def team_names(client) -> list[str]:
     try:
-        us = client.get_json("users") or []
+        us = team_users(client)
     except Exception:
         return []
     names = {u.get("fullname") or f"{u.get('firstname', '')} {u.get('lastname', '')}".strip() for u in us}

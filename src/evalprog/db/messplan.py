@@ -228,7 +228,7 @@ class Planner:
         """(userid, full name) of the team; only the own user if the list is not readable."""
         if self._users is None:
             try:
-                us = self.client.get_json("users")
+                us = todos.team_users(self.client)
                 self._users = sorted({(str(u["userid"]), u.get("fullname") or f"{u.get('firstname', '')} "
                                        f"{u.get('lastname', '')}".strip()) for u in us if u.get("userid")},
                                      key=lambda x: x[1].lower())
