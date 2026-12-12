@@ -15,7 +15,7 @@ SECTIONS = {
     "R(T)": "R(T)", "R(H) / Harmonics": "R(H) / Harmonics", "Noise": "Noise",
     "Relaxation": "Relaxation and f-Sweep", "f-Sweep": "Relaxation and f-Sweep", "AFM": "AFM", "TEM": "TEM",
     "Phase diagram": "Phase diagram", "Ellipsometry": "Ellipsometry", "Database": "Database",
-    "Planer": "Database", "Resources": "Resources", "Start": "Everyday workflow",
+    "Planer": "Database", "Resources": "Resources", "To-dos": "To-dos", "Start": "Everyday workflow",
 }
 
 
