@@ -658,11 +658,11 @@ class DatabaseTab(QWidget):
         self._stale = False
         try:
             db = current_db()
-            self.full = db.table()
+            self.full = db.table(all_samples=True)     # lab-book samples without measurements too
             self._add_precursor_status(db)
             where = getattr(db, "shared_path", None) or db.path
             self.lbl_db.setText(f"{where}<br>{db_status(db)}<br>{len(db.sample_names())} samples, "
-                                f"{len(self.full)} measurements")
+                                f"{int(self.full['id'].notna().sum())} measurements")
             ar_root = archive_root(self, ask=False)
             self.lbl_arch.setText(ar_root or "not set (asked at the first archiving)")
             last = db.get_meta("elab_last_sync")
@@ -699,6 +699,8 @@ class DatabaseTab(QWidget):
         df = self.full
         if df.empty:
             return df
+        if not self.per_sample_mode():
+            df = df[df["id"].notna()]               # rows of samples without measurements
         if self.cb_tech.currentText() != "all":
             df = df[df["technique"] == self.cb_tech.currentText()]
         if self.cb_stype.currentText() != "all":
@@ -740,7 +742,7 @@ class DatabaseTab(QWidget):
 
     def refilter(self, *_):
         df = self.filtered()
-        nmeas = len(df)
+        nmeas = int(df["id"].notna().sum()) if "id" in df.columns else len(df)
         key = "ids" if self.per_sample_mode() else "id"
         if self.per_sample_mode():
             df = per_sample(df)
@@ -758,11 +760,15 @@ class DatabaseTab(QWidget):
                 self.view.setColumnWidth(i, 220)
             self.view.setColumnHidden(i, str(df.columns[i]) in ("id", "ids"))
         if self.per_sample_mode():
-            self.lbl_count.setText(f"{len(df)} samples ({nmeas} of {len(self.full)} measurements) — "
+            self.lbl_count.setText(f"{len(df)} samples ({nmeas} of {int(self.full['id'].notna().sum())} measurements) — "
                                    f"result columns show the latest saved value")
         else:
-            self.lbl_count.setText(f"{len(df)} of {len(self.full)} measurements — click a header to sort, "
-                                   f"double-click a row to edit the sample")
+            self.lbl_count.setText(f"{len(df)} of {int(self.full['id'].notna().sum())} measurements — click a header to sort, "
+                                   f"double-click a row to edit the sample"
+                                   + (f" — {n0} samples without measurements (e.g. from the lab book) are "
+                                      f"listed in the 'per sample' view"
+                                      if (n0 := int(self.full.loc[self.full["id"].isna(), "sample"].nunique()))
+                                      else ""))
         self._update_axes(df)
         self._update_curve_names()
 

@@ -45,6 +45,8 @@ from .store import Database, get_db
 CONFIG_PATH = USER_DIR / "elabftw.json"
 SOURCE = "elabFTW"
 SYNC_INTERVAL = timedelta(days=1)
+# bump when parse_body reads entries differently: the next sync then re-reads every entry
+PARSER_VERSION = "2"   # 2: temperature blocks of heterostructures get the layer prefix (L2 T_Dep, ...)
 
 
 # ----------------------------------------------------------------- config
@@ -419,7 +421,7 @@ def parse_body(body: str) -> tuple[dict, dict]:
         if unit:
             units[k] = unit.strip()
 
-    layer = 0
+    prefixes = iter(row_prefixes([t for t in p.tables if not (t and t[0] and t[0][0].lower() == "parameter" and len(t) > 1)]))
     for table in p.tables:
         if table and table[0] and table[0][0].lower() == "parameter" and len(table) > 1:
             head = table[0][1:]
@@ -434,15 +436,7 @@ def parse_body(body: str) -> tuple[dict, dict]:
             if not row:
                 continue
             first = row[0]
-            has_mat = any(c.lower().startswith("material") for c in row)
-            if has_mat:
-                layer += 1
-            if first.lower().startswith("capping"):
-                pre = "cap "
-            elif has_mat and layer > 1:
-                pre = f"L{layer} "
-            else:
-                pre = ""
+            pre = next(prefixes)
             plain = []
             for c in row[1:]:
                 if not c:
@@ -476,6 +470,42 @@ def parse_body(body: str) -> tuple[dict, dict]:
             if plain and first.endswith(":"):
                 put(pre + first.rstrip(":").strip(), "; ".join(plain))
     return params, units
+
+
+def row_prefixes(tables) -> list[str]:
+    """Layer prefix of every non-empty row of ``tables`` (lists of rows of cell texts, without the
+    results table), in order: layer rows ('Material: ...') give '' for the first layer, then
+    'L2 ', 'L3 ', ...; the capping layer 'cap '. The temperature blocks below ('LSCO | T_Dep = 900 °C',
+    continued by rows with an empty or the same first cell) belong to the used layers in order: the n-th
+    block gets the prefix of the n-th layer with a material. Other rows get ''."""
+    out, used, layer, block, label = [], [], 0, 0, None
+    for table in tables:
+        for row in table:
+            if not row:
+                continue
+            first = row[0]
+            has_mat = any(c.lower().startswith("material") for c in row)
+            if has_mat:
+                layer += 1
+            if first.lower().startswith("capping"):
+                pre = "cap "
+            elif has_mat and layer > 1:
+                pre = f"L{layer} "
+            else:
+                pre = ""
+            if has_mat:
+                mat = next((re.sub(r"^material\s*:\s*", "", c, flags=re.I) for c in row
+                            if c.lower().startswith("material")), "")
+                if mat.strip():
+                    used.append(pre)
+            elif not first.lower().startswith("capping") and any(RE_EQ.match(c) for c in row[1:] if c):
+                if first and not first.endswith(":") and first != label:
+                    block += 1                       # 'LSCO | T_Dep = ...' starts the block of a layer
+                    label = first
+                if 0 < block <= len(used):
+                    pre = used[block - 1]
+            out.append(pre)
+    return out
 
 
 def parse_extra_fields(metadata) -> tuple[dict, dict]:
@@ -598,6 +628,8 @@ def sync(db: Database | None = None, cfg: dict | None = None, force: bool = Fals
 
 def _sync(db: Database, cfg: dict, force: bool) -> SyncReport:
     client = Client(cfg)
+    reparse = db.get_meta("elab_parser") != PARSER_VERSION
+    force = force or reparse
     cats = [c.lower() for c in cfg.get("categories") or []]
     rep = SyncReport()
     for kind in cfg.get("entities") or ["experiments"]:
@@ -628,12 +660,16 @@ def _sync(db: Database, cfg: dict, force: bool) -> SyncReport:
             else:
                 rep.skipped += 1
     db.set_meta("elab_last_sync", datetime.now().isoformat(timespec="seconds"))
+    if reparse:
+        db.set_meta("elab_parser", PARSER_VERSION)
     return rep
 
 
 def due(db: Database | None = None) -> bool:
-    """True if the last successful sync is older than one day."""
+    """True if the last successful sync is older than one day (or the parser changed)."""
     db = db or get_db()
+    if db.get_meta("elab_parser") != PARSER_VERSION:
+        return True
     last = db.get_meta("elab_last_sync")
     if not last:
         return True

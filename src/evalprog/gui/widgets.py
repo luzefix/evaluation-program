@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import traceback
 from pathlib import Path
 
@@ -22,6 +23,11 @@ SETTINGS = ("EvaluationProgram", "EvaluationProgram")
 
 
 def settings() -> QSettings:
+    """The user's settings; with EVALPROG_SETTINGS_DIR set (tests) an ini file in that folder."""
+    folder = os.environ.get("EVALPROG_SETTINGS_DIR")
+    if folder:
+        QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, folder)
+        return QSettings(QSettings.IniFormat, QSettings.UserScope, *SETTINGS)
     return QSettings(*SETTINGS)
 
 

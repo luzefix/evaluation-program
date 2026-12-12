@@ -580,19 +580,22 @@ class Database:
         return out
 
     # ------------------------------------------------------------ flat view
-    def table(self, with_params: bool = True) -> pd.DataFrame:
+    def table(self, with_params: bool = True, all_samples: bool = False) -> pd.DataFrame:
         """One row per measurement: base columns, then the main results
         (``'<technique> <key> (unit)'``, e.g. ``XRD c mean (Å)``), the detail results
         (``'<technique> <key> [<label>] (unit)'``) and the sample parameters (``syn: ...``).
 
         ``df.attrs`` holds the column groups: ``main``, ``detail``, ``syn_key``, ``syn``.
+        ``all_samples``: also one row (``id`` empty) for every sample without measurements,
+        e.g. synthesized samples from the lab book.
         """
         have = self.sample_columns()
         char = ", ".join(f"s.{c}" if c in have else f"NULL AS {c}" for c in CHAR_FIELDS)
         base = pd.read_sql_query(
             "SELECT m.id, s.name AS sample, s.sample_type, m.technique, m.label, m.measured_at, m.saved_at, "
             f"s.material, s.substrate, s.orientation, s.thickness_nm, {char}, NULL AS \"{MISMATCH_COLUMN}\", "
-            "m.raw_path, m.sample_id FROM measurements m JOIN samples s ON s.id = m.sample_id ORDER BY m.saved_at",
+            "m.raw_path, s.id AS sample_id FROM samples s "
+            + ("LEFT JOIN" if all_samples else "JOIN") + " measurements m ON s.id = m.sample_id ORDER BY m.saved_at",
             self.con)
         base = fill_structure_defaults(base)
         res = pd.read_sql_query("SELECT r.measurement_id, m.technique, r.key, r.label, r.value, r.text, r.unit "
