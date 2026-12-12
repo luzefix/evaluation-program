@@ -25,6 +25,7 @@ from evalprog.core.export import now, save_canvas, write_frame, write_origin
 from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair,
                      remember, run_async)
 from .db_widgets import SaveToDB, file_date
+from .xrd_fringe_panel import FringePanel
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
                       open_files, scroll_panel, show_error, spin)
 
@@ -155,12 +156,16 @@ class XRDTab(QWidget):
         self.tabs = QTabWidget()
         self.tabs.addTab(prev, "Preview")
         self.tabs.addTab(self.cmp, "Comparison")
+        self.fringes = FringePanel(self)
+        self.tabs.addTab(self.fringes, "Fringes / superlattice")
         analysis_layout(self, panel, self.tabs, self.log_box)
         remember("xrd", {"sub": self.cb_sub, "orient": self.cb_orient, "model": self.cb_model,
                          "radius": self.sp_radius, "phase": self.cb_phase})
         self._empty_plot()
 
     def _current_figure(self):
+        if self.tabs.currentWidget() is self.fringes:
+            return self.fringes.plot.figure
         return self.cmp.figure if self.tabs.currentWidget() is self.cmp else self.plot.figure
 
     # ------------------------------------------------------------- several scans
@@ -415,7 +420,9 @@ class XRDTab(QWidget):
         ax.clear()
         if self.scan is None:
             self._empty_plot()
+            self.fringes.refresh()
             return
+        self.fringes.refresh()
         x = self.corrected_x()
         y = self.scan.intensity
         ax.semilogy(x, np.clip(y, 0.5, None), "k-", lw=0.8)
@@ -559,12 +566,13 @@ class XRDTab(QWidget):
         if self.sub_result is not None:
             for sp in self.sub_result.peaks:
                 res.append(Result("FWHM substrate", sp.fit.main.fwhm, None, "deg", sp.label))
+        res += self.fringes.db_results()
         settings = {"correction": c.describe(), "wavelength": self.scan.wavelength,
                     "substrate": self.cb_sub.currentText(), "orientation": self.cb_orient.currentText()}
         return Measurement(sample="", technique="XRD", raw_path=str(self.scan.path) if self.scan.path else None,
                            measured_at=file_date(self.scan.path), settings=settings, results=res,
                            curves=[Curve("2theta-omega (corrected)", self.corrected_x(), self.scan.intensity,
-                                         "2θ (°)", "Intensity (counts)")])
+                                         "2θ (°)", "Intensity (counts)")] + self.fringes.db_curves())
 
     def on_save_results(self):
         if self.scan is None:
@@ -591,7 +599,8 @@ class XRDTab(QWidget):
         if self.scan is None:
             return
         fig = self._current_figure()
-        p = f"{self._base()}_xrd{'_comparison' if fig is not self.plot.figure else ''}.png"
+        suffix = {id(self.cmp.figure): "_comparison", id(self.fringes.plot.figure): "_fringes"}.get(id(fig), "")
+        p = f"{self._base()}_xrd{suffix}.png"
         save_canvas(fig, p, self.export.dpi())
         self.log(f"Figure saved: {p}")
         self.db.attach(p, "figure")

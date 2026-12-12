@@ -705,3 +705,51 @@ def test_precursor_dialog(window, tmp_path, monkeypatch):
     p = db.get_params("LSCO77").set_index("key")
     assert float(p.loc["Prec3 m", "value"]) == 5.2
     dlg.close()
+
+
+def test_xrd_fringe_panel(window, tmp_path, monkeypatch):
+    from evalprog.core.xrd import fringes as F
+    from evalprog.gui import xrd_fringe_panel
+
+    def raiser(parent, title, exc, **_kw):
+        raise AssertionError(f"{title}: {exc}")
+    monkeypatch.setattr(xrd_fringe_panel, "show_error", raiser)
+    tab = window.xrd
+    x, y = F.synth_laue_scan(c=3.95, n_cells=40, l=2)
+    p = tmp_path / "laue.xy"
+    write_xy(p, x, y)
+    tab.load(str(p))
+    pan = tab.fringes
+    tab.tabs.setCurrentWidget(pan)
+    tab.span_range = (x.min(), x.max())
+    pan.on_take_range()
+    pan.sp_l.setValue(2)
+    pan.on_fringes()
+    assert abs(pan._res()["laue"].thickness - 158) < 8
+    pan.on_fit_laue()
+    _wait_jobs(pan, "fit_laue")
+    assert abs(pan._res()["laue_fit"].params["N"] - 40) < 1.5
+    keys = [r.key for r in pan.db_results()]
+    assert "thickness (Laue fit)" in keys and "thickness (Laue fringes)" in keys
+    rec = tab.db_record()
+    assert any(c.name == "Laue model" for c in rec.curves)
+
+    x, y = F.synth_superlattice_scan(n_a=8, n_b=4, n_rep=10, l=2)
+    p = tmp_path / "sl.xy"
+    write_xy(p, x, y)
+    tab.load(str(p))
+    tab.span_range = (x.min(), x.max())
+    pan.on_take_range()
+    pan.sp_da.setValue(3.905)
+    pan.sp_db.setValue(3.95)
+    pan.sp_na.setValue(8)
+    pan.sp_nb.setValue(4)
+    pan.sp_nsat.setValue(3)
+    pan.on_satellites()
+    assert abs(pan._res()["sat"].period - 47.04) < 1.5
+    pan.on_suggest()
+    pan.on_fit_sl()
+    _wait_jobs(pan, "fit_superlattice")
+    assert abs(pan._res()["sl_fit"].params["period"] - 47.04) < 0.1
+    pan.on_clear()
+    assert pan.db_results() == []
