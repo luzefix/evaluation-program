@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 from evalprog import materials
 from evalprog.core.xrd import io as xio
 from evalprog.core.xrd.film import combine_lattice, make_film_peak, out_of_plane_strain
+from evalprog.core.xrd.auto import auto_analyze
 from evalprog.core.xrd.peaks import bragg_two_theta, fit_peaks, fit_with_extra_peak, ka2_position
 from evalprog.core.xrd.substrate import EMPYREAN_RADIUS_MM, Correction, find_and_fit, fit_correction
 
@@ -24,7 +25,7 @@ from evalprog.core.export import now, save_canvas, write_frame, write_origin
 
 from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair,
                      remember, run_async)
-from .db_widgets import SaveToDB, file_date
+from .db_widgets import SaveToDB, current_db, file_date, sample_names
 from .xrd_fringe_panel import FringePanel
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
                       open_files, scroll_panel, show_error, spin)
@@ -66,6 +67,21 @@ class XRDTab(QWidget):
         self.lbl_file = info_label("No file loaded.")
         self.files.group.layout().addRow(self.lbl_file)
         lay.addWidget(self.files.group)
+
+        AUTO = "auto (sample record / detect)"
+        self.cb_auto_sub = combo([AUTO] + materials.substrate_names())
+        self.cb_auto_film = combo([AUTO] + materials.film_names())
+        self.sp_ctol = spin(5.0, 1, 15, 1, 0.5, " %")
+        self.chk_autorun = QCheckBox("run automatically when a scan is loaded")
+        self.chk_autorun.setChecked(True)
+        self.btn_auto = QPushButton("▶  Auto-analyse (substrate + film peaks)")
+        self.btn_auto.clicked.connect(lambda: self.on_auto(force=True))
+        self.lbl_auto = info_label("")
+        lay.addWidget(group("1b  Automatic analysis", [
+            info_label("Substrate and film phase are taken from the sample record / sample name (e.g. CIO9 → "
+                       "CaIrO3); unknown ones are proposed from the peaks. Choose a material to override."),
+            ("Substrate", self.cb_auto_sub), ("Film", self.cb_auto_film), ("c range ±", self.sp_ctol),
+            self.chk_autorun, self.btn_auto, self.lbl_auto]))
 
         self.cb_sub = combo(materials.substrate_names(), "SrTiO3")
         self.cb_orient = combo([])
@@ -162,7 +178,9 @@ class XRDTab(QWidget):
         self.tabs.addTab(self.fringes, "Fringes / superlattice")
         analysis_layout(self, panel, self.tabs, self.log_box)
         remember("xrd", {"sub": self.cb_sub, "orient": self.cb_orient, "model": self.cb_model,
-                         "radius": self.sp_radius, "phase": self.cb_phase})
+                         "radius": self.sp_radius, "phase": self.cb_phase,
+                         "auto_sub": self.cb_auto_sub, "auto_film": self.cb_auto_film, "ctol": self.sp_ctol,
+                         "autorun": self.chk_autorun})
         self._empty_plot()
 
     def _current_figure(self):
@@ -185,6 +203,7 @@ class XRDTab(QWidget):
             self.lbl_file.setText(f"{Path(sc.path).name if sc.path else ''}  ({sc.two_theta.size} points, "
                                   f"{sc.two_theta.min():.2f}–{sc.two_theta.max():.2f}°, λ = {sc.wavelength:.5f} Å)")
             self.lbl_corr.setText(self.correction.describe() if self.sub_result is not None else "")
+            self.lbl_auto.setText(self.entries[row].get("auto_text", ""))
             if sc.path:
                 self.db.set_source(sc.path)
         else:
@@ -192,6 +211,7 @@ class XRDTab(QWidget):
             self.film_peaks, self.last_fit, self.span_range = [], None, None
             self.lbl_file.setText("No file loaded.")
             self.lbl_corr.setText("")
+            self.lbl_auto.setText("")
         self._refresh()
 
     def on_remove(self, rows):
@@ -284,6 +304,8 @@ class XRDTab(QWidget):
         self.list.setCurrentRow(len(self.entries) - 1)
         if self.list.currentRow() == len(self.entries) - 1 and self._cur != len(self.entries) - 1:
             self._on_current(len(self.entries) - 1)
+        if self.chk_autorun.isChecked():
+            self._queue_auto(self.entries[-1]["scan"])
 
     def corrected_x(self):
         return self.correction.apply(self.scan.two_theta)
@@ -324,8 +346,108 @@ class XRDTab(QWidget):
         run_async(self, fit_substrate, done, buttons=[self.btn_sub])
 
     def batch_evaluate(self):
-        """Batch evaluation (Evaluation menu): substrate peaks and correction after loading."""
-        self.on_fit_substrate()
+        """Batch evaluation (Evaluation menu): automatic substrate / film peak analysis of every
+        loaded scan that has not been evaluated yet."""
+        for e in self.entries:
+            if e.get("sub_result") is None and "auto_text" not in e:
+                self._queue_auto(e["scan"])
+
+    # ------------------------------------------------------------- automatic analysis
+    def on_auto(self, force=False):
+        """Auto-analyse the highlighted scan (button)."""
+        if self.scan is None:
+            return
+        self._queue_auto(self.scan, force=force)
+
+    def _queue_auto(self, scan, force=False):
+        queue = self.__dict__.setdefault("_auto_queue", [])
+        if any(s is scan for s in queue):
+            return
+        queue.append(scan)
+        self._run_next_auto()
+
+    def _run_next_auto(self):
+        queue = self._auto_queue
+        if getattr(self, "_auto_busy", False) or not queue:
+            return
+        scan = queue.pop(0)
+        entry = next((e for e in self.entries if e["scan"] is scan), None)
+        if entry is None:
+            return self._run_next_auto()
+        self._auto_busy = True
+        # read all widgets / data here: the job itself only touches plain data
+        AUTO = 0
+        from evalprog.db.naming import guess_sample
+        name = self.db.sample() if scan is self.scan else ""
+        if not name and scan.path:
+            try:
+                name = guess_sample(scan.path, sample_names())
+            except Exception:
+                name = ""
+        try:
+            info = current_db().get_sample(name) if name else None
+        except Exception:
+            info = None
+        sub_name = None if self.cb_auto_sub.currentIndex() == AUTO else self.cb_auto_sub.currentText()
+        film_name = None if self.cb_auto_film.currentIndex() == AUTO else self.cb_auto_film.currentText()
+        model = {0: "auto", 1: "zero", 2: "zero+height", 3: "none"}[self.cb_model.currentIndex()]
+        kw = dict(sample_name=name, sample_info=info, substrate_name=sub_name, film_name=film_name,
+                  wavelength=scan.wavelength, wavelength2=scan.wavelength2 or xio.CU_KA2,
+                  ka2_ratio=scan.ka2_ratio, search=self.sp_search.value(), split=self.chk_split.isChecked(),
+                  max_peaks=self.sp_npeaks.value(), extra_peaks=1 if self.chk_extra.isChecked() else 0,
+                  correction_model=model, radius_mm=self.sp_radius.value(), c_tol=self.sp_ctol.value() / 100.0)
+        prog = _Progress(self)
+        prog.text.connect(self.lbl_auto.setText)
+        self.lbl_auto.setText("Searching peaks ...")
+
+        def auto_job():
+            def progress(k, n, label):
+                prog.text.emit(f"Fitting substrate peak {k + 1}/{n} ({label}) ...")
+            return auto_analyze(scan.two_theta, scan.intensity, progress=progress, **kw)
+
+        def done(result):
+            try:
+                prog.text.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            self._auto_busy = False
+            self._apply_auto(scan, result, name)
+            self._run_next_auto()
+
+        if not run_async(self, auto_job, done, buttons=[self.btn_auto, self.btn_sub]):
+            self._auto_busy = False
+            queue.insert(0, scan)           # a job is still running: try again after it
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(500, self._run_next_auto)
+
+    def _apply_auto(self, scan, res, sample):
+        idx = next((i for i, e in enumerate(self.entries) if e["scan"] is scan), None)
+        if idx is None:
+            return                           # the scan was removed meanwhile
+        text = res.summary()
+        e = self.entries[idx]
+        e["auto_text"] = text
+        label = Path(scan.path).name if scan.path else f"scan {idx + 1}"
+        self.log(f"Auto-analysis {label}: substrate {res.substrate.label if res.substrate else '?'}, "
+                 f"film {res.film_name or '?'} ({len(res.film_peaks)} peak(s))")
+        if idx != self._cur:
+            e.update(sub_result=res.sub_result, correction=res.correction, film_peaks=res.film_peaks,
+                     last_fit=res.film_peaks[-1]["fit"] if res.film_peaks else None)
+            return
+        self.lbl_auto.setText(text)
+        self.sub_result, self.film_peaks = res.sub_result, res.film_peaks
+        self.last_fit = res.film_peaks[-1]["fit"] if res.film_peaks else None
+        if res.substrate is not None:
+            self.cb_sub.setCurrentText(res.substrate.name)
+            self.cb_orient.setCurrentText(res.substrate.orientation)
+        if res.film_name:
+            self.cb_phase.setCurrentText(res.film_name)
+        self.correction = res.correction
+        if self.sub_result is not None:
+            self._recompute_correction()
+        else:
+            self._refresh()
+            self.db.auto()
 
     def _recompute_correction(self):
         if self.sub_result is None:
