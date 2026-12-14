@@ -55,6 +55,7 @@ TECHNIQUES = {
                    ("B_max", "B_max", "T"), ("Geometrie", "geometry", "")],
         "results": ["R_H", "n", "Type", "dRxy/dB",                       # normal Hall effect
                     "R0", "A1", "Hc1", "w1", "A2", "Hc2", "w2",          # Hall fit (AHE/THE)
+                    "n1*", "μ1*", "n2*", "μ2*", "α", "l_φ", "B_φ*",    # two-band, HLN
                     "phi", "C parallel",                                 # inductance
                     "dT_2w max"],                                        # heating
     },
@@ -63,7 +64,7 @@ TECHNIQUES = {
         "params": [("T", "T", "K"), ("I", "I", "A"), ("f", "f", "Hz"), ("Winkel", "angle", "°"),
                    ("B_max", "B_max", "T"), ("Geometrie", "geometry", "")],
         "results": ["R_H", "n", "Type", "dRxy/dB", "R0", "A1", "Hc1", "w1", "A2", "Hc2", "w2",
-                    "phi", "C parallel", "dT_2w max"],
+                    "n1*", "μ1*", "n2*", "μ2*", "α", "l_φ", "B_φ*", "phi", "C parallel", "dT_2w max"],
     },
     "R(T)": {
         "section": "rt",
@@ -72,6 +73,11 @@ TECHNIQUES = {
         "results": ["Tc_onset", "Tc_mid", "Tc_zero", "dTc", "T_MI*", "T_Rmin*", "hysteresis", "RRR*",
                     "rho(300 K)", "fit:*"],
         "hide": ["fit:T_min", "fit:T_max", "fit:R2"],
+    },
+    "R(φ)": {                        # angle scan (rotator): AMR / planar Hall effect
+        "section": "rphi",
+        "params": [("T", "T", "K"), ("B", "B", "T"), ("I", "I", "A"), ("f", "f", "Hz"), ("Geometrie", "geometry", "")],
+        "results": ["AMR", "PHE amplitude", "R(φ) mean", "R max", "R min", "A2φ", "φ2", "A1φ", "φ1", "A4φ", "φ4"],
     },
     "Relaxation": {
         "section": "relax",
@@ -190,6 +196,7 @@ KEY_RESULTS = {
     "R(T)": ["Tc_mid", "Tc_zero", "T_MI*", "RRR*", "rho(300 K)"],
     "R(H)": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],
     "R(H) stepwise": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],
+    "R(φ)": ["AMR", "PHE amplitude", "φ2"],
     "MPMS": ["Ms*", "Hc*", "Tc*", "H_EB*"],
     "Noise": ["alpha", "A_1Hz"],
     "Relaxation": ["tau*", "beta"],
