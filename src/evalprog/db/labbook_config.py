@@ -42,6 +42,7 @@ SECTIONS = {
     "tem": "TEM",
     "ebsd": "EBSD",
     "mpms": "MPMS",
+    "hc": "Wärmekapazität",
     "ellipso": "Ellipsometrie",
     "wiring": "Kontaktierung",
     "cmp": "Vergleiche",
@@ -156,6 +157,12 @@ TECHNIQUES = {
         "params": [("Messart", "measurement", ""), ("Größe", "quantity", ""), ("Untergrund", "background", "")],
         "results": ["Ms*", "Mr*", "Hc*", "H_EB*", "Tc*", "T_irr*", "theta_CW", "mu_eff"],
     },
+    "Heat capacity": {
+        "section": "hc",
+        "params": [("Feld", "field_T", "T"), ("Normierung", "unit", ""), ("Untergrund", "background_model", "")],
+        "results": ["gamma", "beta", "theta_D", "N_EF", "T_peak", "T_step", "Tc_jump", "dC", "dC/(gamma Tc)",
+                    "dS_mag*", "Schottky_*"],
+    },
 }
 
 # ----------------------------------------------------------------- thin films
@@ -215,6 +222,7 @@ KEY_RESULTS = {
     "R(H) stepwise": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],
     "R(φ)": ["AMR", "PHE amplitude", "φ2"],
     "MPMS": ["Ms*", "Hc*", "Tc*", "H_EB*"],
+    "Heat capacity": ["gamma", "theta_D", "Tc_jump", "T_peak"],
     "Noise": ["alpha", "A_1Hz"],
     "Relaxation": ["tau*", "beta"],
     "f-Scan": ["fc", "tau", "Q"],

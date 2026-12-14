@@ -21,6 +21,7 @@ from .db_widgets import current_db
 from .ellipsometry_tab import EllipsometryTab
 from .placeholder import PLANNED, PlaceholderTab
 from .harmonics_tab import HarmonicsTab
+from .heatcap_tab import HeatCapacityTab
 from .mpms_tab import MPMSTab
 from .noise_tab import NoiseTab
 from .fsweep_tab import FreqSweepTab
@@ -81,6 +82,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.afm, "AFM")
         self.mpms = MPMSTab()
         self.tabs.addTab(self.mpms, "MPMS")
+        self.heatcap = HeatCapacityTab()
+        self.tabs.addTab(self.heatcap, "Heat capacity")
         self.phase = PhaseDiagramTab()
         self.tabs.addTab(self.phase, "Phase diagram")
         self.ellipsometry = EllipsometryTab()
@@ -247,6 +250,10 @@ class MainWindow(QMainWindow):
                 for p in paths:
                     self.mpms.load(p)
                 tab = self.mpms
+            elif tech == "Heat capacity":
+                for p in paths:
+                    self.heatcap.load(p)
+                tab = self.heatcap
             elif tech == "Noise":
                 for p in paths:
                     self.noise.add_file(p)
