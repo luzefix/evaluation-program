@@ -77,7 +77,14 @@ def test_insert_row_day_section_and_replace():
     # same Ref again: replaced, not duplicated
     row2.title = "second, corrected"
     body = labbook.insert_row(body, row2.day, row2.section, labbook.row_html(row2), row2.ref)
-    assert "second, corrected" in body and body.count(row2.ref) == 1
+    assert "second, corrected" in body and body.count(f"Ref: {row2.ref}") == 1
+    # ... the old row is kept, collapsed, at the bottom of the new one
+    assert "Previous evaluations" in body and body.count(f"Ref (earlier): {row2.ref}") == 1
+    assert body.index("second, corrected") < body.index("Previous evaluations")
+    # a third round keeps both earlier ones in the same single block
+    row2.title = "second, third"
+    body = labbook.insert_row(body, row2.day, row2.section, labbook.row_html(row2), row2.ref)
+    assert body.count("Previous evaluations") == 1 and body.count(f"Ref (earlier): {row2.ref}") == 2
     # another day: new block at the end; the old program's summary is recognised
     other = labbook.build_row("R(H)", [_rh(2.0, "20261204_x.h5")], "next day", when=WHEN)
     body = labbook.insert_row(body, other.day, other.section, labbook.row_html(other), other.ref)
@@ -125,7 +132,8 @@ def test_thin_film_fixed_place():
     # sent again (same Ref): replaced, not doubled
     row.figures = ["fig2.png"]
     body = labbook.insert_thin_film(body, "XRD", row)
-    assert body.count(row.ref) == 3 and "fig.png" not in body and "fig2.png" in body
+    assert body.count(f"Ref: {row.ref}") == 3 and "fig2.png" in body
+    assert body.count("Previous evaluations") == 1 and body.index("fig.png") > body.index("Previous evaluations")
     # main results also in the left cell, under the method name (once, also after sending again)
     left = body[xrd:body.index("</td>", xrd + 10)]
     assert "c [LSCO] = 13.1900 ± 0.0072 Å" in left and body.count("c [LSCO] = ") == 1
@@ -217,3 +225,18 @@ def test_main_axes_only_export(tmp_path):
     # on-screen figure unchanged afterwards
     assert axr.get_visible() and tw.get_visible() and not ax.get_xlabel() and len(ax.artists) == 0
     assert ax.get_subplotspec() != axr.get_subplotspec()
+
+
+def test_other_evaluation_of_same_file_gets_own_row_in_order():
+    xrd = labbook.build_row("XRD", [_xrd()], "XRD", when=WHEN)
+    rh = labbook.build_row("R(H)", [_rh(2.0, "20261203_x.h5")], "rh", when=WHEN)
+    fr = _xrd()
+    fr.technique = "XRF"
+    fr.results = [Result("thickness (Laue fit)", 20.0, 0.1, "nm")]
+    fri = labbook.build_row("XRF", [fr], "Fringes", when=WHEN)
+    body = ""
+    for r in (rh, fri, xrd):          # fringes, XRD after R(H): sorted by section order, not appended
+        body = labbook.insert_row(body, r.day, r.section, labbook.row_html(r), r.ref)
+    assert fri.section == "Laue fringes / superlattice" and "thickness (Laue fit)" in body
+    assert body.index("<h3>R(H)") < body.index("<h3>XRD") < body.index("<h3>Laue fringes")
+    assert "Previous evaluations" not in body

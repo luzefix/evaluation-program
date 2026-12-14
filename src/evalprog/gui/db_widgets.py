@@ -268,8 +268,12 @@ class SaveToDB:
 
     def __init__(self, technique: str, build: Callable[[], Measurement], parent=None,
                  name_edit: QLineEdit | None = None, figure: Callable | None = None,
-                 title: Callable[[], str] | None = None, main_axes: Callable | None = None):
+                 title: Callable[[], str] | None = None, main_axes: Callable | None = None,
+                 kind: Callable[[], str | None] | None = None):
         self.technique = technique
+        # kind of evaluation currently shown (e.g. 'XRF' for the fringes sub-tab of the XRD tab); an
+        # export of another kind is its own row in the lab book, it never replaces the other one
+        self._kind = kind
         # main panel of the figure for the lab book (None: the whole figure); zoom, residual and
         # derivative panels are left out of the lab book, the key results go into a label instead
         self.main_axes = main_axes
@@ -499,12 +503,32 @@ class SaveToDB:
         changed_soon()
 
     # ------------------------------------------------------------ elabFTW
+    def export_technique(self) -> str:
+        """Technique of the evaluation sent to elabFTW (section, parameters, results, place)."""
+        try:
+            return (self._kind() if self._kind else None) or self.technique
+        except Exception:  # noqa: BLE001
+            return self.technique
+
+    def _retag(self, ms):
+        """The measurements as an evaluation of the exported kind (same data, other technique)."""
+        tech = self.export_technique()
+        if tech == self.technique:
+            return ms
+        import copy
+        ms = [copy.copy(m) for m in ms]
+        for m in ms:
+            m.technique = tech
+        return ms
+
     def labbook_row(self, ms, title: str, note: str = "", user: str = "", with_results: bool = True):
         """The lab book row of this export: same structure for every tab; which parameters and
         results it shows is set per technique in ``evalprog/db/labbook_config.py``."""
         from evalprog.db import archive as ar, labbook
         data = [ar.unc_path(m.raw_path) for m in ms if m.raw_path]
-        return labbook.build_row(self.technique, ms, title, note=note, user=user, data=data,
+        tech = self.export_technique()
+        ms = self._retag(ms)
+        return labbook.build_row(tech, ms, title, note=note, user=user, data=data,
                                  with_results=with_results)
 
     def on_elab(self):
@@ -525,10 +549,10 @@ class SaveToDB:
         sample = self.sample()
         s = current_db().get_sample(sample) if sample else None
         src = next((Path(m.raw_path).name for m in ms if m.raw_path), "")
-        default_title = (self.title() if self.title else "") or (f"{self.technique}: {src}" if src else self.technique)
+        default_title = (self.title() if self.title else "") or (f"{self.export_technique()}: {src}" if src else self.export_technique())
         from evalprog.db import labbook_config as lcfg
         dlg = ElabTargetDialog(client, default_title, sample, (s or {}).get("elab_id"), self.parent,
-                               template=lcfg.THIN_FILM["template"] if lcfg.thin_film_slot(self.technique) else "")
+                               template=lcfg.THIN_FILM["template"] if lcfg.thin_film_slot(self.export_technique()) else "")
         if not dlg.exec():
             return
         import tempfile
@@ -544,12 +568,13 @@ class SaveToDB:
             from evalprog.db import labbook
             row = self.labbook_row(ms, dlg.ed_title.text().strip(), dlg.ed_comment.toPlainText().strip(),
                                    dlg.user_name(), with_results=dlg.chk_res.isChecked())
-            # the same evaluation sent again to the same entry replaces its row (same Ref)
-            key = (kind, eid, row.title, tuple(row.data))
+            # the same evaluation (same kind, file, title) sent again to the same entry gets the same Ref:
+            # its row is replaced and the old one kept under 'Previous evaluations'
+            key = (kind, eid, row.technique, row.title, tuple(row.data))
             sent = self.__dict__.setdefault("_sent_refs", {})
             row.ref = sent.setdefault(key, row.ref)
             if dlg.chk_fig.isChecked():
-                fig_path = Path(tempfile.gettempdir()) / labbook.figure_name(sample, self.technique, row.when)
+                fig_path = Path(tempfile.gettempdir()) / labbook.figure_name(sample, row.technique, row.when)
                 fig_path = self._labbook_figure(fig_path, ms)
             link = elab.append_row(cfg, kind, eid, row, [fig_path], client=client)
         except Exception as exc:
@@ -583,7 +608,7 @@ class SaveToDB:
                 ax = None
         if ax is None or ax.figure is not fig:
             return save_canvas(fig, path, 150)
-        return save_main_axes(fig, ax, path, 150, labbook.key_lines(self.technique, ms))
+        return save_main_axes(fig, ax, path, 150, labbook.key_lines(self.export_technique(), self._retag(ms)))
 
 
 def os_getpid() -> int:

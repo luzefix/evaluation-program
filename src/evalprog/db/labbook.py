@@ -431,6 +431,75 @@ def _find_ref_row(body: str, ref: str):
     return min(rows, key=lambda x: x[2])[:2] if rows else None
 
 
+PREV_TITLE = "Previous evaluations"
+
+
+def _inner(frag: str, tag: str) -> str:
+    """Content of ``<tag …>…</tag>`` (a ``<details>`` without its ``<summary>``)."""
+    m = re.match(rf"\s*<{tag}\b[^>]*>", frag, re.I)
+    inner = frag[m.end():] if m else frag
+    inner = re.sub(rf"</{tag}>\s*$", "", inner, flags=re.I)
+    if tag == "details":
+        inner = re.sub(r"^\s*<summary[^>]*>.*?</summary>", "", inner, count=1, flags=re.S | re.I)
+    return inner
+
+
+def _hoist_previous(frag: str):
+    """(fragment without its 'Previous evaluations' accordion, the items inside that accordion)."""
+    for s, e, _ in sorted(_pairs(frag, "details"), key=lambda x: x[0]):
+        sm = re.match(r"<details[^>]*>\s*<summary[^>]*>(.*?)</summary>", frag[s:e], re.S | re.I)
+        if sm and _text(sm.group(1)).startswith(PREV_TITLE):
+            return frag[:s] + frag[e:], _inner(frag[s:e], "details")
+    return frag, ""
+
+
+def _previous_item(inner: str, ref: str, figs: str = "") -> str:
+    """The superseded evaluation ``inner`` as a collapsed item. Its Ref is renamed so that the
+    live row stays the only one that carries the Ref; items of earlier rounds are flattened."""
+    inner = inner.replace(f"Ref: {ref}", f"Ref (earlier): {ref}")
+    figs = figs.replace(f"Ref: {ref}", f"Ref (earlier): {ref}")
+    clean, older = _hoist_previous(inner)
+    txt = _text(clean)
+    day = re.search(r"\d{4}-\d\d-\d\d(?: \d\d:\d\d)?", txt)
+    strong = re.search(r"<strong>(.*?)</strong>", clean, re.S | re.I)
+    label = " · ".join(x for x in (day.group(0) if day else "", _text(strong.group(1)) if strong else "") if x)
+    return (f'<details class="mce-accordion"><summary>{_esc(label or "earlier evaluation")}</summary>'
+            f"{clean}{figs}</details>{older}")
+
+
+def _previous_html(items) -> str:
+    items = [i for i in items if i]
+    if not items:
+        return ""
+    return f'<details class="mce-accordion"><summary>{PREV_TITLE}</summary>{"".join(items)}</details>'
+
+
+def _with_previous(tr: str, old: str, ref: str) -> str:
+    """New row ``tr`` with the superseded row ``old`` (same Ref) kept in a collapsed
+    'Previous evaluations' block at the bottom of its left cell."""
+    oc, nc = _top_cells(old, 0, len(old)), _top_cells(tr, 0, len(tr))
+    if not oc or not nc:
+        return tr
+    figs = _inner(old[oc[1][0]:oc[1][1]], "td") if len(oc) > 1 else ""
+    item = _previous_item(_inner(old[oc[0][0]:oc[0][1]], "td"), ref, figs)
+    pos = nc[0][1] - len("</td>")
+    return tr[:pos] + _previous_html([item]) + tr[pos:]
+
+
+def _section_pos(body: str, b0: int, b1: int, section: str) -> int:
+    """Where a new section heading goes in a day block: before the first existing section that
+    comes later in ``cfg.SECTIONS`` (thematic order), else at the end."""
+    order = list(cfg.SECTIONS.values())
+    if section not in order:
+        return b1
+    mine = order.index(section)
+    for m in re.finditer(r"<h3[^>]*>(.*?)</h3>", body[b0:b1], re.S | re.I):
+        name = _text(m.group(1))
+        if name in order and order.index(name) > mine:
+            return b0 + m.start()
+    return b1
+
+
 def new_day_block(day: str, section: str, tr: str) -> str:
     return (f'<details class="mce-accordion"><summary>Messtag {day}</summary>\n'
             f"<h3>{_esc(section)}</h3>\n{TABLE_HEAD}{tr}\n{TABLE_TAIL}\n</details>")
@@ -439,13 +508,16 @@ def new_day_block(day: str, section: str, tr: str) -> str:
 def insert_row(body: str, day: str, section: str, tr: str, ref: str = "") -> str:
     """Body with the row ``tr`` placed in the table of ``section`` in the block of ``day``.
 
-    A row with the same Ref is replaced. Missing day blocks (at the end), sections
-    (at the end of the day) and tables are created; nothing else is changed.
+    A row with the same Ref (the same evaluation sent again) is replaced; the old row stays
+    in a collapsed 'Previous evaluations' block at the bottom of the new one. Missing day
+    blocks (at the end), sections (in thematic order within the day) and tables are
+    created; nothing else is changed.
     """
     body = body or ""
     if ref:
         hit = _find_ref_row(body, ref)
         if hit:
+            tr = _with_previous(tr, body[hit[0]:hit[1]], ref)
             return body[:hit[0]] + tr + body[hit[1]:]
     blk = _find_day(body, day)
     if blk is None:
@@ -457,7 +529,8 @@ def insert_row(body: str, day: str, section: str, tr: str, ref: str = "") -> str
     m = h3.search(body, b0, b1)
     if m is None:
         add = f"<h3>{_esc(section)}</h3>\n{TABLE_HEAD}{tr}\n{TABLE_TAIL}\n"
-        return body[:b1] + add + body[b1:]
+        pos = _section_pos(body, b0, b1, section)
+        return body[:pos] + add + body[pos:]
     nxt = re.compile(r"<h[1-3]\b", re.I).search(body, m.end(), b1)
     stop = nxt.start() if nxt else b1
     tables = [(s, e) for s, e, d in _pairs(body, "table", m.end(), stop) if d == 0]
@@ -575,8 +648,10 @@ def _innermost(body: str, tag: str, i: int):
     return max(hits, key=lambda x: x[0]) if hits else None
 
 
-def remove_ref(body: str, ref: str) -> str:
-    """Remove an earlier thin-film export with this Ref (overview paragraph and detail accordion)."""
+def remove_ref(body: str, ref: str, keep: dict | None = None) -> str:
+    """Remove an earlier thin-film export with this Ref (overview paragraph and detail accordion).
+    ``keep``, if given, receives the removed figure paragraph (``figs``) and detail accordion
+    (``detail``) so that the caller can keep them as a previous evaluation."""
     for _ in range(10):
         i = body.find(f"Ref: {ref}")
         if i < 0:
@@ -585,8 +660,12 @@ def remove_ref(body: str, ref: str) -> str:
         d = _innermost(body, "details", i)
         if p and "<img" in body[p[0]:p[1]]:
             hit = p
+            if keep is not None:
+                keep["figs"] = keep.get("figs", "") + body[p[0]:p[1]]
         elif d and not ("Detailed Information" in _text(body[d[0]:body.find("</summary>", d[0]) + 10])):
             hit = d
+            if keep is not None:
+                keep["detail"] = body[d[0]:d[1]]
         elif p:
             hit = p
         else:
@@ -595,29 +674,36 @@ def remove_ref(body: str, ref: str) -> str:
     return body
 
 
-def thin_film_html(row: Row) -> tuple[str, str]:
+def thin_film_html(row: Row, previous: str = "") -> tuple[str, str]:
     """(overview, detail) of an export into a thin-film entry: figure + caption under 'Overview:',
-    parameters and results as an accordion inside 'Detailed Information'."""
+    parameters and results as an accordion inside 'Detailed Information'. ``previous`` is the
+    collapsed block of superseded evaluations of the same Ref."""
     when = row.when or datetime.now()
     imgs = "<br />".join(f'<img src="{_esc(u)}" alt="{_esc(row.title)}" width="{IMG_WIDTH}" />'
                          for u in row.figures)
     cap = f"<em>{_esc(row.title)}, {when:%Y-%m-%d} · Ref: {_esc(row.ref)}</em>"
     overview = f"<p>{imgs}<br />{cap}</p>" if imgs else f"<p>{cap}</p>"
-    detail = _accordion(f"{row.title} ({when:%Y-%m-%d})", _left_html(row))
+    detail = _accordion(f"{row.title} ({when:%Y-%m-%d})", _left_html(row) + previous)
     return overview, detail
 
 
 def insert_thin_film(body: str, label: str, row: Row, template_table: str | None = None) -> str:
     """Body with the export ``row`` in the fixed place of method ``label`` (thin-film entry).
-    An export with the same Ref is replaced; text written by hand stays as it is."""
-    body = remove_ref(body or "", row.ref) if row.ref else (body or "")
+    An export with the same Ref is replaced and kept in the collapsed 'Previous evaluations'
+    block of the new one; text written by hand stays as it is."""
+    keep: dict = {}
+    body = remove_ref(body or "", row.ref, keep) if row.ref else (body or "")
+    previous = ""
+    if keep.get("detail"):
+        old = _inner(keep["detail"], "details")
+        previous = _previous_html([_previous_item(old, row.ref, keep.get("figs", ""))])
     body = ensure_slot(body, label, template_table)
     key = key_html(row)
     if key:                                          # main results under the method name (left cell)
         ls, le = find_slot(body, label, left=True)
         body = body[:le - len("</td>")] + key + body[le - len("</td>"):]
     cs, ce = find_slot(body, label)
-    overview, detail = thin_film_html(row)
+    overview, detail = thin_film_html(row, previous)
     det = None
     for s, e, d in _pairs(body, "details", cs, ce):
         if d == 0 and "Detailed Information" in _text(body[s:body.find("</summary>", s) + 10]):

@@ -35,6 +35,7 @@ SECTIONS = {
     "noise_tc": "Rauschanalyse Zeitkonstante",
     "xrd": "XRD 2θ-ω",
     "xrc": "Rocking curve",
+    "xrf": "Laue fringes / superlattice",
     "rsm": "RSM",
     "xrr": "XRR",
     "afm": "AFM",
@@ -92,6 +93,12 @@ TECHNIQUES = {
         "params": [("2θ", "2theta", "°"), ("Profil", "profile", "")],
         "results": ["FWHM_arcsec", "omega0", "FWHM_arcsec diffuse", "ratio sharp/total"],
     },
+    "XRF": {                         # Laue fringes / superlattice (sub-tab of the XRD tab)
+        "section": "xrf",
+        "params": [("Substrat", "substrate", ""), ("λ", "wavelength", "Å")],
+        "results": ["thickness (Laue*", "unit cells*", "c (Laue fit)", "N (Laue fit)", "sigma_N*",
+                    "SL period*", "SL0 2theta", "c mean*", "d_A*", "d_B*", "f_B/f_A*", "thickness (SL*"],
+    },
     "RSM": {
         "section": "rsm",
         "params": [("Substrat", "substrate", ""), ("Reflex", "hkl_substrate", ""), ("Richtung", "direction", "")],
@@ -131,6 +138,7 @@ THIN_FILM = {
     "slots": {
         "XRD": "XRD",
         "XRC": "XRD",                    # rocking curve: same place as the 2θ-ω scan
+        "XRF": "XRD",                    # Laue fringes / superlattice: also in the XRD row (own export)
         "RSM": "RSM",
         "AFM": "Atomic Force Microscope",
         "R(T)": "R(T)",
@@ -157,6 +165,7 @@ THIN_FILM = {
 KEY_RESULTS = {
     "XRD": ["c", "eps_zz"],
     "XRC": ["FWHM_arcsec"],
+    "XRF": ["thickness (Laue fit)", "thickness (Laue fringes)", "SL period (fit)", "SL period (satellites)"],
     "RSM": ["a_ip", "c", "relaxation"],
     "XRR": ["thickness", "roughness"],
     "AFM": ["Sq"],
