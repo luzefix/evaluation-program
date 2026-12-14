@@ -24,6 +24,8 @@ MAIN = {
     "Relaxation": ["T", "H", "tau*", "beta", "tau_mean", "alpha", "S", "S_rel"],
     "f-Scan": ["T", "H", "fc", "tau", "f_peak", "f0", "Q", "gamma", "alpha", "n"],
     "MPMS": ["Ms*", "Mr*", "Hc*", "H_EB*", "Tc*", "T_irr*", "theta_CW", "mu_eff", "measurement"],
+    "Heat capacity": ["gamma", "beta", "theta_D", "N_EF", "T_peak", "T_step", "Tc_jump", "dC", "dC/(gamma Tc)",
+                      "dS_mag", "Schottky_Delta", "Schottky_n"],
 }
 # keys shown under another name
 ALIAS = {("XRD", "c"): "c mean", ("RSM", "c"): "c"}
@@ -34,7 +36,7 @@ KEY_SYNTHESIS = ["T_Dep", "T_Shutter", "Dep volume", "Dep sps", "Air-Flow", "Sol
 
 SAMPLE_COLUMNS = ["sample", "technique", "material", "substrate", "orientation", "thickness_nm"]
 META_COLUMNS = ["sample_type", "label", "measured_at", "saved_at", "raw_path", "files"]
-TECH_ORDER = ["XRD", "XRC", "RSM", "AFM", "TEM", "R(T)", "R(H)", "MPMS", "Noise", "Relaxation", "f-Scan", "other"]
+TECH_ORDER = ["XRD", "XRC", "RSM", "AFM", "TEM", "R(T)", "R(H)", "MPMS", "Heat capacity", "Noise", "Relaxation", "f-Scan", "other"]
 
 
 def _match(key: str, pattern: str) -> bool:
