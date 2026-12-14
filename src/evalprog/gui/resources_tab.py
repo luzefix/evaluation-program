@@ -13,8 +13,8 @@ from datetime import datetime
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QDoubleSpinBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
+                               QDoubleSpinBox, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+                               QLineEdit, QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
 from evalprog.db import bookings as B
@@ -27,7 +27,7 @@ SCOPES = ["Substrates + precursors + consumables", "Substrates", "Precursors (ch
           "All inventory"]
 SCOPE_KINDS = [("substrate", "chemical", "consumable"), ("substrate",), ("chemical",), ("consumable",), None]
 COLS = ["Name", "Category", "Location", "eLab qty", "Unit", "Not booked yet", "Growths", "Est. left",
-        "CAS", "Status"]
+        "CAS", "Status", "Min"]
 LEVEL_COLOR = {"empty": QColor(245, 190, 190), "low": QColor(255, 225, 160)}
 USE_COLS = ["Sample", "Date", "Amount", "Slot", "Booking"]
 AUTO_KEY = "resources/auto_book"
@@ -169,6 +169,8 @@ class ResourcesTab(QWidget):
         self.stock: list[R.StockItem] = []
         self.uses: dict[int, list[R.Use]] = {}
         self.rows: list[R.Row] = []
+        self.settings_data: dict = {"min": {}, "alias": {}}
+        self.unmatched: list[R.Unmatched] = []
         self._shown: list[R.Row] = []
         self._sig = _Done()
         self._sig.fetched.connect(self._fetched)
@@ -208,6 +210,19 @@ class ResourcesTab(QWidget):
         self.b_use = QPushButton("Book a use …")
         self.b_delivery = QPushButton("New delivery …")
         lay.addWidget(group("Change stock in elabFTW", [self.b_transfer, hbox(self.b_use, self.b_delivery)]))
+        self.b_min = QPushButton("Set reorder limit …")
+        self.b_min.setToolTip("Own minimum for the selected resource (in its unit): at or below it the row turns "
+                              "'low'. Kept in the sample database, shared like the inventory.")
+        self.b_count = QPushButton("Count stock …")
+        self.b_count.setToolTip("Stocktaking: set a container of the selected resource to the counted quantity "
+                                "(the difference is written as a comment in elabFTW).")
+        self.b_cancel = QPushButton("Cancel a booking …")
+        self.b_cancel.setToolTip("Give a growth booking of the selected resource back (growth deleted or wrong).")
+        self.b_unmatched = QPushButton("Unassigned names …")
+        self.b_unmatched.setToolTip("Precursor / substrate names of growths that match no resource: they are "
+                                    "not booked. Assign them by hand here.")
+        lay.addWidget(group("Manage stock", [hbox(self.b_min, self.b_count),
+                                             hbox(self.b_cancel, self.b_unmatched)]))
         lay.addWidget(group("How it works", [info_label(
             f"elabFTW stays the source. 'eLab qty' is what its containers say. Growths from "
             f"{_de(R.BOOKING_START)} on are subtracted there automatically (precursors once weighed, one "
@@ -262,6 +277,10 @@ class ResourcesTab(QWidget):
         self.b_use.clicked.connect(lambda: self.change("use"))
         self.b_delivery.clicked.connect(lambda: self.change("delivery"))
         self.b_book.clicked.connect(lambda: self.book_now(ask=True))
+        self.b_min.clicked.connect(self.set_minimum)
+        self.b_count.clicked.connect(self.count_stock)
+        self.b_cancel.clicked.connect(self.cancel_booking)
+        self.b_unmatched.clicked.connect(self.assign_unmatched)
         self.chk_auto.toggled.connect(lambda on: settings().setValue(AUTO_KEY, "true" if on else "false"))
         self.table.itemSelectionChanged.connect(self.show_uses)
         self.table.itemDoubleClicked.connect(lambda *_: self.open_in_elab())
@@ -312,12 +331,18 @@ class ResourcesTab(QWidget):
             pass
 
     def recompute(self):
+        self.unmatched = []
         try:
-            self.uses = R.usage(self._database(), self.stock) if self.stock else {}
+            db = self._database()
+            self.settings_data = R.load_settings(db)
+            self.uses = (R.usage(db, self.stock, self.settings_data["alias"], self.unmatched)
+                         if self.stock else {})
         except Exception as exc:          # database not reachable: show eLab numbers only
             self.uses = {}
             self.status.setText(f"Sample database not readable ({exc}); usage not subtracted.")
-        self.rows = R.rows(self.stock, self.uses)
+        self.rows = R.rows(self.stock, self.uses, self.settings_data["min"])
+        self.b_unmatched.setText(f"Unassigned names ({len(self.unmatched)}) …" if self.unmatched
+                                 else "Unassigned names …")
         self.fill()
 
     def reload(self):
@@ -455,11 +480,11 @@ class ResourcesTab(QWidget):
             it, u = r.item, r.item.unit
             vals = [it.title, it.category, "; ".join(it.locations) or "—", _n(it.quantity, u), u,
                     _n(r.used, u) if r.n_used else "", str(r.n_used) if r.n_used else "",
-                    _n(r.remaining, u), it.cas, it.status]
+                    _n(r.remaining, u), it.cas, it.status, _n(r.minimum, u)]
             for j, v in enumerate(vals):
                 cell = _Item(v)
-                if j in (3, 5, 6, 7):
-                    num = {3: it.quantity, 5: r.used, 6: r.n_used, 7: r.remaining}[j]
+                if j in (3, 5, 6, 7, 10):
+                    num = {3: it.quantity, 5: r.used, 6: r.n_used, 7: r.remaining, 10: r.minimum}[j]
                     if num is not None:
                         cell.setData(Qt.UserRole, float(num))
                     cell.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -516,6 +541,119 @@ class ResourcesTab(QWidget):
             for j, v in enumerate([u.sample, u.date, amount, u.what, state]):
                 self.use_table.setItem(i, j, QTableWidgetItem(v))
         self.use_table.resizeColumnsToContents()
+
+    # ------------------------------------------------------------ manage
+    def _write_ok(self) -> bool:
+        try:
+            if self._database().readonly:
+                QMessageBox.information(self, "Resources", "The sample database is read-only here.")
+                return False
+        except Exception:
+            return False
+        return True
+
+    def _need_row(self) -> R.Row | None:
+        r = self._current()
+        if r is None:
+            QMessageBox.information(self, "Resources", "Select a resource in the table first.")
+        return r
+
+    def _save_settings(self):
+        try:
+            R.save_settings(self._database(), self.settings_data)
+        except Exception as exc:
+            show_error(self, "Resources", exc)
+        self.recompute()
+
+    def set_minimum(self):
+        r = self._need_row()
+        if r is None or not self._write_ok():
+            return
+        it, key = r.item, str(r.item.id)
+        cur = R._f(self.settings_data["min"].get(key))
+        v, ok = QInputDialog.getDouble(self, "Reorder limit", f"{it.title}: low at or below … {it.unit or ''}\n"
+                                       "(0 = remove the own limit)", cur or 0.0, 0.0, 1e9, 3)
+        if not ok:
+            return
+        if v > 0:
+            self.settings_data["min"][key] = v
+        else:
+            self.settings_data["min"].pop(key, None)
+        self._save_settings()
+
+    def count_stock(self):
+        r = self._need_row()
+        if r is None or not self._write_ok():
+            return
+        it = r.item
+        if not it.containers:
+            QMessageBox.information(self, "Count stock", "This resource has no container in elabFTW.")
+            return
+        names = [f"#{c.id}  {c.location or 'container'}  ({_n(c.qty, c.unit) or '?'} {c.unit})" for c in it.containers]
+        name, ok = QInputDialog.getItem(self, "Count stock", f"{it.title}: which container?", names, 0, False)
+        if not ok:
+            return
+        c = it.containers[names.index(name)]
+        v, ok = QInputDialog.getDouble(self, "Count stock", f"Counted quantity in {c.unit}:", c.qty or 0.0, 0.0, 1e9, 3)
+        if not ok:
+            return
+        note, _ = QInputDialog.getText(self, "Count stock", "Note (optional):")
+        if QMessageBox.question(self, "Count stock", f"Write to elabFTW?\n\n{it.title}: {_n(c.qty, c.unit) or '?'} → "
+                                f"{_n(v, c.unit)} {c.unit}") != QMessageBox.Yes:
+            return
+        try:
+            txt = B.set_stock(self.client_factory(), it, c.id, v, note.strip())
+        except Exception as exc:
+            show_error(self, "Count stock", exc)
+            return
+        self.status.setText(f"Written to elabFTW: {txt}")
+        self.reload()
+
+    def cancel_booking(self):
+        r = self._need_row()
+        if r is None or not self._write_ok():
+            return
+        it = r.item
+        if not it.booked:
+            QMessageBox.information(self, "Cancel a booking", f"{it.title} has no growth booking.")
+            return
+        key, ok = QInputDialog.getItem(self, "Cancel a booking", f"{it.title}: which booking (sample/slot) is given back?",
+                                       sorted(it.booked), 0, False)
+        if not ok:
+            return
+        note, _ = QInputDialog.getText(self, "Cancel a booking", "Reason (optional):")
+        if QMessageBox.question(self, "Cancel a booking", f"Add the booked amount of {key} back to {it.title} in "
+                                "elabFTW? The growth is not booked again.") != QMessageBox.Yes:
+            return
+        try:
+            txt = B.cancel(self.client_factory(), it, key, note.strip()) or "was cancelled before"
+        except Exception as exc:
+            show_error(self, "Cancel a booking", exc)
+            return
+        self.status.setText(f"Written to elabFTW: {txt}")
+        self.reload()
+
+    def assign_unmatched(self):
+        if not self.unmatched:
+            QMessageBox.information(self, "Unassigned names", "Every precursor and substrate of the counted growths "
+                                    "matches a resource.")
+            return
+        if not self._write_ok():
+            return
+        groups: dict[tuple[str, str], list[R.Unmatched]] = {}
+        for u in self.unmatched:
+            groups.setdefault((u.kind, u.text), []).append(u)
+        for (kind, text), us in sorted(groups.items()):
+            pool = [s for s in self.stock if s.kind == ("chemical" if kind == "chem" else "substrate")]
+            names = ["(leave unassigned)"] + [s.title for s in pool]
+            samples = ", ".join(sorted({u.sample for u in us})[:5])
+            name, ok = QInputDialog.getItem(self, "Unassigned names", f"{'Precursor' if kind == 'chem' else 'Substrate'} "
+                                            f"“{text}” (growths: {samples}) belongs to which resource?", names, 0, False)
+            if not ok:
+                break
+            if name != names[0]:
+                self.settings_data["alias"][R.alias_key(kind, text)] = pool[names.index(name) - 1].id
+        self._save_settings()
 
     def open_in_elab(self):
         r = self._current()
