@@ -130,6 +130,12 @@ TECHNIQUES = {
         "results": ["thickness", "unit cells", "repeat_perp", "repeat_par", "strain_perp", "strain_par",
                     "interface width*", "interfaces"],
     },
+    "Ellipsometry": {
+        "section": "ellipso",
+        "params": [("λ", "wavelength_nm", "nm"), ("Winkel", "angle_deg", "°"), ("Modus", "mode", "")],
+        "results": ["thickness", "total thickness", "n", "k", "A", "roughness", "growth rate",
+                    "chi2 (reduced)"],
+    },
     # ------------------------------------------------------------- magnetism
     "MPMS": {
         "section": "mpms",
@@ -171,6 +177,7 @@ THIN_FILM = {
         "XRR": [("total thickness", "d", "nm")],      # sum of the film layers = film thickness
         "AFM": [("Sq", "R", "nm")],                   # RMS roughness of the height image
         "TEM": [("thickness", "d", "nm")],            # film thickness from the cross-section image
+        "Ellipsometry": [("total thickness", "d", "nm")],   # layer-model thickness (sum of the films)
     },
 }
 
@@ -187,6 +194,7 @@ KEY_RESULTS = {
     "XRR": ["thickness", "roughness"],
     "AFM": ["Sq"],
     "TEM": ["thickness", "repeat_perp", "strain_perp"],
+    "Ellipsometry": ["total thickness", "n", "k", "growth rate"],
     "R(T)": ["Tc_mid", "Tc_zero", "T_MI*", "RRR*", "rho(300 K)"],
     "R(H)": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],
     "R(H) stepwise": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],

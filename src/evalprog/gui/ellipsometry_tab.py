@@ -12,6 +12,7 @@ from evalprog.core.ellipsometry import (Setup, Substrate, find_fringes, fit_to_r
                                         fresnel_psi_delta, fringe_temperature, load_log,
                                         make_baseline, psi_delta, reference_correction)
 
+from .ellipsometry_layers import LayerModelPanel
 from .common import ComparisonPanel, debounced, flush_debounced, pair
 from .widgets import (PlotWidget, combo, group, hbox, info_label, ispin, open_files, save_file,
                       scroll_panel, show_error, spin)
@@ -151,6 +152,8 @@ class EllipsometryTab(QWidget):
                                    extra_buttons=(self.btn_c_add,))
         self.cb_c_what.currentIndexChanged.connect(self.cmp.replot)
         self.views.addTab(self.cmp, "Comparison")
+        self.layer_panel = LayerModelPanel(self)
+        self.views.addTab(self.layer_panel, "Layer model")
         split = QSplitter(Qt.Horizontal)
         split.addWidget(panel)
         split.addWidget(self.views)
