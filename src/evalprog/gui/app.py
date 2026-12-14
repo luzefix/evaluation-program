@@ -254,7 +254,7 @@ class MainWindow(QMainWindow):
             elif tech in ("Relaxation", "f-Scan"):
                 tab = self.relaxation if tech == "Relaxation" else self.fsweep
                 tab.add_files(paths)
-            elif tech == "R(H)":
+            elif tech in ("R(H)", "R(φ)"):
                 self.harmonics.add_files(paths)
                 tab = self.harmonics
                 tab.on_run()

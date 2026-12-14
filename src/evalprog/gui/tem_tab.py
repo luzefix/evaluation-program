@@ -23,6 +23,7 @@ from evalprog.db.store import Curve, Measurement, Result
 
 from .common import ExportGroup, FileListGroup, LatestRunner, LogPanel, analysis_layout, remember, tab_page
 from .db_widgets import SaveToDB, file_date
+from .tem_spectra import SpectroscopyPanel
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin, open_files,
                       scroll_panel, show_error, spin)
 
@@ -54,7 +55,8 @@ class TEMTab(QWidget):
         self.log = self.log_box.log
         self.files_grp = FileListGroup(self.on_load, self.on_remove, self.on_clear, min_height=90,
                                        hint="Gatan DigitalMicrograph .dm3 / .dm4: STEM / TEM images, EDS / "
-                                            "EELS maps; spectrum images are summed over the energy.")
+                                            "EELS spectra and maps; spectrum images are summed over the "
+                                            "energy for the image and analysed in group 5 (EDX / EELS).")
         self.list = self.files_grp.list
         self.list.currentRowChanged.connect(self._on_current)
         self.cb_image = combo([])
@@ -154,6 +156,10 @@ class TEMTab(QWidget):
         self.runner.busy.connect(self._on_busy)
         lay.addWidget(group("", [hbox(self.btn_eval, self.chk_auto), self.lbl_state]))
 
+        self.spectro = SpectroscopyPanel(self)          # EDX / EELS (groups here, plots in the tabs below)
+        for g in self.spectro.groups()[:-1]:
+            lay.addWidget(g)
+
         self.btn_save_res = QPushButton("Save results (.csv)")
         self.btn_save_res.clicked.connect(self.on_save_results)
         self.btn_save_prof = QPushButton("Save profile (.csv)")
@@ -163,6 +169,7 @@ class TEMTab(QWidget):
         self.export = ExportGroup(lambda: self._out_dir() if self.file is not None else None,
                                   [self.btn_save_prof, self.btn_save_res, self.btn_save_fig])
         lay.addWidget(self.export.group)
+        lay.addWidget(self.spectro.groups()[-1])
         self.db = SaveToDB("TEM", self.db_record, self, figure=self._current_figure)
         lay.addWidget(self.db.group)
 
@@ -184,6 +191,8 @@ class TEMTab(QWidget):
         self.plot_spec = PlotWidget(figsize=(8, 5))
         self.ax_spec = self.plot_spec.figure.add_subplot(111)
         self.tabs.addTab(self.plot_spec, "Spectrum")
+        for page, title in self.spectro.pages():
+            self.tabs.addTab(page, title)
         self.tabs.currentChanged.connect(lambda *_: self._draw_visible())
 
         top = QSplitter(Qt.Vertical)
@@ -237,6 +246,7 @@ class TEMTab(QWidget):
         self.cb_image.clear()
         if not (0 <= row < len(self.files)):
             self.file = self.image = self.img = self.result = None
+            self.spectro.set_image(None)
             self.cb_image.blockSignals(False)
             self.lbl_file.setText("")
             self.table.set_rows([])
@@ -274,11 +284,12 @@ class TEMTab(QWidget):
         self.lbl_file.setText("\n".join(txt))
         self.draw_image()
         self.draw_spectrum()
+        self.spectro.set_image(self.image)
         if self.img is not None:
             self.runner.request(0)
         else:
             self.table.set_rows([])
-            self.tabs.setCurrentWidget(self.plot_spec if self.image.kind == "spectrum" else self.plot)
+            self.tabs.setCurrentWidget(self.spectro.page_spec if self.image.kind == "spectrum" else self.plot)
 
     # --------------------------------------------------------------- settings
     def _on_dir(self, *_):
@@ -589,6 +600,7 @@ class TEMTab(QWidget):
         self.log(f"Region x {x0:.1f}–{x1:.1f} nm, y {y0:.1f}–{y1:.1f} nm")
         self.draw_image()
         self.runner.request(0)
+        self.spectro.on_roi()
 
     def clear_roi(self):
         if self.roi is None:
@@ -596,6 +608,7 @@ class TEMTab(QWidget):
         self.roi = None
         self.draw_image()
         self.runner.request(0)
+        self.spectro.on_roi()
 
     # --------------------------------------------------------------- export / database
     def _out_dir(self):

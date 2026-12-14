@@ -36,7 +36,7 @@ def _file_stem(path) -> str:
     return PureWindowsPath(p).stem if "\\" in p else Path(p).stem
 
 
-METHOD_DIR = {"XRD": "XRD", "XRC": "XRC", "RSM": "RSM", "AFM": "AFM", "TEM": "TEM", "R(T)": "RT", "R(H)": "RH", "MPMS": "MPMS", "Heat capacity": "HC", "Noise": "Noise", "Relaxation": "Relaxation",
+METHOD_DIR = {"XRD": "XRD", "XRC": "XRC", "RSM": "RSM", "AFM": "AFM", "TEM": "TEM", "R(T)": "RT", "R(H)": "RH", "R(φ)": "Rphi", "MPMS": "MPMS", "Heat capacity": "HC", "Noise": "Noise", "Relaxation": "Relaxation",
               "f-Scan": "fScan",
               "other": "other"}
 

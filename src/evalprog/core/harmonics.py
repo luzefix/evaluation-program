@@ -448,7 +448,8 @@ def column_mean(df: pd.DataFrame, col: str):
 
 
 def classify(df: pd.DataFrame, field_step: float) -> str:
-    """'sweep' (field varies) or 'rt' (field fixed, temperature varies)."""
+    """'sweep' (field varies), 'rphi' (field and temperature fixed, angle varies) or 'rt'
+    (field fixed, temperature varies)."""
     B = df[FIELD_COL].to_numpy(float)
     b_span = float(np.nanpercentile(B, 99) - np.nanpercentile(B, 1))
     t_span = 0.0
@@ -458,9 +459,14 @@ def classify(df: pd.DataFrame, field_step: float) -> str:
     b_lim = max(4 * field_step, 200.0)
     if b_span > b_lim:
         return "sweep"
+    a_span = 0.0
+    if ANGLE_COL in df.columns and df[ANGLE_COL].notna().sum() > 10:
+        a_span = float(np.nanmax(df[ANGLE_COL]) - np.nanmin(df[ANGLE_COL]))
+    if a_span >= 5.0 and t_span < 1.0:       # rotator scan at (nearly) constant T and B
+        return "rphi"
     if t_span >= 0.5:
         return "rt"
-    raise ValueError(f"Neither field sweep nor R(T) curve (field range {b_span:.0f} Oe, "
+    raise ValueError(f"Neither field sweep, R(T) curve nor angle scan (field range {b_span:.0f} Oe, "
                      f"temperature range {t_span:.2f} K).")
 
 
@@ -1408,8 +1414,11 @@ def process_df(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=prin
         parts.append(f"R = {header['R']:g} Ω")
     if parts:
         log("  Header: " + ", ".join(parts))
-    if classify(df, s.field_step) == "rt":
+    kind = classify(df, s.field_step)
+    if kind == "rt":
         return process_rt(path, df, header, s, log, note)
+    if kind == "rphi":
+        return process_rphi(path, df, header, s, log, note)
     return process_sweep(path, df, header, s, log, note)
 
 
@@ -1548,3 +1557,4 @@ from .rh.rt_curves import *  # noqa: E402,F401,F403
 from .rh.rt_curves import _RTLegend  # noqa: E402,F401
 from .rh.heating import *  # noqa: E402,F401,F403
 from .rh.hall import *  # noqa: E402,F401,F403
+from .rh.rphi import *  # noqa: E402,F401,F403
