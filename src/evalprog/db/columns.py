@@ -15,6 +15,7 @@ MAIN = {
     "R(T)": ["Tc_onset", "Tc_mid", "Tc_zero", "dTc", "T_MI*", "T_Rmin*", "hysteresis", "T_feature*",
              "RRR*", "rho(300 K)"],
     "R(H)": ["T", "I", "j axis", "H axis", "H vs j", "R_H", "n", "dRxy/dB", "dT_2w max"],
+    "R(φ)": ["T", "B", "AMR", "PHE amplitude", "R(φ) mean", "A2φ", "φ2"],
     "AFM": ["Sq", "Sa", "Sz", "Step height*", "Mean |step|*", "Mean terrace width*", "Miscut angle",
             "Terrace width*", "pits: density", "pits: area fraction", "islands: density",
             "islands: area fraction"],
@@ -34,7 +35,7 @@ KEY_SYNTHESIS = ["T_Dep", "T_Shutter", "Dep volume", "Dep sps", "Air-Flow", "Sol
 
 SAMPLE_COLUMNS = ["sample", "technique", "material", "substrate", "orientation", "thickness_nm"]
 META_COLUMNS = ["sample_type", "label", "measured_at", "saved_at", "raw_path", "files"]
-TECH_ORDER = ["XRD", "XRC", "RSM", "AFM", "TEM", "R(T)", "R(H)", "MPMS", "Noise", "Relaxation", "f-Scan", "other"]
+TECH_ORDER = ["XRD", "XRC", "RSM", "AFM", "TEM", "R(T)", "R(H)", "R(φ)", "MPMS", "Noise", "Relaxation", "f-Scan", "other"]
 
 
 def _match(key: str, pattern: str) -> bool:
