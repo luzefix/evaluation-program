@@ -22,6 +22,7 @@ notebooks without the GUI.
 | Database, Planer | sample database, chair-drive archive, elabFTW labbook, measurement plan per sample |
 | Resources | substrates, precursors and consumables from the elabFTW inventory: storage place, quantity, estimated rest, low-stock marks |
 | TEM | Gatan `.dm3` / `.dm4` cross sections (STEM / TEM images, EDS / EELS maps, spectrum images): scale bar, profile across the interfaces, film thickness and interface width (erf fit), lattice repeats ⊥ / ∥ per layer and strain relative to the substrate, FFT |
+| EBSD | EDAX `.ang`, Oxford `.ctf` / `.h5oina` orientation maps: IPF colour maps (x / y / z), phase and quality maps, grain segmentation with size statistics (ECD, aspect ratio, GOS), KAM, misorientation distribution (Σ3 twins for cubic), pole figures |
 
 ## Installation
 
@@ -330,6 +331,30 @@ In-situ polarisation-modulation log of the growth chamber (tab-separated, decima
 allowed): DC intensity, 1f / 2f lock-in signals, pyrometer temperature, status. Load the
 film run and a calibration run (baseline); several runs can be compared against time or
 temperature, optionally relative to the start (Ψ − Ψ0, Δ − Δ0).
+
+## EBSD
+
+* **Files**: orientation maps exported from the EBSD software: EDAX `.ang`, Oxford `.ctf` and
+  `.h5oina` (HDF5 files of OIM Analysis: export `.ang` there). Euler angles are read as Bunge
+  angles; square grids only. Background and caveats: `docs/EBSD_Grundlagen.md`.
+* **Data quality**: points that are not indexed are ignored; EDAX files also by the confidence
+  index (CI, default ≥ 0.1), Oxford files by the mean angular deviation (MAD, default ≤ 1.5°).
+* **Maps**: IPF colours along sample x / y / z with colour key, phase, CI / MAD, image quality,
+  grains (random colours), grain size, KAM (local misorientation) and GOS (grain orientation
+  spread); optional grain boundaries and scale bar.
+* **Grains**: neighbouring points with a misorientation below the boundary threshold (default 5°)
+  are one grain. Grain size = equivalent circle diameter (ECD); grains smaller than the minimum
+  number of points and grains cut by the map edge are left out of the statistics. Number- and
+  area-weighted mean, median, aspect ratio, GOS. *Save grain table* writes one row per grain with
+  mean orientation.
+* **Misorientation**: angle distribution of all boundary segments against the distribution of
+  random crystals, fraction of low-angle (< 15°) boundaries; for cubic phases the fraction of
+  coincidence boundaries Σ3 / 5 / 7 / 9 / 11 (Brandon criterion), i.e. annealing twins.
+* **Pole figures**: any plane families (default by crystal system), equal-area projection,
+  density in multiples of a random distribution (mrd) from area-weighted grain means or all
+  points. The maximum (mrd) is a measure of the texture strength and goes into the results.
+* **Database**: grain statistics, texture maxima and the grain-size and misorientation
+  distributions are saved with the measurement.
 
 ## TEM
 

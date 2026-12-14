@@ -32,6 +32,7 @@ from .todo_tab import TodoTab
 from .rsm_tab import RSMTab
 from .rocking_tab import RockingTab
 from .rt_tab import RTTab
+from .ebsd_tab import EBSDTab
 from .tem_tab import TEMTab
 from .xrr_tab import XRRTab
 from . import help as page_help
@@ -86,6 +87,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.ellipsometry, "Ellipsometry")
         self.tem = TEMTab()
         self.tabs.addTab(self.tem, "TEM")
+        self.ebsd = EBSDTab()
+        self.tabs.addTab(self.ebsd, "EBSD")
         self.database = DatabaseTab()
         self.database.open_in_tab = self.open_measurements
         self.tabs.addTab(self.database, "Database")
@@ -236,6 +239,10 @@ class MainWindow(QMainWindow):
                 for p in paths:
                     self.tem.load(p)
                 tab = self.tem
+            elif tech == "EBSD":
+                for p in paths:
+                    self.ebsd.load(p)
+                tab = self.ebsd
             elif tech == "MPMS":
                 for p in paths:
                     self.mpms.load(p)
