@@ -150,6 +150,7 @@ Files are classified automatically as field sweeps or R(T) curves.
   sym(B) = [S_down(B) + S_up(−B)]/2, antisym(B) = [S_down(B) − S_up(−B)]/2; output in V or ρ.
   A measurement restarted within one file is detected (last section / each / all).
 * **R(T)**: R = ReZ1f/I from R(T) files or imported tables, smoothed dR/dT.
+* **R(φ)**: angle scans (rotator, field and temperature constant) are detected automatically; Fourier fit y = c₀ + Σ Aₙ cos(n(φ − φₙ)) (n = 2: AMR/planar Hall effect, optionally 1 and 4), AMR = 2·A₂/c₀, binned curve, polar view, CSV/PNG export; saved to the database and lab book as technique R(φ).
 * **Heating (3f)**: ΔT₂ω = 2|V₃f|/(I|dR/dT|) with an automatically matched R(T) curve.
 * **Hall**: fit R₀·B (+ A·sgn B) for |B| ≥ B_min, subtract R₀·B, R_H and n.
 * **Hall fit (AHE/THE)**: one branch (up or down) of the antisymmetrised signal is fitted with

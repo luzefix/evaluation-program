@@ -48,6 +48,8 @@ class HarmonicsTab(QWidget):
         self.files: list[Path] = []
         self.sweeps: dict[str, hh.FileResult] = {}
         self.rts: dict[str, hh.RTCurve] = {}
+        self.rphis: dict[str, hh.RPhiCurve] = {}
+        self._last_phi = None
         self.settings_used: hh.Settings | None = None
         self._last_cmp = None
         self.orient: dict[Path, hh.Orientation] = {}    # crystal orientation per measurement file
@@ -122,8 +124,7 @@ class HarmonicsTab(QWidget):
         lay.addWidget(self.progress)
         lay.addWidget(b_out)
         self.db = SaveToDB("R(H)", self.db_record, self, figure=self._current_figure, title=self.series_title,
-                           kind=lambda: "R(H) stepwise" if _pick(hh.METHODS, self.cb_method.currentText(),
-                                                                 "interp") == "bin" else None)
+                           kind=self._export_kind)
         self.db.btn.setText("Save all evaluated curves to database")
         lay.addWidget(self.db.group)
 
@@ -131,6 +132,7 @@ class HarmonicsTab(QWidget):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_preview(), "Preview")
         self.tabs.addTab(self._build_rt(), "R(T)")
+        self.tabs.addTab(self._build_rphi(), "R(φ)")
         self.tabs.addTab(self._build_heating(), "Heating (3f)")
         self.tabs.addTab(self._build_hall(), "Hall")
         self.hall_fit = HallFitPanel(self)
@@ -297,6 +299,88 @@ class HarmonicsTab(QWidget):
     def _replot_rt(self, *_):
         if getattr(self, "_last_rt", None) and self.rts:
             self.on_rt_plot(False)
+
+    def _build_rphi(self):
+        """Angle scans R(φ): AMR / planar Hall effect from a Fourier fit."""
+        self.list_phi = QListWidget()
+        self.list_phi.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list_phi.setMaximumHeight(110)
+        self.cb_phi_sig = combo([hh.RE1] + [c for c in hh.VOLTAGE_COLS if c != hh.RE1], hh.RE1)
+        self.cb_phi_q = combo(hh.QUANTITIES_RT.values(), hh.QUANTITIES_RT["R"])
+        self.cb_phi_kind = combo(hh.RPHI_KINDS.values(), hh.RPHI_KINDS["AMR"])
+        self.cb_phi_orders = combo(hh.RPHI_ORDERS.keys(), "2")
+        self.cb_phi_orders.setToolTip("Harmonics of the angle in the fit: 2 = AMR/PHE, 1 = misalignment, 4 = higher order")
+        self.sp_phi_bin = spin(2.0, 0, 90, 1, 0.5, " °")
+        self.sp_phi_bin.setToolTip("Bin width for averaging and error bars (0 = no binning)")
+        self.chk_phi_polar = QCheckBox("polar plot")
+        self.txt_phi = QPlainTextEdit()
+        self.txt_phi.setReadOnly(True)
+        self.txt_phi.setMaximumHeight(120)
+        b1, b2 = QPushButton("Fit && plot"), QPushButton("Fit && save")
+        b1.clicked.connect(lambda: self.on_rphi(False))
+        b2.clicked.connect(lambda: self.on_rphi(True))
+        for w in (self.cb_phi_sig, self.cb_phi_q, self.cb_phi_kind, self.cb_phi_orders):
+            w.currentIndexChanged.connect(lambda *_: self.on_rphi(False, quiet=True))
+        self.chk_phi_polar.toggled.connect(lambda *_: self.on_rphi(False, quiet=True))
+        self.sp_phi_bin.editingFinished.connect(lambda: self.on_rphi(False, quiet=True))
+        self.plot_phi = PlotWidget()
+        return self._tab([self.list_phi,
+                          hbox("Signal", self.cb_phi_sig, "Quantity", self.cb_phi_q, "Channel", self.cb_phi_kind),
+                          hbox("Fit orders", self.cb_phi_orders, "Bins", self.sp_phi_bin, self.chk_phi_polar, b1, b2),
+                          self.txt_phi,
+                          info_label("Angle scans (field and temperature constant, angle varies) are detected "
+                                     "automatically. y(φ) = c₀ + Σ Aₙ cos(n(φ − φₙ)); AMR = 2·A₂ / c₀ "
+                                     "(longitudinal channel), PHE amplitude = A₂ (transverse channel).")],
+                         self.plot_phi)
+
+    def _export_kind(self):
+        """Lab book section of the export: only angle scans -> R(φ), only R(T) curves -> R(T),
+        otherwise R(H) (stepwise if the bin-average method is chosen)."""
+        if self.rphis and not self.sweeps and not self.rts:
+            return "R(φ)"
+        if self.rts and not self.sweeps and not self.rphis:
+            return "R(T)"
+        return "R(H) stepwise" if _pick(hh.METHODS, self.cb_method.currentText(), "interp") == "bin" else None
+
+    def _rphi_selected(self) -> list:
+        keys = [it.data(Qt.UserRole) for it in self.list_phi.selectedItems()] or list(self.rphis)
+        return [self.rphis[k] for k in keys if k in self.rphis]
+
+    def _rphi_fit(self, rp):
+        col = self.cb_phi_sig.currentText()
+        q = _pick(hh.QUANTITIES_RT, self.cb_phi_q.currentText(), "R")
+        kind = _pick(hh.RPHI_KINDS, self.cb_phi_kind.currentText(), "AMR")
+        orders = hh.RPHI_ORDERS[self.cb_phi_orders.currentText()]
+        y, unit = hh.rphi_signal(rp, col, q)
+        fit = hh.fit_rphi(rp.phi, y, orders)
+        return col, q, kind, unit, fit
+
+    def on_rphi(self, save=False, quiet=False):
+        rps = self._rphi_selected()
+        if not rps:
+            if not quiet:
+                show_error(self, "R(φ)", ValueError("No angle scans loaded yet."))
+            return
+        rp = rps[0]
+        try:
+            col, q, kind, unit, fit = self._rphi_fit(rp)
+        except ValueError as e:
+            if not quiet:
+                show_error(self, "R(φ)", e)
+            return
+        bin_deg, polar = self.sp_phi_bin.value(), self.chk_phi_polar.isChecked()
+        with hh.MPL_LOCK:
+            hh.plot_rphi(self.plot_phi.figure, rp, col, q, fit, bin_deg, polar, rp.path.stem)
+        self.plot_phi.draw()
+        lines = [f"{k} = {hh.fmt(v, '.5g')} {u}".strip() for k, v, u in hh.rphi_results(fit, unit, kind)]
+        self.txt_phi.setPlainText(f"{rp.label}   (R² = {fit['R2']:.4f}, {fit['n']} points)\n" + "\n".join(lines))
+        self._last_phi = (rp, col, q, kind, fit)
+        if save:
+            try:
+                path = hh.export_rphi(rp, col, q, fit, kind, bin_deg, polar, self.sp_dpi.value())
+                self.log(f"R(φ) saved: {path.name} and CSV in output/")
+            except Exception as e:
+                show_error(self, "R(φ)", e)
 
     def _build_heating(self):
         self.cb_heat_file = combo([])
@@ -779,6 +863,9 @@ class HarmonicsTab(QWidget):
         self._fill_list(self.list_rt, [(k, f"{rt.label}   B={hh.fmt((rt.B_oe or 0) / hh.OE_PER_T, '.3g')} T, "
                                             f"{rt.T.min():.1f}…{rt.T.max():.1f} K, {len(rt.T)} pts")
                                        for k, rt in self.rts.items()])
+        self._fill_list(self.list_phi, [(k, f"{rp.label}   B={hh.fmt((rp.B_oe or 0) / hh.OE_PER_T, '.3g')} T, "
+                                              f"T={hh.fmt(rp.T_K, '.2f')} K, {len(rp.phi)} pts")
+                                         for k, rp in self.rphis.items()])
         cur = self.cb_prev_file.currentText()
         labels = [r.label for r in self._sorted_sweeps()]
         for cb in (self.cb_prev_file, self.cb_heat_file):
@@ -855,7 +942,7 @@ class HarmonicsTab(QWidget):
     def db_record(self) -> list:
         """One database entry per evaluated field sweep (sym/antisym of every signal,
         Hall numbers if fitted) and per R(T) curve."""
-        if not self.sweeps and not self.rts:
+        if not self.sweeps and not self.rts and not self.rphis:
             raise ValueError("Run the evaluation first.")
         out = []
         t_um = self.sp_t.value() or None
@@ -865,7 +952,7 @@ class HarmonicsTab(QWidget):
                    Result("B_max", float(np.abs(r.loop[hh.FIELD_COL]).max()) / hh.OE_PER_T, None, "T"),
                    Result("geometry", r.geometry)]
             res += [Result(k, v) for k, v in hh.orientation_results(r.orientation)]
-            res += self.hall_fit.db_results(r) + self.induction.db_results(r)
+            res += self.hall_fit.db_results(r) + self.mr_fit.db_results(r) + self.induction.db_results(r)
             for col, fit in r.hall.items():
                 for k, v in hh.hall_numbers(r, fit, hh.hall_thickness(r, t_um)).items():
                     key, unit = (k.split(" [", 1) + [""])[:2]
@@ -899,6 +986,23 @@ class HarmonicsTab(QWidget):
             out.append(Measurement(sample="", technique="R(T)", raw_path=str(rt.path), label=rt.label,
                                    measured_at=file_date(rt.path), results=res,
                                    curves=[Curve("R (Ohm)", rt.T, rt.R, "T (K)", "R (Ω)")]))
+        for rp in self.rphis.values():
+            try:
+                col, q, kind, unit, fit = self._rphi_fit(rp)
+            except ValueError:
+                continue
+            res = [Result("T", rp.T_K, None, "K"), Result("B", (rp.B_oe or 0) / hh.OE_PER_T, None, "T"),
+                   Result("I", rp.current_A, None, "A"), Result("f", rp.f_Hz, None, "Hz"),
+                   Result("signal", f"{hh.short_name(col)} ({q})")]
+            res += [Result(k, v, None, u) for k, v, u in hh.rphi_results(fit, unit, kind)]
+            y, _ = hh.rphi_signal(rp, col, q)
+            pc, ym, _, _ = hh.bin_phi(rp.phi, y, self.sp_phi_bin.value())
+            settings = {"quantity": q, "channel": kind, "fit orders": str(fit["orders"]), "R2": f"{fit['R2']:.5f}"}
+            settings.update({k: str(v) for k, v in (rp.meta or {}).items()})
+            out.append(Measurement(sample="", technique="R(φ)", raw_path=str(rp.path), label=rp.label,
+                                   measured_at=file_date(rp.path), settings=settings,
+                                   results=[x for x in res if x.value is not None],
+                                   curves=[Curve(f"{hh.short_name(col)} ({unit})", pc, ym, "φ (°)", f"{unit}")]))
         return out
 
     def on_remove(self):
@@ -914,6 +1018,7 @@ class HarmonicsTab(QWidget):
         self._refresh_orient()
         self.sweeps.clear()
         self.rts.clear()
+        self.rphis.clear()
         self.refresh_lists()
 
     def on_run(self):
@@ -946,6 +1051,9 @@ class HarmonicsTab(QWidget):
                             self.sweeps[str(res.path)] = res
                             if res.csv_path:
                                 self.log(f"  ✓ saved: output/{res.csv_path.name}")
+                        elif isinstance(res, hh.RPhiCurve):
+                            self.rphis[res.key] = res
+                            self.log(f"  ✓ angle scan {res.label} loaded (R(φ) tab)")
                         else:
                             self.rts[res.key] = res
                             self.log(f"  ✓ R(T) curve {res.label} loaded (R(T) tab)")
@@ -960,7 +1068,11 @@ class HarmonicsTab(QWidget):
         self.log(f"=== Done: {ok}/{len(self.files)} files evaluated ===")
         self.refresh_lists()
         self.db.auto()
-        if self.rts and not self.sweeps:
+        if self.rphis and not self.sweeps and not self.rts:
+            self.tabs.setCurrentWidget(self.list_phi.parentWidget())
+            self.list_phi.selectAll()
+            self.on_rphi(False, quiet=True)
+        elif self.rts and not self.sweeps:
             self.tabs.setCurrentIndex(1)
             self.on_rt_plot(False)
 

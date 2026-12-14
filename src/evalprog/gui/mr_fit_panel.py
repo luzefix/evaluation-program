@@ -105,6 +105,7 @@ class MRFitPanel(QWidget):
         super().__init__(parent)
         self.tab = tab
         self.last = None          # (kind, result, title, meta)
+        self.runs: dict = {}      # (kind, path of the longitudinal sweep) -> (fit, title)
         self._build()
 
     def _build(self):
@@ -211,6 +212,7 @@ class MRFitPanel(QWidget):
                 self.tab.log(f"  {line}")
             self.tab.log(title + ": " + "; ".join(f"{q} = {v:.4g} ± {e:.2g} {u}" for q, v, e, u in fit.table()[:-1]))
             self.last = ("two_band", fit, title, rx)
+            self.runs[("two_band", str(rx.path))] = (fit, title)
         elif m == 1:
             rx = self.tab._sweep_by_label(self.cb_hln.currentText())
             if rx is None:
@@ -225,6 +227,7 @@ class MRFitPanel(QWidget):
             self.tab.log(f"{title}: α = {fit.alpha:.4g} ± {fit.alpha_err:.2g}, "
                          f"l_φ = {fit.l_phi_nm:.4g} ± {fit.l_phi_err_nm:.2g} nm")
             self.last = ("hln", fit, title, rx)
+            self.runs[("hln", str(rx.path))] = (fit, title)
         else:
             curves, rows = [], []
             for r in self.tab._sorted_sweeps():
@@ -248,6 +251,19 @@ class MRFitPanel(QWidget):
             self.table.set_rows(rows)
             self.last = ("kohler", curves, "Kohler plot", None)
         self.plot.draw()
+
+    def db_results(self, res) -> list:
+        """Two-band / HLN parameters of the fits made for this (longitudinal) sweep."""
+        from evalprog.db.store import Result
+        out = []
+        for (kind, path), (fit, _title) in self.runs.items():
+            if path != str(res.path):
+                continue
+            label = "Two-band fit" if kind == "two_band" else "HLN fit"
+            for q, v, e, u in fit.table():
+                if v is not None and np.isfinite(v):
+                    out.append(Result(q, float(v), float(e) if np.isfinite(e) else None, u, label))
+        return out
 
     # ------------------------------------------------------------ saving
     def on_save(self):
