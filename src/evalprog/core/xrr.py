@@ -8,6 +8,11 @@ Model (layer 0 = ambient, layers 1 … N-1 = films from the top, N = substrate):
     X_j  = (r_j + X_j+1 e^{2i kz_j+1 d_j+1}) / (1 + r_j X_j+1 e^{2i kz_j+1 d_j+1}),  X_N = 0
     I(2θ) = I0 · footprint(θ) · [|X_0|²(Kα1) + r·|X_0|²(Kα2)]/(1 + r) ⊗ resolution + background
 
+Optional thickness fluctuation (``Model.use_sigma_d``): the reflectivity is averaged *incoherently*
+over a Gaussian distribution of the film thickness (std ``sigma_d``, Å), i.e. lateral variation inside
+the beam footprint, no depth gradient. With several films all thicknesses are scaled by a common
+factor (1 + δ/D), D = Σd, so ``sigma_d`` is the standard deviation of the total film thickness.
+
 f1, f2 at Cu Kα1 / Kα2 from the Henke tables (CXRO, henke.lbl.gov/optical_constants/sf),
 so anomalous dispersion (e.g. Ho just below its L3 edge) and absorption are included.
 A parallel-beam W/Si mirror (not hybrid) passes Kα1 and Kα2: both lines are summed.
@@ -396,10 +401,12 @@ def setup_defaults(setup: dict) -> dict:
 
 
 # ------------------------------------------------------------------ model
+THICKNESS_NODES = 21          # Gauss–Hermite points of the thickness distribution
 PARAMS = ("rho", "d", "sigma")
 PARAM_INFO = {"rho": ("ρ", "g/cm³"), "d": ("d", "Å"), "sigma": ("σ", "Å")}
 GLOBAL = ("I0", "bkg", "offset", "res")
-GLOBAL_INFO = {"I0": ("I₀ (scale)", "counts"), "bkg": ("background", "counts"), "offset": ("2θ offset", "°"),
+SIGMA_D = "sigma_d"          # optional, only when Model.use_sigma_d is set
+GLOBAL_INFO = {SIGMA_D: ("σ_d (thickness spread)", "Å"), "I0": ("I₀ (scale)", "counts"), "bkg": ("background", "counts"), "offset": ("2θ offset", "°"),
                "res": ("resolution 2θ FWHM", "°")}
 
 
@@ -431,10 +438,12 @@ class Model:
     ka2_ratio: float = 0.5
     sample_mm: float = 0.0
     beam_mm: float = 0.0
+    use_sigma_d: bool = False     # incoherent average over a Gaussian thickness distribution
+    sigma_d: float = 0.0          # std of the total film thickness (Å)
 
     def names(self):
         """Parameter names 'layer.param' and global names."""
-        out = list(GLOBAL)
+        out = list(GLOBAL) + ([SIGMA_D] if self.use_sigma_d else [])
         for i, L in enumerate(self.layers):
             sub = i == len(self.layers) - 1
             out += [f"{L.name}.{p}" for p in PARAMS if not (sub and p == "d")]
@@ -459,10 +468,20 @@ class Model:
                 return L
         raise KeyError(name)
 
-    def reflectivity(self, q, wavelength=None):
+    def thickness_nodes(self, n=THICKNESS_NODES):
+        """[(scale of all film thicknesses, weight)]: Gauss–Hermite points of the thickness
+        distribution; a single node (1, 1) when the fluctuation is off."""
+        D = sum(L.d for L in self.layers[:-1])
+        if not self.use_sigma_d or self.sigma_d <= 0 or D <= 0:
+            return [(1.0, 1.0)]
+        g, w = np.polynomial.hermite.hermgauss(n)
+        eps = self.sigma_d / D
+        return [(max(1.0 + gi * np.sqrt(2) * eps, 0.0), wi / np.sqrt(np.pi)) for gi, wi in zip(g, w)]
+
+    def reflectivity(self, q, wavelength=None, dscale=1.0):
         wl = wavelength or self.wavelength
         slds = [0.0] + [L.sld_c(wl) for L in self.layers]
-        d = [L.d for L in self.layers[:-1]]
+        d = [L.d * dscale for L in self.layers[:-1]]
         sig = [L.sigma for L in self.layers]
         return parratt(q, slds, d, sig)
 
@@ -484,10 +503,12 @@ class Model:
         # one Parratt call per line on all resolution points at once (stacked q)
         R = 0.0
         n = tt.size
+        nodes = self.thickness_nodes()
         for wl, wl_w in self.lines():
             q = np.concatenate([q_of(np.abs(tt + dg), wl) for dg, _wi in pts])
-            r = self.reflectivity(q, wl).reshape(len(pts), n)
-            R = R + wl_w * np.tensordot([wi for _dg, wi in pts], r, axes=1)
+            for sc, sw in nodes:
+                r = self.reflectivity(q, wl, sc).reshape(len(pts), n)
+                R = R + wl_w * sw * np.tensordot([wi for _dg, wi in pts], r, axes=1)
         return self.I0 * footprint(tt, self.sample_mm, self.beam_mm) * R + self.bkg
 
     def intensity_batch(self, two_theta, names, P):
@@ -511,12 +532,20 @@ class Model:
         g, w = g * np.sqrt(2), w / np.sqrt(np.pi)
         sres = res / 2.3548
         R = np.zeros_like(tt)
+        if self.use_sigma_d and nl > 1:
+            gt, wt = np.polynomial.hermite.hermgauss(THICKNESS_NODES)
+            Dtot = np.maximum(d.sum(1), 1e-9)
+            eps = np.maximum(val(SIGMA_D), 0.0) / Dtot                                      # (M,)
+            tscale = [(np.maximum(1.0 + gi * np.sqrt(2) * eps, 0.0), wi / np.sqrt(np.pi)) for gi, wi in zip(gt, wt)]
+        else:
+            tscale = [(np.ones(M), 1.0)]
         for wl, wl_w in self.lines():
             unit = np.array([sld_complex(L.formula, 1.0, wl) for L in self.layers])          # SLD per g/cm³
             slds = np.concatenate([np.zeros((M, 1), complex), rho * unit[None, :]], 1)
             q = np.concatenate([q_of(np.abs(tt + gi * sres[:, None]), wl) for gi in g], 1)  # (M, 5N)
-            r = parratt_batch(q, slds, d, sig).reshape(M, len(g), -1)
-            R += wl_w * np.einsum("k,mkn->mn", w, r)
+            for sc, sw in tscale:
+                r = parratt_batch(q, slds, d * sc[:, None], sig).reshape(M, len(g), -1)
+                R += wl_w * sw * np.einsum("k,mkn->mn", w, r)
         fp = footprint(tt, self.sample_mm, self.beam_mm)
         return val("I0")[:, None] * fp * R + val("bkg")[:, None]
 
@@ -554,6 +583,8 @@ def default_bounds(name, value):
         return 0.5 * value, 1.5 * value + 5
     if p == "sigma":
         return 0.0, max(3 * value, 20.0)
+    if p == SIGMA_D:
+        return 0.0, max(3 * value, 30.0)
     if p == "I0":
         return value / 10, value * 10
     if p == "bkg":

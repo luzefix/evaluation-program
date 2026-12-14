@@ -166,9 +166,19 @@ class XRRTab(QWidget):
                                     ".xrdml beam path when a scan is loaded.")
         self.sp_sample.setToolTip("Sample length along the beam (footprint correction; 0 = off)")
         self.sp_beam.setToolTip("Beam height at the sample (footprint correction; 0 = off)")
+        self.chk_sigd = QCheckBox("Thickness fluctuation σ_d (Gaussian average)")
+        self.chk_sigd.setToolTip(
+            "Incoherent average of the reflectivity over a Gaussian distribution of the film thickness\n"
+            "(standard deviation σ_d around d). Assumes lateral thickness variation within the beam footprint,\n"
+            "no depth gradient. With several films all thicknesses are scaled together, σ_d = std of the total\n"
+            "film thickness. It damps the Kiessig fringes at high angles.\n\n"
+            "Caution: σ_d, roughness σ and the instrument resolution are partly degenerate (all damp the\n"
+            "fringes). Keep the resolution fixed / set by the beam path and fit σ_d only if the fringe damping\n"
+            "cannot be explained by roughness. Off by default. Slower (21 thickness points per curve).")
+        self.chk_sigd.toggled.connect(self._on_sigma_d)
         lay.addWidget(group("3  Parameters", [
             self.tbl_par, ("Footprint", hbox("sample", self.sp_sample, "beam", self.sp_beam)),
-            self.chk_ka2, self.lbl_setup]))
+            self.chk_ka2, self.chk_sigd, self.lbl_setup]))
 
         # fit
         self.sp_lo = spin(0.3, 0, 20, 3, 0.05, " °")
@@ -546,6 +556,17 @@ class XRRTab(QWidget):
             hi = float(self.tbl_par.item(it.row(), 4).text().replace(",", ".") or "nan")
             self.bounds[name] = (lo, hi)
 
+    def _on_sigma_d(self, on):
+        self.model.use_sigma_d = bool(on)
+        if on and self.model.sigma_d <= 0:
+            self.model.sigma_d = 5.0
+        if not on:
+            self.free.discard(xrr.SIGMA_D)
+            self.errors.pop(xrr.SIGMA_D, None)
+        self.fitted = False
+        self._fill_params()
+        self.redraw()
+
     def _on_instrument(self, *_):
         self.model.sample_mm = self.sp_sample.value()
         self.model.beam_mm = self.sp_beam.value()
@@ -709,6 +730,9 @@ class XRRTab(QWidget):
             return
         self.model, self.errors, self.fitted = self._undo
         self._undo = None
+        self.chk_sigd.blockSignals(True)
+        self.chk_sigd.setChecked(self.model.use_sigma_d)
+        self.chk_sigd.blockSignals(False)
         self._fill_layers()
         self._fill_params()
         self.redraw()
@@ -752,6 +776,9 @@ class XRRTab(QWidget):
                 rows.append((f"{L.name}: {sym}", getattr(L, p), self.errors.get(n, float("nan")), unit))
             rows.append((f"{L.name}: SLD", L.sld * 1e6, float("nan"), "10⁻⁶ Å⁻²"))
         rows.append(("total film thickness", tot / 10, float("nan"), "nm"))
+        if self.model.use_sigma_d:
+            rows.append(("thickness spread σ_d", self.model.sigma_d / 10,
+                         self.errors.get(xrr.SIGMA_D, float("nan")) / 10, "nm"))
         if self.kiessig:
             rows.append(("Kiessig thickness", self.kiessig[0] / 10, self.kiessig[1] / 10, "nm"))
         if chi2 is not None:
@@ -801,6 +828,8 @@ class XRRTab(QWidget):
                     "Footprint sample / beam [mm]": f"{self.sp_sample.value():g} / {self.sp_beam.value():g}",
                     "Lines": "Cu Ka1 + Ka2" if self.chk_ka2.isChecked() else "Cu Ka1",
                     "Scattering factors": "Henke f1, f2 (CXRO)",
+                    "Thickness fluctuation": (f"Gaussian, sigma_d = {self.model.sigma_d:.4g} A (incoherent average)"
+                                              if self.model.use_sigma_d else "off"),
                     "Fitted": "yes" if self.fitted else "no (model only)",
                     "Weighting": self.cb_weight.currentText() + (f" (x {self.sp_w_fac.value():g} for 2theta = "
                                                                   f"{self.sp_w_from.value():g} - {self.sp_w_edge.value():g} deg)"
@@ -855,6 +884,10 @@ class XRRTab(QWidget):
                    if films and all(e is not None and np.isfinite(e) for e in errs) else None)
         # film thickness of the sample (sum of the film layers): also goes into the thin-film summary table
         res.append(Result("total thickness", sum(L.d for L in films) / 10, tot_err, "nm"))
+        if self.model.use_sigma_d:
+            e = self.errors.get(xrr.SIGMA_D)
+            res.append(Result("thickness spread sigma_d", float(self.model.sigma_d) / 10,
+                              float(e) / 10 if e is not None and np.isfinite(e) else None, "nm"))
         if self.kiessig:
             res.append(Result("Kiessig thickness", self.kiessig[0] / 10, self.kiessig[1] / 10, "nm"))
         if getattr(self, "last_fit", None) is not None:
@@ -863,6 +896,7 @@ class XRRTab(QWidget):
         settings = {"fit range 2theta": [lo, hi], "wavelength_A": self.model.wavelength,
                     "footprint_mm": [self.sp_sample.value(), self.sp_beam.value()],
                     "layers": [{"name": L.name, "formula": L.formula} for L in self.model.layers],
+                    "thickness_fluctuation": bool(self.model.use_sigma_d),
                     "free": sorted(self.free), "method": self.cb_method.currentText(), **self._weighting()}
         q = xrr.q_of(s.two_theta, self.model.wavelength)
         curves = [Curve("data", q, s.intensity.astype(float), "q (1/A)", "I (counts)", single=True),
