@@ -168,6 +168,27 @@ def booked_keys(comments) -> list[str]:
     return out
 
 
+RE_BOOK_AMOUNT = re.compile(r"\[" + BOOKING_TAG + r" ([^\]]+)\][^\n]*?: −([0-9.eE+-]+) (piece|mg) for ")
+RE_STORNO = re.compile(r"\[evalprog storno ([^\]]+)\]")
+
+
+def booking_amounts(comments) -> dict[str, tuple[float, str]]:
+    """{booking key: (amount, 'piece' | 'mg')} of the booking comments."""
+    out = {}
+    for c in comments or []:
+        m = RE_BOOK_AMOUNT.search(str(c.get("comment") or ""))
+        if m and _f(m.group(2)) is not None:
+            out[m.group(1)] = (float(m.group(2)), m.group(3))
+    return out
+
+
+def stornoed_keys(comments) -> list[str]:
+    out = []
+    for c in comments or []:
+        out += RE_STORNO.findall(str(c.get("comment") or ""))
+    return out
+
+
 def fetch(client: elab.Client) -> list[StockItem]:
     items = list(client.entities("items"))
     try:
@@ -262,6 +283,30 @@ def refresh_in_background(on_done) -> threading.Thread | None:
     return th
 
 
+# ------------------------------------------------------------ settings (minimum stock, manual assignments)
+SETTINGS_KEY = "resource_settings"
+
+
+def load_settings(db) -> dict:
+    """``{"min": {item id: minimum in the item's unit}, "alias": {"chem:name" / "sub:text": item id}}``,
+    kept in the sample database (shared on the chair drive)."""
+    try:
+        d = json.loads(db.get_meta(SETTINGS_KEY) or "{}")
+    except (ValueError, AttributeError, TypeError):
+        d = {}
+    return {"min": {str(k): v for k, v in (d.get("min") or {}).items()},
+            "alias": dict(d.get("alias") or {})}
+
+
+def save_settings(db, settings: dict):
+    db.set_meta(SETTINGS_KEY, json.dumps(settings, ensure_ascii=False))
+
+
+def alias_key(kind: str, text: str) -> str:
+    """kind 'chem' (precursor name) or 'sub' (substrate text), normalised."""
+    return f"{kind}:{' '.join(tokens(text))}"
+
+
 # ------------------------------------------------------------ matching
 ROMAN = re.compile(r"\((?:i{1,3}|iv|v|vi{0,3})\)", re.I)
 
@@ -319,8 +364,22 @@ class Use:
     what: str               # e.g. 'L2 Prec1' or 'substrate'
 
 
-def usage(db, stock: list[StockItem]) -> dict[int, list[Use]]:
-    """Every use of a stock item by the samples in the database (growth parameters from eLab)."""
+@dataclass
+class Unmatched:
+    sample: str
+    date: str
+    kind: str               # 'chem' or 'sub'
+    text: str               # precursor name / substrate text that found no resource
+    slot: str
+
+
+def usage(db, stock: list[StockItem], aliases: dict | None = None,
+          missing: list | None = None) -> dict[int, list[Use]]:
+    """Every use of a stock item by the samples in the database (growth parameters from eLab).
+    ``aliases`` (see :func:`alias_key`) assign names by hand; names that match nothing are appended
+    to ``missing`` as :class:`Unmatched`."""
+    aliases = aliases or {}
+    by_id = {s.id: s for s in stock}
     out: dict[int, list[Use]] = {}
     con = db.con
     samples = {r["id"]: dict(r) for r in con.execute("SELECT id, name, substrate, orientation FROM samples")}
@@ -337,18 +396,25 @@ def usage(db, stock: list[StockItem]) -> dict[int, list[Use]]:
             if not m or not val:
                 continue
             mass = p.get(key + " m", (None, None))[1]
-            chem = match_chemical(str(val), stock)
+            chem = by_id.get(aliases.get(alias_key("chem", str(val)))) or match_chemical(str(val), stock)
             if chem is not None:
                 out.setdefault(chem.id, []).append(Use(s["name"], date, float(mass or 0.0), key))
+            elif missing is not None and counts(Use(s["name"], date, 0.0, key)):
+                missing.append(Unmatched(s["name"], date, "chem", str(val), key))
         # a growth entry (has precursors or a substrate parameter) uses one substrate piece
         sub_txt = str((p.get("Substrate") or ("", None))[0] or "")
         if sub_txt or any(RE_PREC.match(k) for k in p):
-            sub = match_substrate([sub_txt], stock) if sub_txt else None
+            txt = sub_txt or " ".join(x for x in (s["substrate"], s["orientation"]) if x)
+            sub = by_id.get(aliases.get(alias_key("sub", txt))) if txt else None
+            if sub is None and sub_txt:
+                sub = match_substrate([sub_txt], stock)
             if sub is None:
                 sub = match_substrate([s["substrate"] or "", s["orientation"] or ""], stock) \
                     if s["substrate"] else None
             if sub is not None:
                 out.setdefault(sub.id, []).append(Use(s["name"], date, 1.0, "substrate"))
+            elif missing is not None and counts(Use(s["name"], date, 1.0, "substrate")):
+                missing.append(Unmatched(s["name"], date, "sub", txt or "(no substrate given)", "substrate"))
     for v in out.values():
         v.sort(key=lambda u: (u.date, u.sample), reverse=True)
     return out
@@ -361,6 +427,7 @@ class Row:
     n_used: int
     remaining: float | None
     level: str                  # 'ok', 'low', 'empty', 'unknown'
+    minimum: float | None = None   # own reorder limit (item unit), set in the tab
 
 
 def counts(u: Use, start: str = None) -> bool:
@@ -389,24 +456,30 @@ def _used_in_unit(item: StockItem, uses: list[Use]) -> tuple[float | None, int]:
     return None, len(new)
 
 
-def level(qty: float | None, remaining: float | None, unit: str, absolute: bool = True) -> str:
+def level(qty: float | None, remaining: float | None, unit: str, absolute: bool = True,
+          minimum: float | None = None) -> str:
     """'empty', 'low', 'ok' or 'unknown'. ``absolute``: also use the per-unit limit (LOW_ABS) –
     off for things nobody tracks (a single glue tube is not 'low')."""
     if remaining is None:
         return "unknown"
     if remaining <= 0:
         return "empty"
+    if minimum is not None:                 # an own limit replaces the default rules
+        return "low" if remaining <= minimum else "ok"
     lim = LOW_ABS.get(unit) if absolute else None
     if (lim is not None and remaining <= lim) or (qty and remaining <= LOW_FRACTION * qty):
         return "low"
     return "ok"
 
 
-def rows(stock: list[StockItem], uses: dict[int, list[Use]]) -> list[Row]:
+def rows(stock: list[StockItem], uses: dict[int, list[Use]], minimums: dict | None = None) -> list[Row]:
+    """``minimums``: {str(item id): own reorder limit in the item's unit}."""
+    minimums = minimums or {}
     out = []
     for it in stock:
         used, n = _used_in_unit(it, uses.get(it.id, []))
         q = it.quantity
         rem = None if q is None else (q - used if used is not None else q)
-        out.append(Row(it, used, n, rem, level(q, rem, it.unit, it.kind == "substrate" or n > 0)))
+        mn = _f(minimums.get(str(it.id)))
+        out.append(Row(it, used, n, rem, level(q, rem, it.unit, it.kind == "substrate" or n > 0, mn), mn))
     return out

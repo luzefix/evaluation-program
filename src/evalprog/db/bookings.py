@@ -129,7 +129,7 @@ class Booking:
 
 def pending(db, stock: list[R.StockItem], start: str | None = None) -> list[Booking]:
     """Growths on or after the start date that are not booked yet (a precursor only once it is weighed)."""
-    uses = R.usage(db, stock)
+    uses = R.usage(db, stock, R.load_settings(db)["alias"])
     out = []
     for it in stock:
         for u in uses.get(it.id, []):
@@ -219,5 +219,36 @@ def deliver(client: elab.Client, item: R.StockItem, qty: float, unit: str, stora
     _json(client, "POST", f"items/{item.id}/containers/{int(storage_id)}",
           {"qty_stored": round(qty, 6), "qty_unit": api_unit(unit)})
     txt = f"[evalprog delivery] +{qty:g} {unit} in storage #{storage_id}" + (f" ({note})" if note else "")
+    comment(client, item.id, txt)
+    return txt
+
+
+def cancel(client: elab.Client, item: R.StockItem, key: str, note: str = "") -> str:
+    """Take a growth booking back (the growth was deleted or entered wrongly): the booked amount is
+    added to the stock again and the comment ``[evalprog storno KEY]`` is left. The key stays 'booked',
+    so the growth is not booked a second time. Returns '' if it was cancelled before."""
+    comments = client.get_json(f"items/{int(item.id)}/comments")
+    if key in R.stornoed_keys(comments):
+        return ""
+    amounts = R.booking_amounts(comments)
+    if key not in amounts:
+        raise ValueError(f"no booking '{key}' found on {item.title}")
+    amount, unit = amounts[key]
+    base = R.PIECES if unit == "piece" else "mg"
+    added = add(client, item.id, amount, base)
+    txt = (f"[evalprog storno {key}] +{amount:g} {unit} back" + (f" ({note})" if note else "") + f". {added}")
+    comment(client, item.id, txt)
+    return txt
+
+
+def set_stock(client: elab.Client, item: R.StockItem, container_id: int, qty: float, note: str = "") -> str:
+    """Stocktaking: set one container to the counted quantity; the difference is written as a comment."""
+    c = next((c for c in item.containers if c.id == container_id), None)
+    if c is None:
+        raise ValueError("container not found")
+    set_qty(client, item.id, container_id, qty)
+    old = "?" if c.qty is None else _fmt(c.qty)
+    txt = (f"[evalprog inventory] {c.location or 'container'} #{container_id}: {old} → {_fmt(qty)} {c.unit}"
+           + (f" ({note})" if note else ""))
     comment(client, item.id, txt)
     return txt
