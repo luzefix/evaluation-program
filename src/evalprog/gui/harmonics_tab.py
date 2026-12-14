@@ -121,7 +121,9 @@ class HarmonicsTab(QWidget):
         lay.addWidget(self.btn_run)
         lay.addWidget(self.progress)
         lay.addWidget(b_out)
-        self.db = SaveToDB("R(H)", self.db_record, self, figure=self._current_figure, title=self.series_title)
+        self.db = SaveToDB("R(H)", self.db_record, self, figure=self._current_figure, title=self.series_title,
+                           kind=lambda: "R(H) stepwise" if _pick(hh.METHODS, self.cb_method.currentText(),
+                                                                 "interp") == "bin" else None)
         self.db.btn.setText("Save all evaluated curves to database")
         lay.addWidget(self.db.group)
 

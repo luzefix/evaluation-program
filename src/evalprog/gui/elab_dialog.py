@@ -29,7 +29,7 @@ class ElabTargetDialog(QDialog):
     ``elab_id``: its known entry id (from the database)."""
 
     def __init__(self, client: elab.Client, title: str, sample: str = "", elab_id=None, parent=None,
-                 entries: list | None = None, template: str = ""):
+                 entries: list | None = None, template: str = "", new_title: str = "", new_tags: str = ""):
         super().__init__(parent)
         self.client = client
         self.template_hint = template        # template preselected for a new entry (thin films)
@@ -81,14 +81,14 @@ class ElabTargetDialog(QDialog):
         v.addWidget(self.table)
 
         # --- new
-        self.ed_new_title = QLineEdit(sample)
+        self.ed_new_title = QLineEdit(new_title or sample)
         self.cb_template = QComboBox()
         self.cb_category = QComboBox()
         self.cb_status = QComboBox()
         self.de_date = QDateEdit(QDate.currentDate())
         self.de_date.setCalendarPopup(True)
         self.de_date.setDisplayFormat("yyyy-MM-dd")
-        self.ed_tags = QLineEdit()
+        self.ed_tags = QLineEdit(new_tags)
         self.ed_tags.setPlaceholderText("comma separated, e.g. Thin Film, Oxides")
         self.cb_template.currentIndexChanged.connect(self._template_changed)
         self.box_new = QGroupBox("New experiment")

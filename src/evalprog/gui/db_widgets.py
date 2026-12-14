@@ -518,7 +518,8 @@ class SaveToDB:
         import copy
         ms = [copy.copy(m) for m in ms]
         for m in ms:
-            m.technique = tech
+            if m.technique in (self.technique, "", None):   # not e.g. the R(T) curves of the R(H) tab
+                m.technique = tech
         return ms
 
     def labbook_row(self, ms, title: str, note: str = "", user: str = "", with_results: bool = True):
@@ -526,10 +527,29 @@ class SaveToDB:
         results it shows is set per technique in ``evalprog/db/labbook_config.py``."""
         from evalprog.db import archive as ar, labbook
         data = [ar.unc_path(m.raw_path) for m in ms if m.raw_path]
+        archive = self._archive_folders(ms)
         tech = self.export_technique()
         ms = self._retag(ms)
         return labbook.build_row(tech, ms, title, note=note, user=user, data=data,
-                                 with_results=with_results)
+                                 with_results=with_results, archive=archive)
+
+    def _archive_folders(self, ms) -> list:
+        """Folders on the chair drive where these evaluations were archived (from the database)."""
+        from evalprog.db import archive as ar
+        name = self.sample()
+        if not name:
+            return []
+        out = []
+        try:
+            db = current_db()
+            for m in ms:
+                mid = db.find_measurement(name, m.technique or self.technique, m.raw_path, m.label)
+                for role, path in (db.files(mid) if mid else []):
+                    if role in ("results csv", "curves csv", "figure"):
+                        out.append(ar.unc_path(Path(path).parent))
+        except Exception:  # noqa: BLE001
+            return []
+        return list(dict.fromkeys(out))
 
     def on_elab(self):
         from evalprog.db import elab
@@ -551,8 +571,16 @@ class SaveToDB:
         src = next((Path(m.raw_path).name for m in ms if m.raw_path), "")
         default_title = (self.title() if self.title else "") or (f"{self.export_technique()}: {src}" if src else self.export_technique())
         from evalprog.db import labbook_config as lcfg
+        thin = bool(lcfg.thin_film_slot(self.export_technique()))
+        # a new entry of a thin-film method is the sample entry itself; every other new entry is a
+        # measurement entry '<Probe> – <Messart> – <Datum>' (LABBOOK_STYLE.md 1)
+        from evalprog.db import labbook as lb
+        new_title = sample if (thin or not sample) else \
+            f"{sample} – {self.export_technique()} – {lb.day_of(ms)}"
+        new_tags = ", ".join(x for x in (sample, self.export_technique(), lb.mp_of(ms)) if x)
         dlg = ElabTargetDialog(client, default_title, sample, (s or {}).get("elab_id"), self.parent,
-                               template=lcfg.THIN_FILM["template"] if lcfg.thin_film_slot(self.export_technique()) else "")
+                               template=lcfg.THIN_FILM["template"] if thin else "",
+                               new_title=new_title, new_tags=new_tags)
         if not dlg.exec():
             return
         import tempfile
@@ -568,15 +596,13 @@ class SaveToDB:
             from evalprog.db import labbook
             row = self.labbook_row(ms, dlg.ed_title.text().strip(), dlg.ed_comment.toPlainText().strip(),
                                    dlg.user_name(), with_results=dlg.chk_res.isChecked())
-            # the same evaluation (same kind, file, title) sent again to the same entry gets the same Ref:
-            # its row is replaced and the old one kept under 'Previous evaluations'
-            key = (kind, eid, row.technique, row.title, tuple(row.data))
-            sent = self.__dict__.setdefault("_sent_refs", {})
-            row.ref = sent.setdefault(key, row.ref)
+            # the same evaluation (same title and file) already in the entry gets its Ref in
+            # elab.append_row: its row is replaced and the old one kept under 'Previous evaluations'
             if dlg.chk_fig.isChecked():
-                fig_path = Path(tempfile.gettempdir()) / labbook.figure_name(sample, row.technique, row.when)
+                fig_path = Path(tempfile.gettempdir()) / labbook.figure_name(sample, row.technique, row.when, row.mp)
                 fig_path = self._labbook_figure(fig_path, ms)
             link = elab.append_row(cfg, kind, eid, row, [fig_path], client=client)
+            self._connect_entry(client, kind, eid, s, sample, row, new is not None)
         except Exception as exc:
             QApplication.restoreOverrideCursor()
             show_error(self.parent, "elabFTW", exc)
@@ -591,7 +617,22 @@ class SaveToDB:
         self.lbl.setText(f'Added to elabFTW ({row.placed}): <a href="{link}">{link}</a>')
         self.lbl.setOpenExternalLinks(True)
         if dlg.chk_attach.isChecked():
-            self.attach(link, "elabFTW entry")
+            # link of the entry and of the row (Ref): the Database tab opens the lab book from them
+            self._save(silent=True, files=[("elabFTW entry", link), ("elabFTW row", f"{link}#{row.ref}")])
+
+    def _connect_entry(self, client, kind, eid, sample_row, sample, row, is_new):
+        """Link a measurement entry with the sample entry and tag it (best effort, never fails the export)."""
+        try:
+            tags = [x for x in (sample, row.technique, row.mp) if x]
+            if not is_new:
+                client.add_tags(kind, eid, tags)
+            from evalprog.db import labbook_config as lcfg
+            sid = (sample_row or {}).get("elab_id")
+            if sid and not lcfg.thin_film_slot(row.technique) and not (
+                    int(sid) == int(eid) and ((sample_row or {}).get("elab_kind") or "experiments") == kind):
+                client.link_entries(kind, eid, (sample_row or {}).get("elab_kind") or "experiments", int(sid))
+        except Exception:  # noqa: BLE001
+            pass
 
 
     def _labbook_figure(self, path, ms):

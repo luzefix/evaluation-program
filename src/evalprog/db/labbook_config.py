@@ -39,6 +39,7 @@ SECTIONS = {
     "rsm": "RSM",
     "xrr": "XRR",
     "afm": "AFM",
+    "tem": "TEM",
     "mpms": "MPMS",
     "ellipso": "Ellipsometrie",
     "wiring": "Kontaktierung",
@@ -56,6 +57,13 @@ TECHNIQUES = {
                     "R0", "A1", "Hc1", "w1", "A2", "Hc2", "w2",          # Hall fit (AHE/THE)
                     "phi", "C parallel",                                 # inductance
                     "dT_2w max"],                                        # heating
+    },
+    "R(H) stepwise": {               # R(H) evaluated with the bin-average (stepwise) method: same content
+        "section": "rh_step",
+        "params": [("T", "T", "K"), ("I", "I", "A"), ("f", "f", "Hz"), ("Winkel", "angle", "°"),
+                   ("B_max", "B_max", "T"), ("Geometrie", "geometry", "")],
+        "results": ["R_H", "n", "Type", "dRxy/dB", "R0", "A1", "Hc1", "w1", "A2", "Hc2", "w2",
+                    "phi", "C parallel", "dT_2w max"],
     },
     "R(T)": {
         "section": "rt",
@@ -115,6 +123,13 @@ TECHNIQUES = {
         "results": ["Sq", "Sa", "Step height*", "Mean terrace width*", "Terrace width*", "Miscut angle",
                     "pits: density", "islands: density"],
     },
+    "TEM": {
+        "section": "tem",
+        "params": [("Detektor", "detector", ""), ("Pixelgröße", "pixel size", "nm"),
+                   ("Hochspannung", "high tension kV", "kV")],
+        "results": ["thickness", "unit cells", "repeat_perp", "repeat_par", "strain_perp", "strain_par",
+                    "interface width*", "interfaces"],
+    },
     # ------------------------------------------------------------- magnetism
     "MPMS": {
         "section": "mpms",
@@ -141,6 +156,7 @@ THIN_FILM = {
         "XRF": "XRD",                    # Laue fringes / superlattice: also in the XRD row (own export)
         "RSM": "RSM",
         "AFM": "Atomic Force Microscope",
+        "TEM": "TEM",
         "R(T)": "R(T)",
         "Ellipsometry": "Ellipsometry",
         "XRR": "XRR",
@@ -154,6 +170,7 @@ THIN_FILM = {
         "R(T)": [("RRR*", "RRR")],
         "XRR": [("total thickness", "d", "nm")],      # sum of the film layers = film thickness
         "AFM": [("Sq", "R", "nm")],                   # RMS roughness of the height image
+        "TEM": [("thickness", "d", "nm")],            # film thickness from the cross-section image
     },
 }
 
@@ -169,7 +186,14 @@ KEY_RESULTS = {
     "RSM": ["a_ip", "c", "relaxation"],
     "XRR": ["thickness", "roughness"],
     "AFM": ["Sq"],
+    "TEM": ["thickness", "repeat_perp", "strain_perp"],
     "R(T)": ["Tc_mid", "Tc_zero", "T_MI*", "RRR*", "rho(300 K)"],
+    "R(H)": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],
+    "R(H) stepwise": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],
+    "MPMS": ["Ms*", "Hc*", "Tc*", "H_EB*"],
+    "Noise": ["alpha", "A_1Hz"],
+    "Relaxation": ["tau*", "beta"],
+    "f-Scan": ["fc", "tau", "Q"],
 }
 
 # shown for a technique that is not listed above

@@ -607,7 +607,16 @@ class DatabaseTab(QWidget):
         b_del.clicked.connect(self.on_delete)
         b_csv = QPushButton("Export table (.csv)")
         b_csv.clicked.connect(self.on_export)
-        lay.addWidget(group("Entries", [b_tab, hbox(b_files, b_open), hbox(b_edit, b_move), hbox(b_del, b_csv)]))
+        b_lab = QPushButton("Open in eLab")
+        b_lab.setToolTip("Opens the elabFTW entry into which the selected measurement was sent "
+                         "(else the entry of its sample) in the browser")
+        b_lab.clicked.connect(self.on_open_elab)
+        b_chk = QPushButton("Check lab book entry …")
+        b_chk.setToolTip("Compares the lab book entry of the selected sample with the database: rows nobody "
+                         "knows, rows that vanished, rows without figure, newer evaluations, empty summary cells")
+        b_chk.clicked.connect(self.on_check_labbook)
+        lay.addWidget(group("Entries", [b_tab, hbox(b_files, b_open), hbox(b_edit, b_move), hbox(b_del, b_csv),
+                                        hbox(b_lab, b_chk)]))
         self.open_in_tab = None     # set by the main window: callable(list of row dicts)
 
         b_sync = QPushButton("Sync now")
@@ -1022,6 +1031,68 @@ class DatabaseTab(QWidget):
         v.addWidget(QLabel("Raw file and every file saved from the analysis tabs (double-click opens):"))
         v.addWidget(lw)
         v.addWidget(hbox(b1, b2))
+        dlg.exec()
+
+    def _selected_samples(self) -> list:
+        rows = self.selected_rows()
+        return list(dict.fromkeys(rows["sample"])) if "sample" in rows else []
+
+    def _sample_entry(self, name: str):
+        """(kind, id) of the elabFTW entry of a sample, or None."""
+        s = current_db().get_sample(name) or {}
+        return ((s.get("elab_kind") or "experiments"), int(s["elab_id"])) if s.get("elab_id") else None
+
+    def on_open_elab(self):
+        sel = self.selected()
+        db = current_db()
+        cfg = elab.load_config()
+        links = []
+        for mid in sel["id"] if "id" in sel else []:
+            links += [p.split("#")[0] for role, p in db.files(int(mid)) if role == "elabFTW row"]
+        if not links:
+            for name in self._selected_samples():
+                ent = self._sample_entry(name)
+                if ent and cfg.get("url"):
+                    links.append(elab.entry_link(cfg, *ent))
+        links = list(dict.fromkeys(links))
+        if not links:
+            QMessageBox.information(self, "Open in eLab", "Select a measurement that was sent to the lab book, "
+                                    "or a sample with an elabFTW entry.")
+            return
+        for u in links[:3]:
+            QDesktopServices.openUrl(QUrl(u))
+
+    def on_check_labbook(self):
+        from evalprog.db import labbook_check
+        names = self._selected_samples()
+        if not names:
+            QMessageBox.information(self, "Check lab book", "Select a row of the sample first.")
+            return
+        name = names[0]
+        ent = self._sample_entry(name)
+        cfg = elab.load_config()
+        if ent is None or not elab.is_configured(cfg):
+            QMessageBox.information(self, "Check lab book", f"No elabFTW entry linked to {name} "
+                                    "(or the elabFTW connection is not set up).")
+            return
+        try:
+            body = elab.Client(cfg).entity(*ent).get("body") or ""
+            findings = labbook_check.check_entry(current_db(), name, body, ent[1])
+        except Exception as exc:  # noqa: BLE001
+            show_error(self, "Check lab book", exc)
+            return
+        text = "\n".join(("⚠ " if lv == "warn" else "• ") + t for lv, t in findings) or \
+            "Everything consistent: every row in the entry is known to the database and vice versa."
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Lab book check: {name}")
+        dlg.resize(760, 380)
+        box = QPlainTextEdit(text)
+        box.setReadOnly(True)
+        v = QVBoxLayout(dlg)
+        v.addWidget(box)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(dlg.reject)
+        v.addWidget(bb)
         dlg.exec()
 
     def on_delete(self):

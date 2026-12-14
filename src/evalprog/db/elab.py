@@ -226,19 +226,53 @@ class Client:
         return eid
 
     def update_location(self, kind: str, eid: int, paragraph: str) -> bool:
-        """Put ``paragraph`` (see :func:`location_html`) at the very top of the main text. An
-        earlier location paragraph is replaced; the rest of the text is untouched.
-        Returns False if nothing had to be changed."""
+        """Write the data location (``paragraph`` from :func:`location_html`) as the line
+        'Datenablage' of the head block 'Übersicht' (LABBOOK_STYLE.md 2.1). Other lines of the block
+        and the rest of the text are untouched; the old 'Data location (Evaluation Program)' paragraph
+        is taken over. Returns False if nothing had to be changed."""
+        from . import labbook
         body = self._get(f"{kind}/{int(eid)}").get("body") or ""
-        if LOCATION_RE.search(body):
-            new = LOCATION_RE.sub(lambda _: paragraph, body, count=1)
-        else:
-            new = paragraph + "\n" + body
+        inner = re.sub(r"^<p[^>]*>\s*<strong>[^<]*</strong>\s*|</p>\s*$", "", paragraph.strip())
+        old = labbook._OV_RE.search(body)
+        new = labbook.set_overview(body, {"Datenablage": inner}, "")
+        if old:                                   # keep the stamp line; refresh only on a real change
+            same = labbook._text(old.group(0))
+            if same == labbook._text(labbook._OV_RE.search(new).group(0)):
+                return False
+        new = labbook.set_overview(body, {"Datenablage": inner},
+                                   f"Stand {datetime.now():%Y-%m-%d %H:%M}, {labbook.PROGRAM}")
         if new == body:
             return False
         self._request("PATCH", f"{kind}/{int(eid)}", json.dumps({"body": new}).encode("utf-8"),
                       "application/json")
         return True
+
+    def add_tags(self, kind: str, eid: int, tags) -> list:
+        """Add the tags that the entry does not have yet (best effort); returns the added ones."""
+        try:
+            have = {t.strip().lower() for t in (self._get(f"{kind}/{int(eid)}").get("tags") or "").split("|")}
+        except Exception:  # noqa: BLE001
+            have = set()
+        added = []
+        for t in dict.fromkeys(x.strip() for x in tags or () if x and x.strip()):
+            if t.lower() in have:
+                continue
+            try:
+                self._request("POST", f"{kind}/{int(eid)}/tags", json.dumps({"tag": t}).encode("utf-8"),
+                              "application/json")
+                added.append(t)
+            except Exception:  # noqa: BLE001
+                pass
+        return added
+
+    def link_entries(self, kind: str, eid: int, target_kind: str, target_id: int) -> bool:
+        """eLab link from entry ``eid`` to ``target_id`` (LABBOOK_STYLE.md 1); False if it failed."""
+        path = "experiments_links" if target_kind == "experiments" else "items_links"
+        try:
+            self._request("POST", f"{kind}/{int(eid)}/{path}/{int(target_id)}", b"{}", "application/json")
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def patch(self, kind: str, eid: int, fields: dict):
         """PATCH fields of an entry (e.g. {"metadata": "<json>"})."""
@@ -267,11 +301,11 @@ def location_html(folder, overview=None, drive_path=None) -> str:
     ``folder``/``overview`` are shown as given (pass UNC paths), ``drive_path`` the
     drive-letter form (optional)."""
     esc = html.escape
-    txt = f"<p><strong>{LOCATION_MARK}</strong> {esc(str(folder))}"
+    txt = f"<p><strong>Datenablage:</strong> {esc(str(folder))}"
     if drive_path and str(drive_path) != str(folder):
         txt += f" &nbsp;(<code>{esc(str(drive_path))}</code>)"
     if overview:
-        txt += f"<br />Series overview: {esc(str(overview))}"
+        txt += f"<br />Serienübersicht: {esc(str(overview))}"
     return txt + "</p>"
 
 
@@ -313,6 +347,9 @@ def append_row(cfg: dict, kind: str, eid: int, row, figure_paths=(), client: Cli
     # read the entry just before writing (figures are uploaded before), change only our part
     ent = client._get(f"{kind}/{int(eid)}")
     body = ent.get("body") or ""
+    # the same evaluation (title, data) already in the entry: same Ref, so that its row is replaced
+    # (and kept under 'Previous evaluations') instead of doubled, also after a restart
+    row.ref = labbook.find_ref(body, row.title, row.data) or row.ref
     slot = lcfg.thin_film_slot(row.technique)
     if slot and lcfg.is_thin_film(ent.get("category_title")):
         tbody = ""

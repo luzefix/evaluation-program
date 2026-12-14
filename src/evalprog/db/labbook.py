@@ -131,6 +131,9 @@ class Row:
     summary: dict = field(default_factory=dict)     # column of the thin-film summary table -> [(label, text)]
     placed: str = ""                                # where the row went (set when written)
     key: list = field(default_factory=list)         # main results 'name = value unit' (KEY_RESULTS)
+    archive: list = field(default_factory=list)     # chair-drive archive folder(s) of the evaluation
+    details: list = field(default_factory=list)     # (accordion title, text): evaluation settings
+    mp: str = ""                                    # measurement-plan task of the raw file, e.g. 'MP-007'
 
     @property
     def section(self) -> str:
@@ -272,16 +275,66 @@ def results_of(technique: str, ms) -> list:
 
 
 def build_row(technique: str, ms, title: str, note: str = "", user: str = "", data=(), figures=(),
-              ref: str = "", when: datetime | None = None, with_results: bool = True) -> Row:
+              ref: str = "", when: datetime | None = None, with_results: bool = True,
+              archive=()) -> Row:
     """Row of the lab book for the measurements ``ms`` of one export."""
     when = when or datetime.now()
     tech_ms = [m for m in ms if (m.technique or technique) == technique] or list(ms)
+    mp = mp_of(tech_ms)
+    if mp and not title.strip().upper().startswith(mp):
+        title = f"{mp} · Auswertung: {title}"       # LABBOOK_STYLE.md 2.4: evaluation of a plan task
     return Row(title=title, technique=technique, params=params_of(technique, tech_ms),
                results=results_of(technique, ms) if with_results else [], note=note, user=user,
                data=list(dict.fromkeys(str(d) for d in data if d)), figures=list(figures),
                ref=ref or new_ref(when), when=when, day=day_of(ms, when.date()),
                summary=summary_of(technique, tech_ms),
-               key=key_lines(technique, tech_ms) if with_results else [])
+               key=key_lines(technique, tech_ms) if with_results else [],
+               archive=list(dict.fromkeys(str(a) for a in archive if a)),
+               details=details_of(technique, tech_ms), mp=mp)
+
+
+_MP_RE = re.compile(r"(?<![A-Za-z0-9])MP[-_ ]?(\d{1,4})(?!\d)", re.I)
+
+
+def mp_of(ms) -> str:
+    """Measurement-plan task of the raw file(s) (file name ``MP7_…`` / ``…_MP007_…``) as 'MP-007'."""
+    found = []
+    for m in ms:
+        if getattr(m, "raw_path", None):
+            hit = _MP_RE.search(Path(str(m.raw_path)).name)
+            if hit:
+                found.append(f"MP-{int(hit.group(1)):03d}")
+    return found[0] if found and len(set(found)) == 1 else ""
+
+
+DETAIL_LINES = 60       # at most this many settings lines per accordion
+
+
+def _short(v, n: int = 120) -> str:
+    t = ", ".join(map(str, v)) if isinstance(v, (list, tuple)) else str(v)
+    t = t.replace("\n", " ")
+    return t if len(t) <= n else t[:n - 1] + "…"
+
+
+def details_of(technique: str, ms) -> list:
+    """[(accordion title, text)]: all evaluation settings that are not already shown as a parameter,
+    so that an evaluation can be reproduced from the lab book (LABBOOK_STYLE.md 2.4, 'Details')."""
+    shown = {s for _, source, _ in cfg.technique(technique)["params"] for s in source.split("|")}
+    lines = []
+    for m in ms:
+        pre = ""
+        if len(ms) > 1:
+            lab = m.label or (Path(str(m.raw_path)).stem if m.raw_path else "")
+            pre = f"[{lab}] " if lab else ""
+        for k, v in (m.settings or {}).items():
+            if k in shown or v in (None, "", [], ()):
+                continue
+            lines.append(f"{pre}{k} = {_short(v)}")
+    if not lines:
+        return []
+    if len(lines) > DETAIL_LINES:
+        lines = lines[:DETAIL_LINES] + [f"… ({len(lines) - DETAIL_LINES} weitere)"]
+    return [("Auswertungseinstellungen", "\n".join(lines))]
 
 
 def summary_of(technique: str, ms) -> dict:
@@ -376,9 +429,13 @@ def _left_html(row: Row) -> str:
             left.append(_accordion(f"Ergebnisse ({len(row.results)} Zeilen)", _results_table(row.results)))
         else:
             left.append(_results_table(row.results))
+    for title, text in row.details:
+        left.append(_accordion(title, f"<pre>{_esc(text)}</pre>"))
     foot = []
     if row.data:
         foot.append("Daten: " + ", ".join(_esc(d) for d in row.data))
+    if row.archive:
+        foot.append("Archiv: " + ", ".join(_esc(d) for d in row.archive))
     if row.ref:
         foot.append(f"Ref: {_esc(row.ref)}")
     if foot:
@@ -789,9 +846,122 @@ def fill_summary(body: str, summary: dict) -> tuple[str, list, list]:
     return body, filled, skipped
 
 
-def figure_name(sample: str, technique: str, when: datetime | None = None) -> str:
-    """``<Probe>_<Schlüssel>_<JJJJMMTT-HHMM>.png`` (LABBOOK_STYLE.md 4)."""
+def figure_name(sample: str, technique: str, when: datetime | None = None, mp: str = "") -> str:
+    """``<Probe>_<Schlüssel>_<JJJJMMTT-HHMM>[_MP007].png`` (LABBOOK_STYLE.md 4)."""
     when = when or datetime.now()
     key = cfg.technique(technique)["section"]
     safe = re.sub(r"[^\w\-]+", "_", sample or "Probe").strip("_") or "Probe"
-    return f"{safe}_{key}_{when:%Y%m%d-%H%M}.png"
+    suffix = "_" + mp.replace("-", "") if mp else ""
+    return f"{safe}_{key}_{when:%Y%m%d-%H%M}{suffix}.png"
+
+
+# ------------------------------------------------------------------ Refs that survive a restart
+_REF_RE = re.compile(r"Ref:\s*((?:ap|mp)/\d{8}-\d{4}-[0-9a-f]{6})", re.I)
+
+
+def refs_in(body: str) -> list:
+    """Every live Ref of the entry (not the 'Ref (earlier)' of superseded evaluations), in order."""
+    return list(dict.fromkeys(m.group(1) for m in _REF_RE.finditer(body or "")))
+
+
+def find_ref(body: str, title: str, data=()) -> str:
+    """Ref of an earlier export with this title (and these data files) in the entry, '' if none.
+
+    The Ref is read from the entry itself, so sending the same evaluation again replaces its row,
+    also after a restart of the program, on another computer or from another tab. The title is
+    compared as shown (LABBOOK_STYLE.md 5.3: the same evaluation has the same Ref)."""
+    want = _text(_esc(title)) if title else ""
+    data = [str(d) for d in data if d]
+    found = ""
+    for ref in refs_in(body):
+        texts = []
+        for m in re.finditer(re.escape(f"Ref: {ref}"), body):
+            ctx = _innermost(body, "tr", m.start()) or _innermost(body, "p", m.start())
+            texts.append(_text(body[ctx[0]:ctx[1]]) if ctx else "")
+            d = _innermost(body, "details", m.start())          # thin-film detail accordion
+            if d:
+                texts.append(_text(body[d[0]:d[1]]))
+        if any(want and want in t for t in texts) and (not data or any(all(x in t for x in data) for t in texts)):
+            found = ref
+    return found
+
+
+# ------------------------------------------------------------------ head block 'Übersicht'
+OVERVIEW = "Übersicht"
+_OV_RE = re.compile(rf"<h2[^>]*>{_GAP}{OVERVIEW}{_GAP}</h2>.*?<hr\s*/?>", re.S | re.I)
+_OLD_LOC_RE = re.compile(r"<p[^>]*>\s*<strong>\s*Data location \(Evaluation Program\):\s*</strong>.*?</p>\s*",
+                         re.S | re.I)
+
+
+def _ov_lines(block: str) -> list:
+    """[(key, paragraph html)] of the lines of an Übersicht block (key = the bold text, no colon)."""
+    out = []
+    for m in re.finditer(r"<p[^>]*>.*?</p>", block, re.S | re.I):
+        st = re.search(r"<strong[^>]*>(.*?)</strong>", m.group(0), re.S | re.I)
+        key = _text(st.group(1)).rstrip(":").strip() if st else ""
+        out.append((key, m.group(0)))
+    return out
+
+
+def set_overview(body: str, lines: dict, stand: str = "") -> str:
+    """Body with the lines ``lines`` (key -> inner html after the bold key) in the head block
+    'Übersicht' (LABBOOK_STYLE.md 2.1). Lines of other programs stay as they are, the old
+    'Data location (Evaluation Program)' paragraph is taken over and removed."""
+    body = body or ""
+    m = _OV_RE.search(body)
+    old = _ov_lines(m.group(0)) if m else []
+    if m is None:
+        loc = _OLD_LOC_RE.search(body)
+        if loc:                                           # old format: drop it, its content is rewritten
+            body = body[:loc.start()] + body[loc.end():]
+    def is_stand(p):
+        return _text(p).startswith("Stand ")
+    keep = [(k, p) for k, p in old if not is_stand(p) and k not in lines]
+    mine = [(k, f"<p><strong>{_esc(k)}:</strong> {v}</p>") for k, v in lines.items()]
+    order = {k: i for i, (k, _) in enumerate(old)}
+    allp = sorted(keep + mine, key=lambda kp: order.get(kp[0], 999))
+    foot = f"<p><em>{_esc(stand)}</em></p>" if stand else next((p for _, p in old if is_stand(p)), "")
+    block = f"<h2>{OVERVIEW}</h2>\n" + "\n".join(p for _, p in allp) + ("\n" + foot if foot else "") + "\n<hr />"
+    if m:
+        return body[:m.start()] + block + body[m.end():]
+    return block + "\n" + body
+
+
+def ref_info(body: str) -> dict:
+    """{Ref: {'title': first bold text or caption, 'figure': True if a figure belongs to it}} of every
+    live Ref in the entry (used by the consistency check)."""
+    out = {}
+    for ref in refs_in(body):
+        title, fig = "", False
+        for m in re.finditer(re.escape(f"Ref: {ref}"), body):
+            ctx = _innermost(body, "tr", m.start()) or _innermost(body, "p", m.start())
+            if not ctx:
+                continue
+            frag = body[ctx[0]:ctx[1]]
+            fig = fig or "<img" in frag
+            st = re.search(r"<strong[^>]*>(.*?)</strong>", frag, re.S | re.I)
+            if st and not title:
+                title = _text(st.group(1))
+            elif not title:
+                title = _text(frag).split(" · Ref:")[0]
+        out[ref] = {"title": title, "figure": fig}
+    return out
+
+
+def summary_gaps(body: str) -> list:
+    """Column names of the empty cells in the summary table of a thin-film entry ([] without one)."""
+    t = summary_table(body)
+    if t is None:
+        return []
+    rows = _top_rows(body, *t)
+    if len(rows) < 2:
+        return []
+    head = [c for c in (x.replace("$", "").split(" in ")[0].strip()
+                        for x in (_text(body[a:b]) for a, b in _top_cells(body, *rows[0])))]
+    gaps = []
+    for r in rows[1:]:
+        cells = _top_cells(body, *r)
+        for j, (a, b) in enumerate(cells):
+            if j and j < len(head) and head[j] and not _text(body[a:b]):
+                gaps.append(head[j])
+    return list(dict.fromkeys(gaps))
