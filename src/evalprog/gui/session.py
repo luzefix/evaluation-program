@@ -31,6 +31,7 @@ def _tabs(w):
         "mpms": (w.mpms, lambda: uniq(d.path for d, _ in w.mpms.datasets), w.mpms.add_file),
         "afm": (w.afm, lambda: uniq(f.path for f in w.afm.images), w.afm.load),
         "tem": (w.tem, lambda: uniq(f.path for f in w.tem.files), w.tem.load),
+        "ebsd": (w.ebsd, lambda: uniq(m.path for m in w.ebsd.maps), w.ebsd.load),
         "noise": (w.noise, lambda: uniq(nf.path for nf in w.noise.files), w.noise.add_file),
         "relaxation": (w.relaxation, lambda: uniq(w.relaxation.files), w.relaxation.add_file),
         "fsweep": (w.fsweep, lambda: uniq(w.fsweep.files), w.fsweep.add_file),

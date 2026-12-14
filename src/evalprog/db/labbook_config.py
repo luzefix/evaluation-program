@@ -40,6 +40,7 @@ SECTIONS = {
     "xrr": "XRR",
     "afm": "AFM",
     "tem": "TEM",
+    "ebsd": "EBSD",
     "mpms": "MPMS",
     "ellipso": "Ellipsometrie",
     "wiring": "Kontaktierung",
@@ -142,6 +143,13 @@ TECHNIQUES = {
         "results": ["thickness", "total thickness", "n", "k", "A", "roughness", "growth rate",
                     "chi2 (reduced)"],
     },
+    "EBSD": {
+        "section": "ebsd",
+        "params": [("Schrittweite", "step size", "µm"), ("Phase", "phase", ""),
+                   ("Korngrenzen ab", "threshold_deg", "°")],
+        "results": ["grains", "ECD mean", "ECD median", "ECD area-weighted", "aspect ratio mean", "GOS mean",
+                    "KAM mean", "low-angle boundaries", "fraction Σ*", "texture max*", "indexed fraction"],
+    },
     # ------------------------------------------------------------- magnetism
     "MPMS": {
         "section": "mpms",
@@ -201,6 +209,7 @@ KEY_RESULTS = {
     "AFM": ["Sq"],
     "TEM": ["thickness", "repeat_perp", "strain_perp"],
     "Ellipsometry": ["total thickness", "n", "k", "growth rate"],
+    "EBSD": ["ECD mean", "ECD median", "grains"],
     "R(T)": ["Tc_mid", "Tc_zero", "T_MI*", "RRR*", "rho(300 K)"],
     "R(H)": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],
     "R(H) stepwise": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],
