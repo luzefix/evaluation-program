@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
 
 from . import elab
 from . import resources as R
@@ -271,3 +272,47 @@ def set_stock(client: elab.Client, item: R.StockItem, container_id: int, qty: fl
            + (f" ({note})" if note else ""))
     comment(client, item.id, txt)
     return txt
+
+
+# ------------------------------------------------------------ AFM cantilevers
+def cantilever_key(kind: str, when: datetime) -> str:
+    return R.booking_key(R.CANTILEVER_SAMPLE, f"cantilever {kind} {when:%Y-%m-%d %H:%M:%S}")
+
+
+def cantilever_change(client: elab.Client, iid: int, title: str, kind: str, note: str = "",
+                      when: datetime | None = None) -> str:
+    """One cantilever of ``kind`` ('SSS', 'PPP') was mounted at the AFM: subtract 1 piece. The comment
+    has the form of a growth booking, so 'Cancel a booking' (storno) can give it back."""
+    when = when or datetime.now()
+    key = cantilever_key(kind, when)
+    changes, short = take(client, iid, 1, R.PIECES)
+    note = " ".join(note.split())
+    txt = (f"[{R.BOOKING_TAG} {key}] {title}: −1 piece for AFM ({kind} cantilever changed "
+           f"{when:%d.%m.%Y %H:%M}" + (f", {note}" if note else "") + "). " + "; ".join(changes))
+    if short > EPS:
+        txt += ". Stock was empty: please count."
+    comment(client, iid, txt)
+    return txt
+
+
+def create_item(client: elab.Client, title: str, category: str = "Consumables") -> int:
+    """A new resource (item) in elabFTW with this title, in the category of that name if it exists."""
+    cat = None
+    try:
+        for t in client.get_json("items_types") or []:
+            if str(t.get("title") or "").strip().lower() == category.lower():
+                cat = int(t["id"])
+                break
+    except Exception:
+        pass
+    _, headers, _ = _json(client, "POST", "items", {"category_id": cat} if cat else {})
+    loc = headers.get("Location") or headers.get("location") or ""
+    iid = loc.rstrip("/").rsplit("/", 1)[-1]
+    if not iid.isdigit():
+        raise RuntimeError("elabFTW did not return the id of the new resource.")
+    fields = {"title": title}
+    if cat:
+        fields["category"] = cat          # POST ignores the category: set it afterwards
+    _json(client, "PATCH", f"items/{int(iid)}", fields)
+    comment(client, int(iid), "[evalprog new resource] created from the Resources tab (AFM cantilever change)")
+    return int(iid)

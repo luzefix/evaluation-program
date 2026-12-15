@@ -161,6 +161,35 @@ class ChangeDialog(QDialog):
         return B.deliver(client, it, a, u, int(self.cb_place.currentData()), note)
 
 
+class CantileverStockDialog(QDialog):
+    """New resource for a cantilever type, or a first container counted in pieces for an existing one."""
+
+    def __init__(self, kind: str, places, title: str | None = None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"{kind} cantilevers in elabFTW")
+        form = QFormLayout(self)
+        self.name = QLineEdit(title or f"Cantilever {kind}")
+        self.name.setEnabled(title is None)
+        form.addRow("Resource", self.name)
+        self.cb_place = QComboBox()
+        afm = [p for p in places if "afm" in p[1].lower()]
+        for sid, path in afm + [p for p in places if p not in afm]:
+            self.cb_place.addItem(path, sid)
+        form.addRow("Storage place", self.cb_place)
+        self.count = QDoubleSpinBox()
+        self.count.setRange(1, 10000)
+        self.count.setDecimals(0)
+        self.count.setValue(10)
+        form.addRow("Pieces before this change", self.count)
+        form.addRow(info_label("Count the box including the cantilever you just mounted: that one is "
+                               "subtracted right after."))
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Write to elabFTW")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        form.addRow(bb)
+
+
 # ---------------------------------------------------------------- the tab
 class ResourcesTab(QWidget):
     def __init__(self, db=None, parent=None):
@@ -212,6 +241,15 @@ class ResourcesTab(QWidget):
         self.b_use = QPushButton("Book a use …")
         self.b_delivery = QPushButton("New delivery …")
         lay.addWidget(group("Change stock in elabFTW", [self.b_transfer, hbox(self.b_use, self.b_delivery)]))
+        self.b_cant = {}
+        for kind in R.CANTILEVERS:
+            b = QPushButton(f"{kind} changed (−1)")
+            b.setToolTip(f"Press after mounting a new {kind} cantilever at the AFM: 1 piece is subtracted from "
+                         f"the {kind} resource in elabFTW (with a comment). Undo with 'Cancel a booking …'.")
+            b.clicked.connect(lambda _=False, k=kind: self.cantilever_changed(k))
+            self.b_cant[kind] = b
+        self.lbl_cant = info_label("")
+        lay.addWidget(group("AFM cantilever changed", [hbox(*self.b_cant.values()), self.lbl_cant]))
         self.b_min = QPushButton("Set reorder limit …")
         self.b_min.setToolTip("Own minimum for the selected resource (in its unit): at or below it the row turns "
                               "'low'. Kept in the sample database, shared like the inventory.")
@@ -481,9 +519,7 @@ class ResourcesTab(QWidget):
             QMessageBox.information(self, "Resources", "Load the inventory from elabFTW first.")
             return
         r = self._current()
-        places = sorted({(c.storage_id, c.location) for s in self.stock for c in s.containers if c.storage_id},
-                        key=lambda t: t[1].lower())
-        dlg = ChangeDialog(mode, self.stock, r.item if r else None, places, self)
+        dlg = ChangeDialog(mode, self.stock, r.item if r else None, self._places(), self)
         if dlg.exec() != QDialog.Accepted:
             return
         if QMessageBox.question(self, dlg.windowTitle(), f"Write to elabFTW?\n\n{dlg.summary()}") != QMessageBox.Yes:
@@ -496,10 +532,111 @@ class ResourcesTab(QWidget):
         self.status.setText(f"Written to elabFTW: {dlg.summary()}. {txt}")
         self.reload()
 
+    def _places(self):
+        return sorted({(c.storage_id, c.location) for s in self.stock for c in s.containers if c.storage_id},
+                      key=lambda t: t[1].lower())
+
+    # ------------------------------------------------------------ AFM cantilevers
+    def _cantilever_item(self, kind: str, ask: bool = True) -> R.StockItem | None:
+        """The resource holding ``kind`` cantilevers: assigned before, the only match, or picked (remembered)."""
+        by_id = {s.id: s for s in self.stock}
+        key = R.cantilever_alias(kind)
+        iid = self.settings_data.get("alias", {}).get(key)
+        if iid in by_id:
+            return by_id[iid]
+        cands = R.cantilever_candidates(self.stock, kind)
+        if len(cands) <= 1 or not ask:
+            return cands[0] if cands else None
+        names = [f"{s.title}  ({_n(s.quantity, s.unit) or '?'} {s.unit})" for s in cands]
+        name, ok = QInputDialog.getItem(self, f"{kind} cantilever", f"Which resource holds the {kind} cantilevers?",
+                                        names, 0, False)
+        if not ok:
+            return None
+        item = cands[names.index(name)]
+        try:
+            if not self._database().readonly:
+                self.settings_data["alias"][key] = item.id
+                self._save_settings()
+        except Exception:
+            pass
+        return item
+
+    def cantilever_changed(self, kind: str):
+        """Button 'SSS / PPP changed': subtract one cantilever in elabFTW (resource or container created if missing)."""
+        if not self.stock:
+            QMessageBox.information(self, "Resources", "Load the inventory from elabFTW first.")
+            return
+        title = f"{kind} cantilever changed"
+        item = self._cantilever_item(kind)
+        new_item = new_box = None
+        if item is None:
+            if R.cantilever_candidates(self.stock, kind):
+                return                                     # picking was cancelled
+            if QMessageBox.question(self, title, f"There is no resource for {kind} cantilevers in elabFTW yet "
+                                    "(no name containing '" + kind + "').\n\nCreate one now?") != QMessageBox.Yes:
+                return
+            dlg = CantileverStockDialog(kind, self._places(), None, self)
+            if dlg.exec() != QDialog.Accepted or not dlg.name.text().strip():
+                return
+            new_item = dlg
+        elif not any(c.unit == R.PIECES and c.qty is not None for c in item.containers):
+            if QMessageBox.question(self, title, f"{item.title} has no container counted in pieces in elabFTW.\n\n"
+                                    "Add one with the current count now?") != QMessageBox.Yes:
+                return
+            dlg = CantileverStockDialog(kind, self._places(), item.title, self)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            new_box = dlg
+        else:
+            q = item.quantity
+            left = f"{_n(q, R.PIECES)} → {_n(q - 1, R.PIECES)} pieces" if q is not None else "−1 piece"
+            if QMessageBox.question(self, title, f"New {kind} cantilever mounted at the AFM?\n\nSubtract 1 piece "
+                                    f"of {item.title} in elabFTW ({left}).") != QMessageBox.Yes:
+                return
+        dlg = new_item or new_box
+        if dlg is not None and dlg.cb_place.currentData() is None:
+            QMessageBox.information(self, title, "No storage place is known from the inventory; add the resource "
+                                    "in elabFTW by hand.")
+            return
+        try:
+            client = self.client_factory()
+            if new_item is not None:
+                name = new_item.name.text().strip()
+                iid = B.create_item(client, name)
+                item = R.StockItem(iid, name, "Consumables")
+            if dlg is not None:
+                B.deliver(client, item, dlg.count.value(), R.PIECES, int(dlg.cb_place.currentData()),
+                          f"{kind} cantilevers counted")
+            txt = B.cantilever_change(client, item.id, item.title, kind)
+        except Exception as exc:
+            show_error(self, title, exc)
+            self.reload()
+            return
+        if new_item is not None:
+            try:
+                if not self._database().readonly:
+                    self.settings_data["alias"][R.cantilever_alias(kind)] = item.id
+                    self._save_settings()
+            except Exception:
+                pass
+        self.status.setText(f"Written to elabFTW: {txt}<br>Undo: select {item.title} → 'Cancel a booking …'.")
+        self.reload()
+
+    def _cantilever_text(self) -> str:
+        out = []
+        for kind in R.CANTILEVERS:
+            it = self._cantilever_item(kind, ask=False)
+            if it is None:
+                out.append(f"{kind}: no resource yet")
+            else:
+                out.append(f"{kind}: {_n(it.quantity, R.PIECES) or '?'} left ({it.title})")
+        return "<br>".join(out)
+
     # ------------------------------------------------------------ view
     def _visible(self, r: R.Row) -> bool:
         kinds = SCOPE_KINDS[max(self.scope.currentIndex(), 0)]
-        if kinds is not None and r.item.kind not in kinds:
+        if kinds is not None and r.item.kind not in kinds and not (
+                "consumable" in kinds and R.is_cantilever(r.item.title)):
             return False
         if self.low_only.isChecked() and r.level not in ("low", "empty"):
             return False
@@ -545,6 +682,7 @@ class ResourcesTab(QWidget):
         if getattr(self, "_stored_in", ""):
             src += f"<br>kept in {self._stored_in}"
         self.lbl_src.setText(src)
+        self.lbl_cant.setText(self._cantilever_text())
         if not self._busy and not self._booking:
             extra = getattr(self, "_after_booking_msg", "")
             self._after_booking_msg = ""

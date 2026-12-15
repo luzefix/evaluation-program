@@ -46,6 +46,32 @@ def booking_key(sample: str, slot: str) -> str:
     return f"{sample}/{slot}"
 
 
+# AFM cantilevers: one piece is booked per change (button in the Resources tab)
+CANTILEVERS = ("SSS", "PPP")
+CANTILEVER_SAMPLE = "AFM"               # booking key AFM/cantilever SSS 2026-12-15 13:45:02
+
+
+def cantilever_alias(kind: str) -> str:
+    return f"cantilever:{kind}"
+
+
+def is_cantilever(title: str, kind: str | None = None) -> bool:
+    """Title names an AFM cantilever type (whole word, e.g. 'SSS-NCHR', 'AFM tips PPP-FMR')."""
+    kinds = (kind,) if kind else CANTILEVERS
+    return any(re.search(rf"(?<![A-Za-z]){k}(?![A-Za-z])", title or "", re.I) for k in kinds)
+
+
+def cantilever_candidates(stock: list["StockItem"], kind: str) -> list["StockItem"]:
+    """Resources that may hold cantilevers of ``kind`` (best first: pieces, AFM / cantilever / tip in the name)."""
+    hits = [s for s in stock if is_cantilever(s.title, kind)]
+
+    def score(s):
+        t = s.title.lower()
+        return (-(s.unit in ("", PIECES)), -any(w in t for w in ("cantilever", "afm", "tip", "probe")),
+                s.title.lower())
+    return sorted(hits, key=score)
+
+
 # ------------------------------------------------------------------ model
 @dataclass
 class Container:
@@ -197,7 +223,7 @@ def fetch(client: elab.Client) -> list[StockItem]:
         units = []
     stock = build(items, units if isinstance(units, list) else [])
     for s in stock:                         # bookings already done (comments of substrates and chemicals)
-        if s.kind != "other":
+        if s.kind != "other" or is_cantilever(s.title):
             try:
                 s.booked = booked_keys(client.get_json(f"items/{s.id}/comments"))
             except Exception:

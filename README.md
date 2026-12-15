@@ -551,6 +551,13 @@ STO (001) → STO (001) BOE terminated, with a note such as the batch); *Book a 
 amount; *New delivery …* adds a new container in a storage place. Every change asks first and leaves
 a comment on the resource.
 
+**AFM cantilever changed.** The buttons *SSS changed (−1)* and *PPP changed (−1)* subtract one piece
+from the resource whose name contains SSS or PPP (several matches: picked once, then remembered),
+after a Yes. The comment `[evalprog booking AFM/cantilever SSS DATE TIME] …` has the form of a growth
+booking, so *Cancel a booking …* gives a wrong press back. If there is no such resource yet, the
+program offers to create one (category Consumables) with a container in a storage place and the
+current count; a resource without a container in pieces gets one the same way.
+
 *Not booked yet* / *Est. left* show what is still waiting to be booked. Rows turn orange when the
 estimate is below 20 % or below a small limit (3 substrates, 1 g, 0.2 L), red at zero or below. The
 lower table lists every growth that used the selected resource and whether it is booked. Double-click
