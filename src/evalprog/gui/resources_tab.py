@@ -169,7 +169,7 @@ class ResourcesTab(QWidget):
         self.stock: list[R.StockItem] = []
         self.uses: dict[int, list[R.Use]] = {}
         self.rows: list[R.Row] = []
-        self.settings_data: dict = {"min": {}, "alias": {}}
+        self.settings_data: dict = {"min": {}, "alias": {}, "substrate": {}}
         self.unmatched: list[R.Unmatched] = []
         self._shown: list[R.Row] = []
         self._sig = _Done()
@@ -178,6 +178,7 @@ class ResourcesTab(QWidget):
         self._busy = False
         self._booking = False
         self._failed: set[str] = set()       # bookings that failed in this session: not retried
+        self._ask_later: set[str] = set()    # substrate question put off ('Ask later') in this session
         self.client_factory = B.writer        # tests replace it
         # automatic booking: not in tests / smoke runs (they set these variables)
         self.auto_allowed = not (os.environ.get("EVALPROG_SMOKE") or os.environ.get("EVALPROG_NO_SYNC"))
@@ -201,7 +202,8 @@ class ResourcesTab(QWidget):
         self.chk_auto.setChecked(str(settings().value(AUTO_KEY, "true")).lower() == "true")
         self.chk_auto.setToolTip("Precursor masses (once weighed) and one substrate per growth entry dated on or "
                                  "after the start are subtracted in elabFTW, each only once (marked by a "
-                                 "comment on the resource). Older growths are ignored.")
+                                 "comment on the resource). Older growths are ignored. The substrate only "
+                                 "after a Yes for the sample (asked when it is created, or here).")
         self.b_book = QPushButton("Book growths now …")
         self.status = info_label("")
         lay.addWidget(group("Booking of growths", [self.chk_auto, self.b_book, self.status]))
@@ -226,7 +228,8 @@ class ResourcesTab(QWidget):
         lay.addWidget(group("How it works", [info_label(
             f"elabFTW stays the source. 'eLab qty' is what its containers say. Growths from "
             f"{_de(R.BOOKING_START)} on are subtracted there automatically (precursors once weighed, one "
-            "substrate per growth); 'Not booked yet' and 'Est. left' show what is still waiting. Older growths "
+            "substrate per growth, only if you said Yes to the question for that sample: No for old growths "
+            "entered later); 'Not booked yet' and 'Est. left' show what is still waiting. Older growths "
             "are not counted. Every change leaves a comment on the resource in elabFTW. The inventory is kept "
             "in the sample database (on the chair drive when it is shared).")]))
 
@@ -340,7 +343,7 @@ class ResourcesTab(QWidget):
         except Exception as exc:          # database not reachable: show eLab numbers only
             self.uses = {}
             self.status.setText(f"Sample database not readable ({exc}); usage not subtracted.")
-        self.rows = R.rows(self.stock, self.uses, self.settings_data["min"])
+        self.rows = R.rows(self.stock, self.uses, self.settings_data["min"], R.substrate_skip(self.settings_data))
         self.b_unmatched.setText(f"Unassigned names ({len(self.unmatched)}) …" if self.unmatched
                                  else "Unassigned names …")
         self.fill()
@@ -397,6 +400,7 @@ class ResourcesTab(QWidget):
         except Exception:
             return
         todo = self.pending()
+        todo = self._decide_substrates(todo)
         if not todo:
             if ask:
                 QMessageBox.information(self, "Book growths", "Nothing to book: every growth from "
@@ -421,6 +425,40 @@ class ResourcesTab(QWidget):
                 self._sig.booked.emit([], [(None, str(exc))], [])
 
         threading.Thread(target=run, name="elab-booking", daemon=True).start()
+
+    def _decide_substrates(self, todo: list[B.Booking]) -> list[B.Booking]:
+        """Substrates of samples nobody was asked about (e.g. entries made directly in elabFTW): ask
+        before booking them (default: not ticked = no substrate, as for old growths entered later)."""
+        try:
+            db = self._database()
+            open_ = [b for b in B.undecided(db, todo) if b.key not in self._ask_later]
+        except Exception:
+            return [b for b in todo if b.slot != "substrate"]
+        if not open_:
+            return [b for b in todo if not (b.slot == "substrate" and b.key in self._ask_later)]
+        from .substrate_prompt import SubstrateDecisionDialog
+        dlg = SubstrateDecisionDialog(open_, self)
+        self._booking = True                 # no second question while this one is open
+        try:
+            ok = dlg.exec() == QDialog.Accepted
+        finally:
+            self._booking = False
+        if not ok:
+            self._ask_later.update(b.key for b in open_)
+            return [b for b in todo if not (b.slot == "substrate" and b.key in self._ask_later)]
+        ans = dlg.answers()
+        try:
+            st = R.load_settings(db)
+            for sample, yes in ans.items():
+                st["substrate"][sample] = R.SUB_YES if yes else R.SUB_NO
+            R.save_settings(db, st)
+            self.settings_data = st
+        except Exception as exc:
+            show_error(self, "Resources", exc)
+            self._ask_later.update(b.key for b in open_)
+            return [b for b in todo if not (b.slot == "substrate" and b.key in self._ask_later)]
+        self.recompute()
+        return [b for b in todo if not (b.slot == "substrate" and not ans.get(b.sample, True))]
 
     def _booked(self, done, errors, keys):
         self._booking = False
@@ -534,6 +572,10 @@ class ResourcesTab(QWidget):
                 state = f"before {_de(R.BOOKING_START)}: not counted"
             elif R.booking_key(u.sample, u.what) in r.item.booked:
                 state = "booked in elabFTW"
+            elif u.what == "substrate" and self.settings_data.get("substrate", {}).get(u.sample) == R.SUB_NO:
+                state = "not counted (no substrate taken from the stock)"
+            elif u.what == "substrate" and self.settings_data.get("substrate", {}).get(u.sample) == R.SUB_BOOKED:
+                state = "booked in elabFTW when the sample was created"
             elif u.what != "substrate" and not u.amount:
                 state = "waits for the weighed mass"
             else:
@@ -560,7 +602,11 @@ class ResourcesTab(QWidget):
 
     def _save_settings(self):
         try:
-            R.save_settings(self._database(), self.settings_data)
+            db = self._database()
+            # the substrate answers are written elsewhere too (new sample): keep the stored ones
+            self.settings_data["substrate"] = {**self.settings_data.get("substrate", {}),
+                                               **R.load_settings(db)["substrate"]}
+            R.save_settings(db, self.settings_data)
         except Exception as exc:
             show_error(self, "Resources", exc)
         self.recompute()

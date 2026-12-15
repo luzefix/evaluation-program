@@ -966,8 +966,11 @@ class PlanTab(QWidget):
         self.samples.append(s)
         self._fill_samples()
         self.lst.setCurrentRow(self.samples.index(s))
+        from .substrate_prompt import ask_new_sample
+        sub = ask_new_sample(self, name, self.planner.client)
         self.lbl.setText(f"Labbook entry #{eid} '{name}' created; to-dos: growth"
-                         + (f" + {', '.join(follow)}" if follow else "") + (f". {warn}" if warn else ""))
+                         + (f" + {', '.join(follow)}" if follow else "") + (f"; substrate: {sub}" if sub else "")
+                         + (f". {warn}" if warn else ""))
         if warn:
             QMessageBox.warning(self, "Planer", warn)
         return True

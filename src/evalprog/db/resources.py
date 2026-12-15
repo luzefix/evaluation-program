@@ -295,11 +295,44 @@ def load_settings(db) -> dict:
     except (ValueError, AttributeError, TypeError):
         d = {}
     return {"min": {str(k): v for k, v in (d.get("min") or {}).items()},
-            "alias": dict(d.get("alias") or {})}
+            "alias": dict(d.get("alias") or {}),
+            "substrate": {str(k): str(v) for k, v in (d.get("substrate") or {}).items()}}
 
 
 def save_settings(db, settings: dict):
     db.set_meta(SETTINGS_KEY, json.dumps(settings, ensure_ascii=False))
+
+
+# --------------------------------------------- substrate of a new growth
+# Whether a new thin-film sample took a substrate from the stock is asked when the sample is created
+# (old growths entered later must not lower the count). Kept per sample in the resource settings:
+SUB_NO = "no"            # no substrate subtracted (e.g. old data entered later)
+SUB_YES = "yes"          # subtract one, the automatic booking does it
+SUB_BOOKED = "booked"    # subtracted right when the sample was created
+DEFAULT_SUBSTRATE = ("sto", "boe")      # words of the substrate that is asked for
+
+
+def substrate_choice(db, sample: str) -> str | None:
+    """SUB_NO / SUB_YES / SUB_BOOKED, or None if nobody was asked for this sample yet."""
+    return load_settings(db)["substrate"].get(sample)
+
+
+def set_substrate_choice(db, sample: str, choice: str):
+    st = load_settings(db)
+    st["substrate"][sample] = choice
+    save_settings(db, st)
+
+
+def substrate_skip(settings: dict) -> set[str]:
+    """Booking keys of substrates that must not be booked automatically (answer No, or booked already)."""
+    return {booking_key(n, "substrate") for n, c in (settings.get("substrate") or {}).items()
+            if c in (SUB_NO, SUB_BOOKED)}
+
+
+def default_substrate(stock: list[StockItem]) -> StockItem | None:
+    """The STO BOE substrate of the stock (the one with the fewest extra words in its title)."""
+    hits = [s for s in stock if s.kind == "substrate" and all(w in tokens(s.title) for w in DEFAULT_SUBSTRATE)]
+    return min(hits, key=lambda s: len(tokens(s.title))) if hits else None
 
 
 def alias_key(kind: str, text: str) -> str:
@@ -444,9 +477,11 @@ def to_unit(amount: float, what: str, unit: str) -> float | None:
     return None
 
 
-def _used_in_unit(item: StockItem, uses: list[Use]) -> tuple[float | None, int]:
-    """Uses that count but are not booked in eLab yet ('pending'), in the item's unit."""
-    new = [u for u in uses if counts(u) and booking_key(u.sample, u.what) not in item.booked]
+def _used_in_unit(item: StockItem, uses: list[Use], skip=()) -> tuple[float | None, int]:
+    """Uses that count but are not booked in eLab yet ('pending'), in the item's unit.
+    ``skip``: booking keys that are not booked (see :func:`substrate_skip`)."""
+    new = [u for u in uses if counts(u) and booking_key(u.sample, u.what) not in item.booked
+           and booking_key(u.sample, u.what) not in skip]
     if not new:
         return 0.0, 0
     if item.kind == "substrate" or item.unit == PIECES:
@@ -472,12 +507,14 @@ def level(qty: float | None, remaining: float | None, unit: str, absolute: bool 
     return "ok"
 
 
-def rows(stock: list[StockItem], uses: dict[int, list[Use]], minimums: dict | None = None) -> list[Row]:
-    """``minimums``: {str(item id): own reorder limit in the item's unit}."""
+def rows(stock: list[StockItem], uses: dict[int, list[Use]], minimums: dict | None = None,
+         skip=()) -> list[Row]:
+    """``minimums``: {str(item id): own reorder limit in the item's unit}; ``skip``: booking keys
+    that are not booked (see :func:`substrate_skip`)."""
     minimums = minimums or {}
     out = []
     for it in stock:
-        used, n = _used_in_unit(it, uses.get(it.id, []))
+        used, n = _used_in_unit(it, uses.get(it.id, []), skip)
         q = it.quantity
         rem = None if q is None else (q - used if used is not None else q)
         mn = _f(minimums.get(str(it.id)))

@@ -128,12 +128,19 @@ class Booking:
 
 
 def pending(db, stock: list[R.StockItem], start: str | None = None) -> list[Booking]:
-    """Growths on or after the start date that are not booked yet (a precursor only once it is weighed)."""
-    uses = R.usage(db, stock, R.load_settings(db)["alias"])
+    """Growths on or after the start date that are not booked yet (a precursor only once it is weighed;
+    a substrate not if the answer for the sample was No, see :func:`resources.substrate_choice`)."""
+    st = R.load_settings(db)
+    uses = R.usage(db, stock, st["alias"])
+    skip = R.substrate_skip(st)
+    subs_booked = {k for it in stock for k in it.booked if k.endswith("/substrate")}   # one per sample
     out = []
     for it in stock:
         for u in uses.get(it.id, []):
-            if not R.counts(u, start) or R.booking_key(u.sample, u.what) in it.booked:
+            key = R.booking_key(u.sample, u.what)
+            if not R.counts(u, start) or key in it.booked or key in skip:
+                continue
+            if u.what == "substrate" and key in subs_booked:
                 continue
             if u.what != "substrate" and not u.amount:
                 continue
@@ -151,6 +158,18 @@ def book(client: elab.Client, b: Booking) -> str:
         txt += f". Stock was short by {short:g} {'pieces' if b.base == R.PIECES else 'mg'}: please count."
     comment(client, b.item_id, txt)
     return txt
+
+
+def undecided(db, todo: list[Booking]) -> list[Booking]:
+    """Substrate bookings of samples nobody was asked about yet (to be asked before booking)."""
+    st = R.load_settings(db)["substrate"]
+    return [b for b in todo if b.slot == "substrate" and b.sample not in st]
+
+
+def book_substrate(client: elab.Client, item: R.StockItem, sample: str, date: str) -> str:
+    """Subtract one substrate piece for a new sample right away (same key as the automatic booking,
+    so it is never booked twice)."""
+    return book(client, Booking(item.id, item.title, sample, "substrate", 1.0, date))
 
 
 def book_all(client: elab.Client, todo: list[Booking], log=None) -> tuple[list[str], list[tuple[Booking, str]], list[str]]:

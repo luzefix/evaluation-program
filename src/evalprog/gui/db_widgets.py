@@ -417,6 +417,12 @@ class SaveToDB:
         else:
             self.lbl.setText(f"{datetime.now():%H:%M:%S} saved {what} for <b>{name}</b>"
                              + (" (new sample)" if new_sample else "") + ".")
+        if new_sample and "film" in self.cb_type.currentText().lower():
+            # a new thin-film sample: did it take a substrate from the stock? (asked once per sample)
+            from .substrate_prompt import ask_new_sample
+            sub = ask_new_sample(self.parent, name)
+            if sub:
+                self.lbl.setText(self.lbl.text() + f" Substrate: {sub}.")
         self._on_name()
         changed_soon()
 
@@ -614,7 +620,12 @@ class SaveToDB:
                 except OSError:
                     pass
         QApplication.restoreOverrideCursor()
-        self.lbl.setText(f'Added to elabFTW ({row.placed}): <a href="{link}">{link}</a>')
+        sub = ""
+        if new and thin and sample:          # a new thin-film sample: did it take a substrate from the stock?
+            from .substrate_prompt import ask_new_sample
+            sub = ask_new_sample(self.parent, sample, client)
+        self.lbl.setText(f'Added to elabFTW ({row.placed}): <a href="{link}">{link}</a>'
+                         + (f"; substrate: {sub}" if sub else ""))
         self.lbl.setOpenExternalLinks(True)
         if dlg.chk_attach.isChecked():
             # link of the entry and of the row (Ref): the Database tab opens the lab book from them
