@@ -84,6 +84,10 @@ class InductionPanel(QWidget):
             "Z) – fix them with a frequency series."))
         v.addWidget(self.plot, 1)
 
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self.refresh()          # re-read the evaluated sweeps and redraw (never an empty sheet)
+
     def _sync(self, w, value):
         """Set the partner widget (slider <-> spin box) silently and redraw."""
         w.blockSignals(True)
