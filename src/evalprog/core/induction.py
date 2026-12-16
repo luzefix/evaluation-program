@@ -74,21 +74,27 @@ def raw_impedance(res: "hh.FileResult", f_Hz: float | None = None):
     re_c, im_c = harmonic_cols(res, 1)
     v = res.vloop
     return {"B": v[hh.FIELD_COL].to_numpy(float), hh.BRANCH: v[hh.BRANCH].to_numpy(),
+            "Bset": v[hh.SET_FIELD_COL].to_numpy(float) if hh.SET_FIELD_COL in v.columns else None,
             "X": v[f"{re_c}_raw"].to_numpy(float) / res.current_A,
             "Y": v[f"{im_c}_raw"].to_numpy(float) / res.current_A, "f": float(f)}
 
 
-def _sym_parts(B, branch, values: dict) -> pd.DataFrame | None:
-    """Sym/antisym of corrected values with the evalprog pairing. None if down and up are not
-    on the same symmetric grid (averaged steps)."""
+def _sym_parts(B, branch, values: dict, Bset=None) -> pd.DataFrame | None:
+    """Sym/antisym of corrected values with the evalprog pairing. Averaged steps (down and up
+    not on the same grid) are paired at their own step fields (``hh.symmetrize_steps``).
+    None if that is not possible either."""
     d, u = branch == "down", branch == "up"
     Bd, Bu = B[d][::-1], B[u]                 # both ascending
-    if Bd.shape != Bu.shape or not np.allclose(Bd, Bu):
-        return None
-    down = pd.DataFrame({hh.FIELD_COL: Bd, **{k: v[d][::-1] for k, v in values.items()}})
-    up = pd.DataFrame({hh.FIELD_COL: Bu, **{k: v[u] for k, v in values.items()}})
     try:
-        return hh.symmetrize(down, up, list(values))
+        if Bd.shape == Bu.shape and np.allclose(Bd, Bu):
+            down = pd.DataFrame({hh.FIELD_COL: Bd, **{k: v[d][::-1] for k, v in values.items()}})
+            up = pd.DataFrame({hh.FIELD_COL: Bu, **{k: v[u] for k, v in values.items()}})
+            return hh.symmetrize(down, up, list(values))
+        extra = {hh.SET_FIELD_COL: Bset} if Bset is not None else {}
+        fr = pd.DataFrame({hh.FIELD_COL: B, **extra, **values})
+        return hh.symmetrize_steps(fr[d], fr[u], [hh.FIELD_COL, *extra, *values]).drop(
+            columns=[f"{c}_{k}" for c in (hh.FIELD_COL, *extra) for k in ("raw", "sym", "antisym")],
+            errors="ignore")
     except ValueError:
         return None
 
@@ -101,7 +107,7 @@ def corrected(res: "hh.FileResult", phi_deg: float, C_F: float, f_Hz: float | No
     zc = correct(z["X"], z["Y"], z["f"], phi_deg, C_F)
     w = 2 * np.pi * z["f"]
     vals = {"R [Ohm]": zc.real, "ImZ [Ohm]": zc.imag, "L [H]": zc.imag / w}
-    df = _sym_parts(z["B"], z[hh.BRANCH], vals)
+    df = _sym_parts(z["B"], z[hh.BRANCH], vals, z.get("Bset"))
     if df is None:
         df = pd.DataFrame({hh.FIELD_COL: z["B"], hh.BRANCH: z[hh.BRANCH],
                            **{f"{k}_raw": v for k, v in vals.items()}})
