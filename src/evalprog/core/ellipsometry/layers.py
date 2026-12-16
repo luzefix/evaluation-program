@@ -446,7 +446,9 @@ def load_psi_delta_table(path, wavelength_nm: float | None = None,
 
     raw = Path(path).read_bytes()
     txt = None
-    for enc in ("utf-16", "utf-8-sig", "latin-1"):
+    # utf-16 only with a BOM or zero bytes: plain ASCII of even length would also "decode" as utf-16
+    utf16 = raw[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in raw[:200]
+    for enc in (("utf-16",) if utf16 else ()) + ("utf-8-sig", "latin-1"):
         try:
             txt = raw.decode(enc)
             break

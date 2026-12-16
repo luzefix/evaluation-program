@@ -116,7 +116,7 @@ def test_text_round_trip():
     body = T.compose(T.PROBLEM, "He leak  at the\nsample chamber", "2026-12-12", "new O-ring",
                      "Ludwig Scheuchenpflug", "Anna Muster")
     assert body == ("Problem: He leak at the sample chamber (2026-12-12, Ludwig Scheuchenpflug → Anna Muster)"
-                    " — Lösung: new O-ring")
+                    " — Solution: new O-ring")
     p = T.parse(body)
     assert (p.kind, p.text, p.created, p.solution, p.author, p.to) == (
         T.PROBLEM, "He leak at the sample chamber", "2026-12-12", "new O-ring", "Ludwig Scheuchenpflug",

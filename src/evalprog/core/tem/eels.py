@@ -383,7 +383,12 @@ def zero_loss(spec: Spectrum) -> ZeroLoss | None:
     if m.sum() < 5:
         return None
     ys = ndimage.uniform_filter1d(y, 3, mode="nearest")
-    i = int(np.argmax(np.where(m, ys, -np.inf)))
+    i = int(np.argmax(np.where(m, ys, -np.inf)))       # smoothed: robust against a noise spike
+    # position, height and width from the raw counts: the 3-channel smoothing would broaden a
+    # zero-loss peak that is only a few channels wide (1 eV at 0.5 eV/channel came out as 1.56 eV)
+    lo = max(i - 2, 0)
+    i = lo + int(np.argmax(y[lo:i + 3]))
+    ys = y
     ds = spec.dispersion
     pos = float(e[i] + _parab(ys, i) * ds)
     h = float(ys[i])

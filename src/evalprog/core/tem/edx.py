@@ -295,7 +295,11 @@ class EdxResult:
 
 # ------------------------------------------------------------------ fitting
 def background(spec: Spectrum, st: Settings) -> np.ndarray:
-    return snip(spec.y, st.bg_width_ev / spec.dispersion)
+    # smooth over about one detector FWHM before clipping: with few counts per channel SNIP on the
+    # raw (3-channel) data follows the Poisson minima and lies far below the true background, and
+    # every element line then looks significant
+    sm = max(3, int(round(st.fwhm_mn / spec.dispersion)) | 1)
+    return snip(spec.y, st.bg_width_ev / spec.dispersion, smooth=sm)
 
 
 def templates(e_ev: np.ndarray, items: list, st: Settings) -> np.ndarray:
