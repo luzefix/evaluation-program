@@ -153,7 +153,7 @@ class InductionPanel(QWidget):
         fig = self.plot.figure
         try:
             res, df = self._compute()
-        except ValueError as e:
+        except Exception as e:        # show every error in the plot, never keep a stale sheet
             self._df = None
             with hh.MPL_LOCK:
                 fig.clear()

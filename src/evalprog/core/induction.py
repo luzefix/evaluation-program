@@ -56,8 +56,10 @@ def phase_from_reference(X, Y, f, C_F: float, mask) -> float:
 
 def harmonic_cols(res: "hh.FileResult", n: int = 1):
     key = {1: "1st", 2: "2nd", 3: "3rd"}[n]
-    re_c = next((c for c in res.value_cols if c.startswith("ReZ") and key in c), None)
-    im_c = next((c for c in res.value_cols if c.startswith("ImZ") and key in c), None)
+    # vloop is always in volt, also when the output (value_cols) is ρ – take its own names
+    cols = [c[:-4] for c in res.vloop.columns if c.endswith("_raw")]
+    re_c = next((c for c in cols if c.startswith("ReZ") and key in c), None)
+    im_c = next((c for c in cols if c.startswith("ImZ") and key in c), None)
     if re_c is None or im_c is None:
         raise ValueError(f"{res.path.name}: no ReZ/ImZ of the {key} harmonic.")
     return re_c, im_c
