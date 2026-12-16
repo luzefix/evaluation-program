@@ -205,7 +205,10 @@ def test_edges_integration():
         e = np.arange(on - 1.0, on + 60.0 + 1e-9, 0.5)
         truth = float((a * (e / on) ** -3.5)[e >= on].sum())
         assert got[sym].intensity == pytest.approx(truth, rel=0.03)
-        assert got[sym].r == pytest.approx(3.0, abs=0.05)
+        if sym == "C":
+            assert got[sym].r == pytest.approx(3.0, abs=0.05)
+        else:      # O: its pre-edge window also holds the C K tail (E^-3.5), so the local exponent lies between
+            assert 3.0 < got[sym].r < 3.5
     assert res.zlp.ok and res.t_over_lambda == pytest.approx(np.log(1.3), abs=0.05)
     assert sum(c.at for c in res.composition) == pytest.approx(100.0)
     assert np.isfinite(res.lam_nm) and np.isfinite(res.thickness_nm)
