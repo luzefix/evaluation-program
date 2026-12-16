@@ -24,7 +24,7 @@ SECTIONS = [
     ("Structure", ["XRD", "XRR", "RSM", "AFM", "Ellipsometry", "TEM", "EBSD"]),
     ("Transport", ["R(T)", "R(H)", "Higher harmonics", "Inductance", "Noise", "Relaxation", "f-Sweep"]),
     ("Magnetism", ["MPMS", "Heat capacity", "Phase diagram"]),
-    ("Lab", ["Database", "Planer", "To-dos", "Resources"]),
+    ("Lab", ["Database", "Planer", "To-dos", "Resources", "Crystal growth"]),
 ]
 # sidebar entries that show one tab with only some of its sub-tabs; all entries of the same
 # tab share its files, sample data and results (it is one widget)
@@ -58,6 +58,7 @@ DESCRIPTIONS = {
     "Database": "Every evaluated measurement and sample, synced with elabFTW",
     "Planer": "Measurement plan per sample, synced with elabFTW",
     "To-dos": "To-dos and problems of samples, measurements and devices, kept in elabFTW",
+    "Crystal growth": "Entry mask for crystal growers: furnace, starting materials, temperature program, push to the lab book",
     "Resources": "Substrates, precursors and consumables from the elabFTW inventory: place, quantity, bookings",
 }
 LOGO = Path(__file__).resolve().parents[3] / "assets" / "evalprog.png"
@@ -158,6 +159,9 @@ def _glyph_paths(name: str):
     if name == "To-dos":        # warning triangle with a tick list
         return [[(0.5, 0.9), (0.08, 0.14), (0.92, 0.14), (0.5, 0.9)], [(0.5, 0.64), (0.5, 0.36)],
                 [(0.5, 0.26), (0.5, 0.22)]]
+    if name == "Crystal growth":     # crucible with a temperature ramp
+        return [[(0.2, 0.85), (0.28, 0.2), (0.72, 0.2), (0.8, 0.85)], [(0.1, 0.85), (0.9, 0.85)],
+                [(0.36, 0.5), (0.5, 0.62), (0.64, 0.38)]]
     if name == "Resources":     # flask
         return [[(0.4, 0.92), (0.4, 0.62), (0.12, 0.12), (0.88, 0.12), (0.6, 0.62), (0.6, 0.92)],
                 [(0.34, 0.92), (0.66, 0.92)], [(0.24, 0.34), (0.76, 0.34)]]
