@@ -47,6 +47,16 @@ COLUMN_PATTERNS = {
     "moment_err": [r"^m\. std\. err", r"^dc moment err free ctr", r"^dc moment err fixed ctr",
                    r"moment err", r"std\. err"],
     "comment": [r"^comment"],
+    # AC susceptibility option (see core/mpms/ac.py)
+    "freq": [r"^(ac )?frequency", r"^freq"],
+    "ac_amp": [r"^(ac )?(drive )?amplitude", r"^ac drive", r"^drive"],
+    "m_real": [r"^m'(?!')", r"^ac moment'(?!')", r"^moment'(?!')"],
+    "m_imag": [r"^m''", r"^ac moment''", r"^moment''"],
+    "m_real_err": [r"^m' std", r"^m'(?!').*err"],
+    "m_imag_err": [r"^m'' std", r"^m''.*err"],
+    "chi_real": [r"^(chi|χ)'(?!')"],
+    "chi_imag": [r"^(chi|χ)''"],
+    "phase": [r"^phase"],
 }
 
 # all known moment columns (VSM and DC scan), in order of preference
@@ -254,11 +264,15 @@ def read_mpms_dat(path) -> MPMSData:
         if c in df:
             cols["moment"] = c
             break
+    if cols["moment"] is None and cols.get("m_real"):
+        cols["moment"] = cols["m_real"]                # AC file without DC moment: show M' in the preview
     if cols["moment"] is None:
         raise ValueError("No magnetic moment column with data found")
     app = (meta["byapp"].split(",")[0].strip() if meta["byapp"] else "") or \
         str(meta["info"].get("APPNAME", ""))
-    if "Moment (emu)" in df:
+    if cols.get("freq") and (cols.get("m_real") or cols.get("chi_real")):
+        option = "AC"
+    elif "Moment (emu)" in df:
         option = "VSM"
     elif any(c.startswith("DC Moment") for c in df.columns):
         option = "DC scan"

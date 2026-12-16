@@ -27,6 +27,7 @@ from evalprog.core.export import now, save_canvas, write_frame
 from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced, output_dir,
                      pair, remember, tab_page)
 from .db_widgets import SaveToDB, file_date
+from .mpms_ac import ACPanel
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, open_files,
                       scroll_panel, show_error, spin)
 
@@ -169,6 +170,8 @@ class MPMSTab(QWidget):
         self.tabs = QTabWidget()
         self.tabs.addTab(prev, "Preview")
         self.tabs.addTab(self.cmp, "Comparison")
+        self.ac = ACPanel(self)                  # AC susceptibility (MPMS3 AC option), see mpms_ac.py
+        self.tabs.addTab(self.ac, "AC susceptibility")
         analysis_layout(self, panel, self.tabs, self.log_box)
         remember("mpms", {"t": self.sp_t, "area": self.sp_area, "vol": self.sp_vol, "mass": self.sp_mass,
                           "molar": self.sp_molar, "cell": self.sp_cell, "fu": self.sp_fu,
@@ -304,6 +307,7 @@ class MPMSTab(QWidget):
                              "", "", len(d.table), "", ""])
         self.table.set_rows(rows)
         self.cmp.set_items(items)
+        self.ac.refresh()
         if self.list.count():
             self.list.setCurrentRow(min(max(cur, 0), self.list.count() - 1))
         self._on_current()
