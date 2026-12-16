@@ -730,8 +730,9 @@ class DatabaseTab(QWidget):
         return "db_columns_sample" if self.per_sample_mode() else "db_columns_measurement"
 
     def _default_columns(self, df) -> list:
-        return default_columns(df, self.full.attrs, self.per_sample_mode(), self.chk_details.isChecked(),
-                               self.chk_syn.isChecked())
+        from evalprog import profile
+        return profile.db_columns(default_columns(df, self.full.attrs, self.per_sample_mode(),
+                                                  self.chk_details.isChecked(), self.chk_syn.isChecked()))
 
     def visible_columns(self, df) -> list:
         return column_picker.visible_columns(self._cols_key(), self._default_columns(df), list(df.columns))

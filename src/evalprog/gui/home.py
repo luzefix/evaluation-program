@@ -146,12 +146,9 @@ class HomePage(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)
-        names = [n for _, ns in SECTIONS for n in ns if n not in ("TEM", "Start")]
-        for i, name in enumerate(names):
-            t = _Tile(name, self.go)
-            self.tiles.append(t)
-            grid.addWidget(t, i // 3, i % 3)
+        self.grid = grid
         self.c_new.lay.addLayout(grid)
+        self.rebuild_tiles([n for _, ns in SECTIONS for n in ns if n not in ("TEM", "Start")])
 
         top = QHBoxLayout()
         top.setSpacing(14)
@@ -175,6 +172,18 @@ class HomePage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(area)
+
+    def rebuild_tiles(self, pages):
+        """One tile per page of the methods that are shown in the window."""
+        for t in self.tiles:
+            self.grid.removeWidget(t)
+            t.deleteLater()
+        self.tiles = []
+        names = [n for n in pages if n not in ("TEM", "Start")]
+        for i, name in enumerate(names):
+            t = _Tile(name, self.go)
+            self.tiles.append(t)
+            self.grid.addWidget(t, i // 3, i % 3)
 
     @staticmethod
     def _list(card) -> QListWidget:

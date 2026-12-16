@@ -11,34 +11,15 @@ from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QMainWindow, QMessageBox,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from evalprog import __version__, materials
+from evalprog import __version__, materials, profile, registry
 
 from evalprog.db import elab
 
-from .afm_tab import AFMTab
-from .db_tab import DatabaseTab, start_sync
 from .db_widgets import current_db
-from .ellipsometry_tab import EllipsometryTab
-from .placeholder import PLANNED, PlaceholderTab
-from .harmonics_tab import HarmonicsTab
-from .heatcap_tab import HeatCapacityTab
-from .mpms_tab import MPMSTab
-from .noise_tab import NoiseTab
-from .fsweep_tab import FreqSweepTab
-from .phase_tab import PhaseDiagramTab
-from .plan_tab import PlanTab
-from .relaxation_tab import RelaxationTab
-from .resources_tab import ResourcesTab
-from .todo_tab import TodoTab
-from .rsm_tab import RSMTab
-from .rocking_tab import RockingTab
-from .rt_tab import RTTab
-from .ebsd_tab import EBSDTab
-from .tem_tab import TEMTab
-from .xrr_tab import XRRTab
 from . import help as page_help
 from . import session
 from . import setup_dialog
+from . import workspace_dialog
 from . import workflow
 from . import theme
 from .common import PlotFontsDialog, load_plot_fonts
@@ -46,7 +27,6 @@ from .home import HomePage, add_recent
 from .sidebar import LOGO, PageHeader, Sidebar
 from .widgets import OPENED_HOOKS
 from .widgets import settings
-from .xrd_tab import XRDTab
 
 
 class MainWindow(QMainWindow):
@@ -57,59 +37,24 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setObjectName("mainTabs")     # styled by gui/theme.py
         self.tabs.setDocumentMode(True)
-        self.xrd = XRDTab()
-        self.rsm = RSMTab()
-        self.rt = RTTab()
-        self.rocking = RockingTab()
-        # XRD tab: 2theta-omega scans and rocking curves as sub-tabs
-        self.xrd_tabs = QTabWidget()
-        self.xrd_tabs.addTab(self.xrd, "2θ-ω scan")
-        self.xrd_tabs.addTab(self.rocking, "Rocking curve")
-        self.tabs.addTab(self.xrd_tabs, "XRD")
-        self.xrr = XRRTab()
-        self.tabs.addTab(self.xrr, "XRR")
-        self.tabs.addTab(self.rsm, "RSM")
-        self.tabs.addTab(self.rt, "R(T)")
-        self.harmonics = HarmonicsTab()
-        self.tabs.addTab(self.harmonics, "R(H) / Harmonics")
-        self.noise = NoiseTab()
-        self.tabs.addTab(self.noise, "Noise")
-        self.relaxation = RelaxationTab()
-        self.tabs.addTab(self.relaxation, "Relaxation")
-        self.fsweep = FreqSweepTab()
-        self.tabs.addTab(self.fsweep, "f-Sweep")
-        self.afm = AFMTab()
-        self.tabs.addTab(self.afm, "AFM")
-        self.mpms = MPMSTab()
-        self.tabs.addTab(self.mpms, "MPMS")
-        self.heatcap = HeatCapacityTab()
-        self.tabs.addTab(self.heatcap, "Heat capacity")
-        self.phase = PhaseDiagramTab()
-        self.tabs.addTab(self.phase, "Phase diagram")
-        self.ellipsometry = EllipsometryTab()
-        self.tabs.addTab(self.ellipsometry, "Ellipsometry")
-        self.tem = TEMTab()
-        self.tabs.addTab(self.tem, "TEM")
-        self.ebsd = EBSDTab()
-        self.tabs.addTab(self.ebsd, "EBSD")
-        self.database = DatabaseTab()
-        self.database.open_in_tab = self.open_measurements
-        self.tabs.addTab(self.database, "Database")
-        self.plan = PlanTab()
-        self.plan.open_files = self.open_plan_files
-        self.tabs.addTab(self.plan, "Planer")
-        self.resources = ResourcesTab()
-        self.tabs.addTab(self.resources, "Resources")
-        self.todos = TodoTab()
-        self.tabs.addTab(self.todos, "To-dos")
-        self.todos.start_reminders()            # booking reminders (elabFTW scheduler)
-        for title, text in PLANNED:
-            self.tabs.addTab(PlaceholderTab(title, text), title)
+        # methods (tabs) come from evalprog.registry; a tab is created when it is first shown
+        self._attr_owner = registry.attr_owner()
+        self._widgets = {}          # method key -> placeholder or real tab widget
+        self._placeholders = {}     # placeholder widget -> method key
+        self._shown = set()         # keys that have a tab in self.tabs
+        self._built = set()
+        self._building = set()
+        self.tabs.currentChanged.connect(self._ensure_index)
+        self.tabs.ensure_hook = self._ensure_index
         self.home = HomePage(go=lambda name: self.sidebar.select(name), reopen=self.reopen_recent,
                              open_rows=self.open_measurements, db=current_db)
         self.tabs.insertTab(0, self.home, "Start")
+        self.profile = profile.current()
+        for key in self.profile.visible():
+            self.show_method(key, update=False)
         OPENED_HOOKS.append(self._remember_files)
         self.setCentralWidget(self._frame())
+        self.home.rebuild_tiles(self.page_names())
         self._menus()
         session.install(self)
         workflow.install(self)
@@ -138,6 +83,171 @@ class MainWindow(QMainWindow):
         self.shared_watch = SharedWatch(lambda msg: self.statusBar().showMessage(msg, 60000))
         if not os.environ.get("EVALPROG_SMOKE"):
             self.shared_watch.start()
+
+    # -------------------------------------------------------------- methods (lazy tabs)
+    def __getattr__(self, name):
+        """window.<attr> of a registered method creates (and shows) its tab on first use."""
+        d = self.__dict__
+        if name.startswith("_") or "_attr_owner" not in d or name not in d["_attr_owner"]:
+            raise AttributeError(name)
+        key = d["_attr_owner"][name]
+        if key in d["_building"]:
+            raise AttributeError(name)
+        self.ensure_method(key)
+        if name not in self.__dict__:
+            raise AttributeError(name)
+        return self.__dict__[name]
+
+    def is_built(self, key: str) -> bool:
+        return key in self._built
+
+    def peek(self, attr: str):
+        """The tab widget behind a window attribute if it exists already, else None (never builds)."""
+        return self.__dict__.get(attr)
+
+    def method_of(self, widget):
+        """Key of the method whose tab ``widget`` is (also an unbuilt placeholder), else None."""
+        if widget in self._placeholders:
+            return self._placeholders[widget]
+        return next((k for k, w in self._widgets.items() if w is widget), None)
+
+    def _tab_position(self, key: str) -> int:
+        n = 1                                              # the Start page
+        for m in registry.METHODS:
+            if m.key == key:
+                return n
+            if m.key in self._shown:
+                n += 1
+        return n
+
+    def show_method(self, key: str, update: bool = True):
+        """Put the tab of a method into the window (an empty placeholder until it is first shown)."""
+        if key in self._shown or key not in registry.BY_KEY:
+            return
+        m = registry.BY_KEY[key]
+        w = self._widgets.get(key)
+        if w is None:
+            w = QWidget()
+            self._widgets[key] = w
+            self._placeholders[w] = key
+        self._shown.add(key)
+        self.tabs.blockSignals(True)
+        cur = self.tabs.currentWidget()
+        self.tabs.insertTab(self._tab_position(key), w, m.title)
+        if cur is not None:
+            self.tabs.setCurrentWidget(cur)
+        self.tabs.blockSignals(False)
+        if update:
+            self._tabs_changed()
+
+    def hide_method(self, key: str, update: bool = True):
+        """Take the tab out of the window; a tab that was built keeps its data for later."""
+        if key not in self._shown:
+            return
+        self._shown.discard(key)
+        w = self._widgets.get(key)
+        i = self.tabs.indexOf(w) if w is not None else -1
+        if i >= 0:
+            self.tabs.blockSignals(True)
+            self.tabs.removeTab(i)
+            self.tabs.blockSignals(False)
+        if update:
+            self._tabs_changed()
+
+    def ensure_method(self, key: str):
+        """Create the tab of a method (import its module) and show it."""
+        if key in self._built or key in self._building:
+            return
+        m = registry.BY_KEY[key]
+        self._building.add(key)
+        try:
+            builder = getattr(self, "_build_" + key, None)
+            if builder is not None:
+                widget = builder(m)
+            else:
+                import importlib
+                widget = getattr(importlib.import_module(f"evalprog.gui.{m.module}"), m.cls)()
+                setattr(self, key, widget)
+            self._built.add(key)
+        finally:
+            self._building.discard(key)
+        old = self._widgets.get(key)
+        self._widgets[key] = widget
+        if old is not None and old in self._placeholders:      # swap the placeholder for the real tab
+            del self._placeholders[old]
+            i = self.tabs.indexOf(old)
+            if i >= 0:
+                cur = self.tabs.currentIndex()
+                self.tabs.blockSignals(True)
+                self.tabs.removeTab(i)
+                self.tabs.insertTab(i, widget, m.title)
+                self.tabs.setCurrentIndex(cur)
+                self.tabs.blockSignals(False)
+            old.deleteLater()
+        if key not in self._shown:
+            self.show_method(key)               # a method outside the workspace that is needed now
+            return
+        self._tabs_changed()
+
+    def _ensure_index(self, i: int = -1):
+        w = self.tabs.widget(i if i >= 0 else self.tabs.currentIndex())
+        key = self._placeholders.get(w)
+        if key:
+            self.ensure_method(key)
+
+    def _tabs_changed(self):
+        if hasattr(self, "sidebar"):
+            self.sidebar.rebuild()
+            self.home.rebuild_tiles(self.page_names())
+
+    def page_names(self) -> list:
+        """Sidebar pages of the methods that have a tab, in registry order."""
+        return [p for m in registry.METHODS if m.key in self._shown for p in m.page_names]
+
+    def apply_profile(self, p):
+        """Show the methods of a profile (new ones are added, removed ones taken out)."""
+        self.profile = p
+        keep = set(p.visible())
+        for m in registry.METHODS:
+            if m.key in keep:
+                self.show_method(m.key, update=False)
+            elif m.key in self._shown:
+                self.hide_method(m.key, update=False)
+        self._tabs_changed()
+        self.statusBar().showMessage("Workspace applied.", 5000)
+
+    # builders of tabs that need wiring (all others: registry module/class)
+    def _build_xrd(self, m):
+        from .rocking_tab import RockingTab
+        from .xrd_tab import XRDTab
+        self.xrd, self.rocking = XRDTab(), RockingTab()
+        # XRD tab: 2theta-omega scans and rocking curves as sub-tabs
+        self.xrd_tabs = QTabWidget()
+        self.xrd_tabs.addTab(self.xrd, "2θ-ω scan")
+        self.xrd_tabs.addTab(self.rocking, "Rocking curve")
+        f = getattr(self, "_drop_filter", None)
+        if f is not None:
+            self.xrd_tabs.tabBar().setAcceptDrops(True)
+            self.xrd_tabs.tabBar().installEventFilter(f)
+        return self.xrd_tabs
+
+    def _build_database(self, m):
+        from .db_tab import DatabaseTab
+        self.database = DatabaseTab()
+        self.database.open_in_tab = self.open_measurements
+        return self.database
+
+    def _build_plan(self, m):
+        from .plan_tab import PlanTab
+        self.plan = PlanTab()
+        self.plan.open_files = self.open_plan_files
+        return self.plan
+
+    def _build_todos(self, m):
+        from .todo_tab import TodoTab
+        self.todos = TodoTab()
+        self.todos.start_reminders()            # booking reminders (elabFTW scheduler)
+        return self.todos
 
     def _frame(self):
         """Sidebar | (page header over the tabs). The tab bar of self.tabs is hidden by the sidebar."""
@@ -173,19 +283,23 @@ class MainWindow(QMainWindow):
     def _analysis_widget(self, w):
         """The analysis tab a widget belongs to (attribute name on the window) and its page name."""
         tabs = {id(v): k for k, v in vars(self).items()
-                if isinstance(v, QWidget) and (self.tabs.indexOf(v) >= 0 or self.xrd_tabs.indexOf(v) >= 0)}
+                if isinstance(v, QWidget) and (self.tabs.indexOf(v) >= 0 or self._in_xrd(v))}
         while w is not None and id(w) not in tabs:
             w = w.parentWidget()
         if w is None:
             return None, None
-        if w is self.harmonics:
+        if w is self.peek("harmonics"):
             page = self.sidebar.current_name()
             page = page if page in ("R(H)", "Higher harmonics") else "R(H)"
-        elif self.xrd_tabs.indexOf(w) >= 0:
+        elif self._in_xrd(w):
             page = "XRD"
         else:
             page = self.tabs.tabText(self.tabs.indexOf(w))
         return tabs[id(w)], page
+
+    def _in_xrd(self, w) -> bool:
+        xt = self.peek("xrd_tabs")
+        return xt is not None and xt.indexOf(w) >= 0
 
     def _remember_files(self, parent, paths, title):
         if any(title.startswith(t) for t in self._NOT_RECENT):
@@ -306,14 +420,14 @@ class MainWindow(QMainWindow):
         """Messart, temperature and field of the current analysis for a follow-up task."""
         import numpy as np
         out = {}
-        if tab is self.harmonics:
+        if tab is self.peek("harmonics"):
             sweeps = [r for r in tab._sorted_sweeps() if r.T_K is not None]
             out["kind"] = "R(H)"
             if sweeps:
                 temps = sorted({round(float(r.T_K), 1) for r in sweeps})
                 out["temperature"] = ", ".join(f"{t:g}" for t in temps)
                 out["field"] = "9 -> -9 -> 9"
-        elif tab is self.rt and tab.datasets:
+        elif tab is self.peek("rt") and tab.datasets:
             d = tab.datasets[-1]
             out["kind"] = "R(T)"
             T = np.asarray(d.temperature, float)
@@ -325,7 +439,7 @@ class MainWindow(QMainWindow):
                 H = H[np.isfinite(H)]
                 if H.size:
                     out["field"] = f"{np.median(H) / 1e4:.3g}"
-        elif tab is self.noise:
+        elif tab is self.peek("noise"):
             out["kind"] = "Rauschen"
         return out
 
@@ -347,7 +461,7 @@ class MainWindow(QMainWindow):
 
     def show_tab(self, tab):
         """Bring an analysis tab to the front (also the sub-tabs of the XRD tab)."""
-        if self.xrd_tabs.indexOf(tab) >= 0:
+        if self._in_xrd(tab):
             self.xrd_tabs.setCurrentWidget(tab)
             tab = self.xrd_tabs
         self.tabs.setCurrentWidget(tab)
@@ -355,7 +469,7 @@ class MainWindow(QMainWindow):
     def current_tab(self):
         """The visible analysis tab (resolves the XRD sub-tabs)."""
         w = self.tabs.currentWidget()
-        return w.currentWidget() if w is self.xrd_tabs else w
+        return w.currentWidget() if w is self.peek("xrd_tabs") else w
 
     def auto_sync(self):
         try:
@@ -390,6 +504,12 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, k=key: theme.set_mode(k))
             group.addAction(a)
             tm.addAction(a)
+        self._method_menu = self.menuBar().addMenu("M&ethods")
+        self._method_menu.aboutToShow.connect(self._fill_method_menu)
+        m = self.menuBar().addMenu("&Settings")
+        a = QAction("Workspace and methods …", self)
+        a.triggered.connect(lambda: workspace_dialog.run_workspace(self))
+        m.addAction(a)
         m = self.menuBar().addMenu("&Plan")
         a = QAction("Plan follow-up measurement …", self)
         a.setShortcut("Ctrl+Shift+P")
@@ -424,6 +544,34 @@ class MainWindow(QMainWindow):
             self, "Evaluation Program",
             f"Evaluation Program {__version__}<br>Thin-film XRD, RSM, transport and AFM analysis."))
         m.addAction(a)
+
+    def _fill_method_menu(self):
+        """All methods; those outside the workspace are opened (and imported) on demand."""
+        menu = self._method_menu
+        menu.clear()
+        mine = set(self.profile.visible())
+        for title, items in (("Methods in your workspace", [m for m in registry.METHODS if m.key in mine]),
+                             ("Other methods", [m for m in registry.METHODS if m.key not in mine])):
+            if not items:
+                continue
+            sub = menu.addMenu(title) if title.startswith("Other") else menu
+            if sub is menu:
+                menu.addSection(title)
+            for m in items:
+                a = QAction(f"{m.title}   ({m.group})", self, checkable=True)
+                a.setChecked(m.key in self._shown)
+                a.triggered.connect(lambda _=False, k=m.key: self.open_method(k))
+                sub.addAction(a)
+        menu.addSeparator()
+        a = QAction("Workspace and methods …", self)
+        a.triggered.connect(lambda: workspace_dialog.run_workspace(self))
+        menu.addAction(a)
+
+    def open_method(self, key: str):
+        """Show a method (also one outside the workspace) and go to its page."""
+        self.show_method(key)
+        self.ensure_method(key)
+        self.sidebar.select(registry.BY_KEY[key].page_names[0])
 
     def open_perf_log(self):
         from .stallwatch import PERF_LOG
@@ -506,6 +654,8 @@ def run(argv=None) -> int:
     first_start_check()                       # shared (chair drive) or local database? asked once
     w = MainWindow()
     w.show()
+    if workspace_dialog.needed():
+        QTimer.singleShot(0, lambda: workspace_dialog.run_workspace(w, first=True))
     if setup_dialog.needed():
         QTimer.singleShot(0, lambda: setup_dialog.run_setup(w))
     from . import stallwatch

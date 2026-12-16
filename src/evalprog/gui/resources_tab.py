@@ -24,8 +24,9 @@ from evalprog.db import resources as R
 from .widgets import PlotWidget, combo, group, hbox, info_label, scroll_panel, settings, show_error
 
 SCOPES = ["Substrates + precursors + consumables", "Substrates", "Precursors (chemicals)", "Consumables",
-          "All inventory"]
-SCOPE_KINDS = [("substrate", "chemical", "consumable"), ("substrate",), ("chemical",), ("consumable",), None]
+          "All inventory", "Precursors + consumables (crystal growth)"]
+SCOPE_KINDS = [("substrate", "chemical", "consumable"), ("substrate",), ("chemical",), ("consumable",), None,
+               ("chemical", "consumable")]
 COLS = ["Name", "Category", "Location", "eLab qty", "Unit", "Not booked yet", "Growths", "Est. left",
         "CAS", "Status", "Min"]
 LEVEL_COLOR = {"empty": QColor(245, 190, 190), "low": QColor(255, 225, 160)}
@@ -221,6 +222,8 @@ class ResourcesTab(QWidget):
         lay.addWidget(group("Inventory (elabFTW)", [self.lbl_src, hbox(self.b_reload, self.b_open)]))
 
         self.scope = combo(SCOPES)
+        from evalprog import profile
+        self.scope.setCurrentIndex(profile.resource_scope())      # default filter of the workspace
         self.search = QLineEdit()
         self.search.setPlaceholderText("name, place, CAS …")
         self.search.setClearButtonEnabled(True)

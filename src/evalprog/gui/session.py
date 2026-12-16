@@ -15,26 +15,38 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from .widgets import settings
 
 
-def _tabs(w):
-    """name -> (tab, function giving its file paths, function loading one file)."""
-    def uniq(it):
-        return list(dict.fromkeys(str(p) for p in it if p))
+def _uniq(it):
+    return list(dict.fromkeys(str(p) for p in it if p))
 
-    return {
-        "xrd": (w.xrd, lambda: uniq(e["scan"].path for e in w.xrd.entries), w.xrd.load),
-        "rocking": (w.rocking, lambda: uniq(e["scan"].path for e in w.rocking.entries),
-                    lambda p: w.rocking.add_files([p])),
-        "rsm": (w.rsm, lambda: uniq(e["path"] for e in w.rsm.entries), w.rsm.load),
-        "rt": (w.rt, lambda: uniq(d.path for d in w.rt.datasets), w.rt.add_file),
-        "harmonics": (w.harmonics, lambda: uniq(w.harmonics.files), lambda p: w.harmonics.add_files([p])),
-        "mpms": (w.mpms, lambda: uniq(d.path for d, _ in w.mpms.datasets), w.mpms.add_file),
-        "afm": (w.afm, lambda: uniq(f.path for f in w.afm.images), w.afm.load),
-        "tem": (w.tem, lambda: uniq(f.path for f in w.tem.files), w.tem.load),
-        "ebsd": (w.ebsd, lambda: uniq(m.path for m in w.ebsd.maps), w.ebsd.load),
-        "noise": (w.noise, lambda: uniq(nf.path for nf in w.noise.files), w.noise.add_file),
-        "relaxation": (w.relaxation, lambda: uniq(w.relaxation.files), w.relaxation.add_file),
-        "fsweep": (w.fsweep, lambda: uniq(w.fsweep.files), w.fsweep.add_file),
-    }
+
+# name -> (window attribute, function giving the file paths of the tab, function loading one file into it)
+_SPEC = {
+    "xrd": ("xrd", lambda t: _uniq(e["scan"].path for e in t.entries), lambda t: t.load),
+    "rocking": ("rocking", lambda t: _uniq(e["scan"].path for e in t.entries), lambda t: (lambda p: t.add_files([p]))),
+    "rsm": ("rsm", lambda t: _uniq(e["path"] for e in t.entries), lambda t: t.load),
+    "rt": ("rt", lambda t: _uniq(d.path for d in t.datasets), lambda t: t.add_file),
+    "harmonics": ("harmonics", lambda t: _uniq(t.files), lambda t: (lambda p: t.add_files([p]))),
+    "mpms": ("mpms", lambda t: _uniq(d.path for d, _ in t.datasets), lambda t: t.add_file),
+    "afm": ("afm", lambda t: _uniq(f.path for f in t.images), lambda t: t.load),
+    "tem": ("tem", lambda t: _uniq(f.path for f in t.files), lambda t: t.load),
+    "ebsd": ("ebsd", lambda t: _uniq(m.path for m in t.maps), lambda t: t.load),
+    "noise": ("noise", lambda t: _uniq(nf.path for nf in t.files), lambda t: t.add_file),
+    "relaxation": ("relaxation", lambda t: _uniq(t.files), lambda t: t.add_file),
+    "fsweep": ("fsweep", lambda t: _uniq(t.files), lambda t: t.add_file),
+}
+
+
+def _tabs(w, build=()):
+    """name -> (tab, function giving its file paths, function loading one file). Only tabs that
+    exist already (tabs are created when first shown) plus those named in ``build``."""
+    out = {}
+    for name, (attr, paths, load) in _SPEC.items():
+        tab = w.__dict__.get(attr)
+        if tab is None and name in build:
+            tab = getattr(w, attr)
+        if tab is not None:
+            out[name] = (tab, (lambda t=tab, f=paths: f(t)), load(tab))
+    return out
 
 
 def collect(w) -> dict:
@@ -49,7 +61,8 @@ def collect(w) -> dict:
 def restore(w, data: dict) -> list:
     """Load the files of a session; returns messages for files that failed."""
     problems = []
-    for name, (_t, _p, load) in _tabs(w).items():
+    files = data.get("files", {})
+    for name, (_t, _p, load) in _tabs(w, build=tuple(n for n in files if files[n])).items():
         for p in data.get("files", {}).get(name, []):
             if not Path(p).exists():
                 problems.append(f"{name}: {p} not found")
