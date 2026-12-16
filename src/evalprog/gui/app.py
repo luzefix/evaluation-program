@@ -16,6 +16,7 @@ from evalprog import __version__, materials
 from evalprog.db import elab
 
 from .afm_tab import AFMTab
+from .crystal_growth_tab import CrystalGrowthTab
 from .db_tab import DatabaseTab, start_sync
 from .db_widgets import current_db
 from .ellipsometry_tab import EllipsometryTab
@@ -100,6 +101,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.plan, "Planer")
         self.resources = ResourcesTab()
         self.tabs.addTab(self.resources, "Resources")
+        self.crystal = CrystalGrowthTab()
+        self.tabs.addTab(self.crystal, "Crystal growth")
         self.todos = TodoTab()
         self.tabs.addTab(self.todos, "To-dos")
         self.todos.start_reminders()            # booking reminders (elabFTW scheduler)
