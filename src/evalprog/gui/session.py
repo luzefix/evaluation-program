@@ -1,7 +1,7 @@
-"""Session save / load and drag & drop of data files onto the main window.
+"""Session save / load and (via dropload) drag & drop of data files.
 
 ``install(window)`` adds 'Save session …' / 'Open session …' to the File menu and accepts
-dropped files: they go into the analysis tab that is currently visible. A session stores the
+dropped files (see dropload.py). A session stores the
 file lists of all analysis tabs (settings of the controls are remembered separately)."""
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
@@ -92,35 +91,9 @@ def open_session(w):
         QMessageBox.warning(w, "Session", "Some files could not be loaded:\n" + "\n".join(problems))
 
 
-class _DropFilter(QObject):
-    def __init__(self, window):
-        super().__init__(window)
-        self.w = window
-
-    def eventFilter(self, obj, ev):
-        t = ev.type()
-        if t in (QEvent.DragEnter, QEvent.DragMove) and ev.mimeData().hasUrls():
-            ev.acceptProposedAction()
-            return True
-        if t == QEvent.Drop and ev.mimeData().hasUrls():
-            paths = [u.toLocalFile() for u in ev.mimeData().urls() if u.isLocalFile()]
-            tab = self.w.current_tab()
-            load = next((l for _n, (tb, _p, l) in _tabs(self.w).items() if tb is tab), None)
-            if load is None:
-                self.w.statusBar().showMessage("This tab does not take data files.", 5000)
-            else:
-                for p in paths:
-                    if Path(p).is_file():
-                        load(p)
-            ev.acceptProposedAction()
-            return True
-        return False
-
-
 def install(window):
-    window.setAcceptDrops(True)
-    window._drop_filter = _DropFilter(window)
-    window.installEventFilter(window._drop_filter)
+    from . import dropload
+    dropload.install(window)             # drag & drop of files / folders (window and tab headers)
     file_menu = window.menuBar().actions()[0].menu()
     first = file_menu.actions()[0] if file_menu.actions() else None
     a_open, a_save = QAction("Open session …", window), QAction("Save session …", window)
