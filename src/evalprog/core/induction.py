@@ -135,9 +135,7 @@ def plot_induction(fig, df: pd.DataFrame, comp: str = "raw", title: str = "", re
     for br, ls in (("down", "-"), ("up", "--")):
         part = df[df[hh.BRANCH] == br]
         B = part[hh.FIELD_COL].to_numpy(float) / hh.OE_PER_T
-        lab = br if comp == "raw" else (None if br == "up" else comp)
-        if comp != "raw" and br == "up":
-            continue                          # sym/antisym: one branch is enough (other is mirrored)
+        lab = br if comp == "raw" else f"{comp} {br}"     # both branches, also for sym / antisym
         for ax, q, sc in zip(axs, ("R [Ohm]", "ImZ [Ohm]", "L [H]"), (1.0, 1.0, 1 / Ls)):
             ax.plot(B, part[f"{q}_{comp}"].to_numpy(float) * sc, ls, lw=1.2, label=lab)
     axs[0].set_ylabel("R = Re Z_c [Ω]")
