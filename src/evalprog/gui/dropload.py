@@ -138,8 +138,13 @@ class DropFilter(QObject):
     # which technique key belongs to a tab widget (None: does not take data files)
     def _key_of(self, tab):
         for k, (attr, _l, _e) in _T.items():
-            if getattr(self.w, attr, None) is tab:
+            if self.w.__dict__.get(attr) is tab:             # never builds a tab just to compare
                 return k
+        mkey = self.w.method_of(tab)                           # a tab that is not built yet
+        if mkey:
+            from evalprog import registry
+            owned = set(registry.BY_KEY[mkey].attr_names)
+            return next((k for k, (attr, _l, _e) in _T.items() if attr in owned), None)
         return None
 
     def _tab_under(self, bar: QTabBar, pos):
@@ -162,8 +167,8 @@ class DropFilter(QObject):
         target = None
         if isinstance(obj, QTabBar):
             target = self._tab_under(obj, ev.position().toPoint())
-            if target is self.w.xrd_tabs:                 # outer XRD tab: sub-tab visible there
-                target = self.w.xrd_tabs.currentWidget()
+            if target is self.w.__dict__.get("xrd_tabs"):  # outer XRD tab: sub-tab visible there
+                target = target.currentWidget()
         urls = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
         ev.acceptProposedAction()
         try:
@@ -226,6 +231,7 @@ def install(window):
     f = DropFilter(window)
     window._drop_filter = f
     window.installEventFilter(f)
-    for bar in (window.tabs.tabBar(), window.xrd_tabs.tabBar()):
+    xt = window.__dict__.get("xrd_tabs")                    # its bar is added when the XRD tab is built
+    for bar in (window.tabs.tabBar(),) + ((xt.tabBar(),) if xt is not None else ()):
         bar.setAcceptDrops(True)
         bar.installEventFilter(f)

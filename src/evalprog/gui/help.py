@@ -39,7 +39,7 @@ def section(text: str, heading: str) -> str:
 def page_title(window) -> str:
     tabs = window.tabs
     w = tabs.currentWidget()
-    if w is getattr(window, "xrd_tabs", None):
+    if w is window.__dict__.get("xrd_tabs"):
         return w.tabText(w.currentIndex())
     return tabs.tabText(tabs.currentIndex())
 

@@ -16,16 +16,12 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QP
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QToolButton,
                                QVBoxLayout, QWidget)
 
+from evalprog import registry
+
 from . import theme
 
-# sidebar sections: (heading, tab titles) – tabs not listed go under "More"
-SECTIONS = [
-    ("", ["Start"]),
-    ("Structure", ["XRD", "XRR", "RSM", "AFM", "Ellipsometry", "TEM", "EBSD"]),
-    ("Transport", ["R(T)", "R(H)", "Higher harmonics", "Inductance", "Noise", "Relaxation", "f-Sweep"]),
-    ("Magnetism", ["MPMS", "Heat capacity", "Phase diagram"]),
-    ("Lab", ["Database", "Planer", "To-dos", "Resources", "Crystal growth"]),
-]
+# sidebar sections: (heading, page names) from evalprog.registry – tabs not listed go under "More"
+SECTIONS = [("", ["Start"])] + registry.sections()
 # sidebar entries that show one tab with only some of its sub-tabs; all entries of the same
 # tab share its files, sample data and results (it is one widget)
 VIEWS = {
@@ -370,7 +366,12 @@ class Sidebar(QFrame):
         if name not in VIEWS:
             return None
         idx = next((i for i in range(self.tabs.count()) if self.tabs.tabText(i) == VIEWS[name][0]), None)
-        return getattr(self.tabs.widget(idx), "tabs", None) if idx is not None else None
+        if idx is None:
+            return None
+        ensure = getattr(self.tabs, "ensure_hook", None)
+        if ensure is not None:
+            ensure(idx)                    # the tab may still be an unbuilt placeholder
+        return getattr(self.tabs.widget(idx), "tabs", None)
 
     def _follow(self, tab_name, inner, i):
         """The tab itself jumped to a sub-tab of the other view (e.g. 'Orientation' after loading):
