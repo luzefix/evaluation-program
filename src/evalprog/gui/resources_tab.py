@@ -14,14 +14,14 @@ from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
+                               QLineEdit, QMessageBox, QPushButton, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
 from evalprog.db import bookings as B
 from evalprog.db import elab
 from evalprog.db import resources as R
 
-from .widgets import combo, group, hbox, info_label, scroll_panel, settings, show_error
+from .widgets import PlotWidget, combo, group, hbox, info_label, scroll_panel, settings, show_error
 
 SCOPES = ["Substrates + precursors + consumables", "Substrates", "Precursors (chemicals)", "Consumables",
           "All inventory"]
@@ -301,9 +301,22 @@ class ResourcesTab(QWidget):
         self.use_table.verticalHeader().setVisible(False)
         self.use_table.horizontalHeader().setStretchLastSection(True)
         ll.addWidget(self.use_table)
+        self.plot_mode = combo(["Selected resource: stock + consumption", "All shown resources: stock (relative)",
+                                "All shown resources: consumption by growths"])
+        self.plot_mode.setToolTip("Stock = quantity in the eLab containers, logged at every change since the "
+                                  "log exists. Consumption = running sum of the growths that used the resource.")
+        self.plot = PlotWidget(figsize=(8, 4))
+        pw = QWidget()
+        pl = QVBoxLayout(pw)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.addWidget(self.plot_mode)
+        pl.addWidget(self.plot)
+        self.lower = QTabWidget()
+        self.lower.addTab(low, "Growths")
+        self.lower.addTab(pw, "Stock and consumption over time")
         right = QSplitter(Qt.Vertical)
         right.addWidget(top)
-        right.addWidget(low)
+        right.addWidget(self.lower)
         right.setSizes([600, 250])
         main = QHBoxLayout(self)
         main.addWidget(panel)
@@ -312,6 +325,8 @@ class ResourcesTab(QWidget):
         self.scope.currentIndexChanged.connect(self.fill)
         self.search.textChanged.connect(self.fill)
         self.low_only.toggled.connect(self.fill)
+        self.plot_mode.currentIndexChanged.connect(self.draw_plot)
+        self.lower.currentChanged.connect(self.draw_plot)
         self.b_reload.clicked.connect(self.reload)
         self.b_open.clicked.connect(self.open_in_elab)
         self.b_transfer.clicked.connect(lambda: self.change("transfer"))
@@ -367,6 +382,7 @@ class ResourcesTab(QWidget):
             if db.readonly:
                 return
             R.save_to_db(db, self.stock)
+            R.log_snapshot(db, self.stock)
             self._stored_in = str(getattr(db, "shared_path", None) or db.path)
         except Exception:
             pass
@@ -721,6 +737,80 @@ class ResourcesTab(QWidget):
             for j, v in enumerate([u.sample, u.date, amount, u.what, state]):
                 self.use_table.setItem(i, j, QTableWidgetItem(v))
         self.use_table.resizeColumnsToContents()
+        self.draw_plot()
+
+    # ------------------------------------------------------------ plots over time
+    @staticmethod
+    def _dt(t: str):
+        try:
+            return datetime.fromisoformat(t.replace(" ", "T"))
+        except ValueError:
+            return None
+
+    def _stock_log(self):
+        try:
+            return R.load_log(self._database())
+        except Exception:
+            return {}, []
+
+    def draw_plot(self, *_):
+        if self.lower.currentIndex() != 1:
+            return                                   # only drawn while visible
+        fig = self.plot.figure
+        fig.clear()
+        ax = fig.add_subplot(111)
+        mode = self.plot_mode.currentIndex()
+        names, log = self._stock_log()
+        r = self._current()
+        if mode == 0:
+            if r is None:
+                ax.text(0.5, 0.5, "Select a resource in the table", ha="center", va="center",
+                        transform=ax.transAxes)
+            else:
+                it = r.item
+                t, q = R.stock_series(log, it.id)
+                t = [self._dt(x) for x in t]
+                if t:
+                    ax.step(t, q, where="post", marker="o", ms=4, label=f"stock in eLab ({it.unit})")
+                ct, cq = R.consumption_series(it, self.uses.get(it.id, []))
+                ct = [self._dt(x) for x in ct]
+                if ct:
+                    ax.step(ct, cq, where="post", marker="s", ms=3, color="tab:red",
+                            label=f"cumulative use by growths ({it.unit})")
+                ax.set_title(it.title)
+                ax.set_ylabel(it.unit or "quantity")
+                if not t and not ct:
+                    ax.text(0.5, 0.5, "No history yet: it is logged at every reload from elabFTW",
+                            ha="center", va="center", transform=ax.transAxes)
+                else:
+                    ax.legend(loc="best")
+        else:
+            n = 0
+            for row in self._shown:
+                it = row.item
+                if mode == 1:
+                    t, q = R.stock_series(log, it.id)
+                    top = max(q) if q else 0
+                    if not t or top <= 0:
+                        continue
+                    xs, ys = [self._dt(x) for x in t], [v / top * 100 for v in q]
+                else:
+                    ct, cq = R.consumption_series(it, self.uses.get(it.id, []))
+                    if not ct:
+                        continue
+                    xs, ys = [self._dt(x) for x in ct], cq
+                ax.step(xs, ys, where="post", marker="o", ms=3, label=it.title[:28])
+                n += 1
+            if n == 0:
+                ax.text(0.5, 0.5, "No data for the resources shown (history is logged at every reload)",
+                        ha="center", va="center", transform=ax.transAxes)
+            else:
+                ax.set_ylabel("stock / maximum logged (%)" if mode == 1 else "cumulative use (own unit per resource)")
+                ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), fontsize="small", ncol=1)
+        ax.set_xlabel("date")
+        ax.grid(alpha=0.3)
+        fig.autofmt_xdate()
+        self.plot.draw()
 
     # ------------------------------------------------------------ manage
     def _write_ok(self) -> bool:

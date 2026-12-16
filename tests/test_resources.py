@@ -187,3 +187,18 @@ def test_inventory_in_database(stock, tmp_path):
     v = db.get_meta(R.DB_META_KEY)
     assert R.save_to_db(db, R.build(ITEMS, UNITS)) is False and db.get_meta(R.DB_META_KEY) == v   # unchanged
     db.close()
+
+
+def test_stock_log_and_series(stock, tmp_path):
+    db = Database(tmp_path / "log.sqlite")
+    assert R.log_snapshot(db, stock, now="2026-12-15T10:00:00")
+    assert not R.log_snapshot(db, stock, now="2026-12-15T11:00:00")        # unchanged: nothing appended
+    sto = next(s for s in stock if s.id == 230)
+    sto.containers[0].qty -= 1
+    assert R.log_snapshot(db, stock, now="2026-12-16T09:00:00")
+    names, log = R.load_log(db)
+    assert names[230]["title"] == "STO (001)" and len(log) == 2
+    t, q = R.stock_series(log, 230)
+    assert t == ["2026-12-15T10:00:00", "2026-12-16T09:00:00"] and q[0] - q[1] == 1
+    uses = [R.Use("A", "2026-12-16", 1.0, "substrate"), R.Use("B", "2026-12-15", 1.0, "substrate")]
+    assert R.consumption_series(sto, uses) == (["2026-12-15", "2026-12-16"], [1.0, 2.0])

@@ -289,6 +289,78 @@ def load_from_db(db) -> tuple[list[StockItem], str]:
         return [], ""
 
 
+# ------------------------------------------------------------ history (stock over time)
+LOG_META_KEY = "elab_inventory_log"
+LOG_MAX = 5000                   # snapshots kept (one per change of any quantity)
+
+
+def _snapshot(stock: list[StockItem]) -> dict[str, float]:
+    return {str(s.id): round(s.quantity, 4) for s in stock if s.quantity is not None}
+
+
+def log_snapshot(db, stock: list[StockItem], now: str | None = None) -> bool:
+    """Append the quantities of all resources to the stock log (sample database, shared like the inventory)
+    when any of them differs from the last entry. Returns True when something was written."""
+    snap = _snapshot(stock)
+    if not snap:
+        return False
+    try:
+        data = json.loads(db.get_meta(LOG_META_KEY) or "")
+    except (ValueError, TypeError):
+        data = {}
+    log = data.get("log", [])
+    if log and log[-1].get("q") == snap:
+        names_same = all(data.get("items", {}).get(str(s.id), {}).get("title") == s.title for s in stock)
+        if names_same:
+            return False
+    items = data.get("items", {})
+    for s in stock:
+        items[str(s.id)] = {"title": s.title, "unit": s.unit, "kind": s.kind}
+    if not log or log[-1].get("q") != snap:
+        log.append({"t": now or datetime.now().isoformat(timespec="seconds"), "q": snap})
+    db.set_meta(LOG_META_KEY, json.dumps({"items": items, "log": log[-LOG_MAX:]}, ensure_ascii=False,
+                                         separators=(",", ":")))
+    return True
+
+
+def load_log(db) -> tuple[dict[int, dict], list[tuple[str, dict[int, float]]]]:
+    """({id: {title, unit, kind}}, [(time, {id: quantity})]) oldest first."""
+    try:
+        data = json.loads(db.get_meta(LOG_META_KEY) or "")
+        items = {int(k): v for k, v in data.get("items", {}).items()}
+        log = [(e["t"], {int(k): float(v) for k, v in e["q"].items()}) for e in data.get("log", [])]
+        return items, log
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}, []
+
+
+def stock_series(log, item_id: int) -> tuple[list[str], list[float]]:
+    """Times and quantities of one resource from the log (only where it was present)."""
+    t = [e[0] for e in log if item_id in e[1]]
+    q = [e[1][item_id] for e in log if item_id in e[1]]
+    return t, q
+
+
+def consumption_series(item: StockItem, uses: list[Use]) -> tuple[list[str], list[float]]:
+    """Cumulative consumption by the growths (dates, running sum in the item's unit; sample database).
+    Growths without a date or whose unit does not fit are left out."""
+    pts: list[tuple[str, float]] = []
+    for u in sorted(uses, key=lambda u: u.date):
+        if not u.date:
+            continue
+        v = to_unit(u.amount, u.what, item.unit) if item.unit else None
+        if v is None and item.kind == "substrate":
+            v = u.amount
+        if v is not None:
+            pts.append((u.date, v))
+    ts, cum, tot = [], [], 0.0
+    for d, v in pts:
+        tot += v
+        ts.append(d)
+        cum.append(tot)
+    return ts, cum
+
+
 def refresh(cfg: dict | None = None, path=None) -> list[StockItem]:
     cfg = cfg or elab.load_config()
     stock = fetch(elab.Client(cfg))
