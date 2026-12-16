@@ -53,7 +53,7 @@ def test_row_layout_same_for_all():
         row = labbook.build_row(tech, [m], "t", note="n", user="U", data=["\\\\srv\\x"], figures=["img.png"],
                                 when=WHEN)
         tr = labbook.row_html(row)
-        parts = ["<strong>t</strong>", "2026-12-03 18:20, U, Auswerteprogramm", "<p>n</p>",
+        parts = ["t</strong>", "2026-12-03 18:20, U, Auswerteprogramm", "<p>n</p>",
                  "<strong>Messparameter</strong>", "<strong>Ergebnisse</strong>", "Daten: \\\\srv\\x · Ref: ap/",
                  '<img src="img.png"']
         pos = [tr.index(p) for p in parts]

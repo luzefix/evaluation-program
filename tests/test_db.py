@@ -224,13 +224,14 @@ def test_location_paragraph(monkeypatch):
     monkeypatch.setattr(c, "_request", lambda m, p, data=None, ct=None: sent.append(__import__("json").loads(data)))
     para = elab.location_html(r"\\srv\share\CIO\CIO9", r"\\srv\share\CIO\CIO_overview.csv", r"G:\CIO\CIO9")
     assert c.update_location("experiments", 1, para)
-    assert sent[0]["body"].startswith("<p><strong>Data location (Evaluation Program):</strong>")
+    assert sent[0]["body"].startswith("<h2>Übersicht</h2>")                  # head block (LABBOOK_STYLE 2.1)
+    assert "<strong>Datenablage:</strong>" in sent[0]["body"]
     assert sent[0]["body"].endswith("<p>old text</p>")
     body["body"] = sent[0]["body"]
     assert not c.update_location("experiments", 1, para)                      # unchanged: no write
     para2 = elab.location_html(r"\\srv\share\CIO\CIO9b")
     assert c.update_location("experiments", 1, para2)
-    assert sent[1]["body"].count("Data location") == 1 and "CIO9b" in sent[1]["body"]
+    assert sent[1]["body"].count("Datenablage") == 1 and "CIO9b" in sent[1]["body"]
     assert sent[1]["body"].endswith("<p>old text</p>")
 
 

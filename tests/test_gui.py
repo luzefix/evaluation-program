@@ -37,6 +37,8 @@ def window(tmp_path_factory):
                 widgets_mod, db_widgets, lockin_fit_tab, relaxation_tab, fsweep_tab, hall_fit_panel,
                 induction_panel, tem_tab):
         mod.show_error = raiser
+    from evalprog.gui import substrate_prompt
+    substrate_prompt.ask_new_sample = lambda *a, **k: ""      # modal question, nobody answers in a test
     app = QApplication.instance() or QApplication([])
     w = MainWindow()
     w.show()
@@ -67,7 +69,10 @@ def test_xrd_tab(window, tmp_path):
     tab.chk_fextra.setChecked(True)
     tab.on_fit_film()
     assert tab.film_peaks
-    assert tab.results_frame().shape[0] == 5
+    df = tab.results_frame()
+    # the automatic peak search already found the film peaks; the manual fit replaces (002), no duplicate
+    assert (df["type"] == "substrate").sum() == 4
+    assert (df[df["type"] == "film"]["hkl"] == "(0 0 2)").sum() == 1
 
 
 def test_rsm_tab(window, tmp_path):
@@ -718,6 +723,7 @@ def test_xrd_fringe_panel(window, tmp_path, monkeypatch):
         raise AssertionError(f"{title}: {exc}")
     monkeypatch.setattr(xrd_fringe_panel, "show_error", raiser)
     tab = window.xrd
+    tab.chk_autorun.setChecked(False)          # a pure fringe scan: no automatic substrate / peak search
     x, y = F.synth_laue_scan(c=3.95, n_cells=40, l=2)
     p = tmp_path / "laue.xy"
     write_xy(p, x, y)
@@ -831,6 +837,7 @@ def test_resources_tab(window):
     tab.client_factory = lambda: fc
     tab.auto_allowed = True
     tab.chk_auto.setChecked(True)
+    R.set_substrate_choice(db, "RES1", R.SUB_YES)        # answered 'Yes' to the substrate question
     tab.book_now(ask=False)
     t0 = time.time()
     while tab._booking and time.time() - t0 < 10:

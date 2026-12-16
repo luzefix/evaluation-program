@@ -521,8 +521,13 @@ class XRDTab(QWidget):
         except Exception as exc:
             show_error(self, "Film fit failed", exc)
             return
-        self.film_peaks.append({"peak": peak, "raw_center": raw, "model": self.cb_fmodel.currentText(),
-                                "fit": fr})
+        entry = {"peak": peak, "raw_center": raw, "model": self.cb_fmodel.currentText(), "fit": fr}
+        same = next((i for i, fp in enumerate(self.film_peaks)           # refit of a peak already found:
+                     if fp["peak"].phase == peak.phase and fp["peak"].hkl_label == peak.hkl_label), None)
+        if same is None:                                                 # replace it, do not duplicate
+            self.film_peaks.append(entry)
+        else:
+            self.film_peaks[same] = entry
         self.last_fit = fr
         self.log(f"Film peak {peak.phase} {peak.hkl_label}: 2θ = {peak.two_theta:.4f}°, FWHM = {peak.fwhm:.3f}°, "
                  f"d = {peak.d:.5f} Å, c = {peak.lattice:.4f} Å, R_wp = {fr.r_wp:.3f}")

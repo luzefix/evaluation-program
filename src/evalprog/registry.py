@@ -62,6 +62,7 @@ METHODS: list[Method] = [
     Method("plan", "Planer", "Lab", "both", "plan_tab", "PlanTab"),
     Method("todos", "To-dos", "Lab", "both", "todo_tab", "TodoTab"),
     Method("resources", "Resources", "Lab", "both", "resources_tab", "ResourcesTab"),
+    Method("crystal", "Crystal growth", "Lab", "crystal", "crystal_growth_tab", "CrystalGrowthTab"),
 ]
 
 BY_KEY = {m.key: m for m in METHODS}
