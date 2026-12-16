@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QPushButton, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QPushButton, QSlider, QVBoxLayout, QWidget
 
 from evalprog.core import harmonics as hh
 from evalprog.core import induction as ind
@@ -68,6 +68,19 @@ class InductionPanel(QWidget):
         b_ref.clicked.connect(self.on_ref)
         b_zero = QPushButton("Reset φ, C")
         b_zero.clicked.connect(lambda: (self.sp_phi.setValue(0), self.sp_C.setValue(0)))
+        self.chk_nhe = QCheckBox("Subtract normal Hall effect (NHE)")
+        self.chk_nhe.setToolTip("Linear slope R0·B of the antisymmetric part for |B| ≥ B_min, subtracted from "
+                                "raw and antisym of R, Im Z and L (sym unchanged).")
+        self.sp_nhe = spin(3.0, 0.1, 100, 2, 0.5, " T")
+        self.cb_nhe_model = combo(["R0·B", "R0·B + A·sgn(B)"])
+        for w in (self.chk_nhe,):
+            w.toggled.connect(self._later)
+        self.sp_nhe.valueChanged.connect(self._later)
+        self.cb_nhe_model.currentIndexChanged.connect(self._later)
+        b_all = QPushButton("Apply to all sweeps")
+        b_all.setToolTip("Use the current φ, C and NHE settings for all evaluated sweeps "
+                         "(they then show up in the Comparison).")
+        b_all.clicked.connect(self.on_all)
         b_save = QPushButton("Save CSV + PNG")
         b_save.clicked.connect(self.on_save)
 
@@ -77,6 +90,7 @@ class InductionPanel(QWidget):
         v.addWidget(hbox("φ", self.sl_phi, self.sp_phi))
         v.addWidget(hbox("C parallel", self.sl_C, self.sp_C, "max", self.sp_cmax))
         v.addWidget(hbox("Reference range", self.sp_ref_lo, "…", self.sp_ref_hi, b_ref, b_zero, b_save))
+        v.addWidget(hbox(self.chk_nhe, "Fit for |B| ≥", self.sp_nhe, "Model", self.cb_nhe_model, b_all))
         v.addWidget(info_label(
             "Z = (ReZ + i·ImZ 1st harmonic) / I;  Z_c = [1/Z − iωC]⁻¹·exp(−iφ);  R = Re Z_c,  L = Im Z_c / ω "
             "(inductive = positive Im). The correction is applied to the raw up/down sweeps, then "
@@ -107,6 +121,16 @@ class InductionPanel(QWidget):
 
     def C_F(self) -> float:
         return self.sp_C.value() * 1e-9
+
+    def nhe(self):
+        """(B_min in T or None, model key)."""
+        return (self.sp_nhe.value() if self.chk_nhe.isChecked() else None,
+                "sat" if self.cb_nhe_model.currentIndex() else "lin")
+
+    def _settings(self, f=None) -> dict:
+        b, m = self.nhe()
+        return {"phi": self.phi(), "C_F": self.C_F(), "f": f or (self.sp_f.value() or None),
+                "nhe_bmin": b, "nhe_model": m}
 
     def _ref(self):
         lo, hi = self.sp_ref_lo.value(), self.sp_ref_hi.value()
@@ -147,7 +171,8 @@ class InductionPanel(QWidget):
         res = self._res()
         if res is None:
             raise ValueError("Run the evaluation first and choose a sweep.")
-        return res, ind.corrected(res, self.phi(), self.C_F(), self.sp_f.value() or None)
+        b, m = self.nhe()
+        return res, ind.corrected(res, self.phi(), self.C_F(), self.sp_f.value() or None, b, m)
 
     def redraw(self):
         fig = self.plot.figure
@@ -161,10 +186,13 @@ class InductionPanel(QWidget):
             self.plot.draw()
             return
         self._df = df
+        res.induction = self._settings()        # the Comparison uses the last shown settings
         with hh.MPL_LOCK:
             ind.plot_induction(fig, df, self._comp(),
                                f"{res.path.stem}: f = {df.attrs['f_Hz']:.6g} Hz, φ = {self.phi():.2f}°, "
-                               f"C = {self.sp_C.value():.4g} nF", self._ref())
+                               f"C = {self.sp_C.value():.4g} nF" + (f", NHE |B| ≥ {self.nhe()[0]:g} T"
+                                                                    if self.nhe()[0] else ""),
+                               self._ref(), self.nhe()[0])
         self.plot.draw()
 
     # ------------------------------------------------------------ actions
@@ -184,6 +212,15 @@ class InductionPanel(QWidget):
         self.sp_phi.setValue(phi)
         self.tab.log(f"Inductance {res.path.name}: φ from reference {ref[0]:g} … {ref[1]:g} T "
                      f"(C = {self.sp_C.value():.4g} nF): {phi:.3f}°")
+
+    def on_all(self):
+        n = 0
+        for r in self.tab.sweeps.values():
+            r.induction = self._settings()
+            n += 1
+        self.tab.log(f"Inductance: φ = {self.phi():.3f}°, C = {self.sp_C.value():.4g} nF"
+                     + (f", NHE |B| ≥ {self.nhe()[0]:g} T" if self.nhe()[0] else "")
+                     + f" set for {n} sweep(s) – signals 'Ind …' in the Comparison.")
 
     def on_save(self):
         try:

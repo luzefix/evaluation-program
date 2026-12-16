@@ -245,6 +245,7 @@ class FileResult:
     steps: "FileResult | None" = None   # averaged steps of the same measurement (lock-in program)
     is_steps: bool = False               # this result itself consists of averaged steps
     orientation: "Orientation | None" = None
+    induction: dict = field(default_factory=dict)   # phase / C / NHE settings of the Inductance tab
 
     @property
     def tag(self) -> str:
@@ -703,7 +704,30 @@ def unit_scale(res: FileResult, quantity: str):
     return res.rho_factor * RHO_OHM_M_TO_UOHM_CM / res.current_A, "µΩ cm"
 
 
+# phase-corrected impedance of the Inductance tab as signals of the comparison
+IND_COLS = {"Ind R [Ohm]": "R [Ohm]", "Ind ImZ [Ohm]": "ImZ [Ohm]", "Ind L [H]": "L [H]"}
+
+
+def _ind_curve(res: FileResult, col: str, comp: str):
+    from . import induction as ind          # late: induction imports this module
+    p = res.induction
+    if not p:
+        raise ValueError("no phase correction set (Inductance tab: choose this sweep, set φ / C, "
+                         "or 'Apply to all sweeps')")
+    if comp == "hall":
+        raise ValueError("choose raw / sym / antisym (the NHE subtraction is set in the Inductance tab)")
+    df = ind.corrected(res, p["phi"], p["C_F"], p.get("f"), p.get("nhe_bmin"), p.get("nhe_model", "lin"))
+    q = IND_COLS[col]
+    key = f"{q}_{comp}"
+    if key not in df.columns:
+        raise ValueError(f"{comp} not available (down / up branches do not pair)")
+    return (df[FIELD_COL].to_numpy(float), df[BRANCH].to_numpy(), df[key].to_numpy(float),
+            "H" if q.startswith("L") else "Ω")
+
+
 def get_curve(res: FileResult, col: str, comp: str, quantity: str):
+    if col in IND_COLS:
+        return _ind_curve(res, col, comp)
     v = res.vloop
     B = v[FIELD_COL].to_numpy(float)
     br = v[BRANCH].to_numpy()
