@@ -259,6 +259,28 @@ def read_table(path, t_col=None, r_cols=None) -> RTData:
                   source="table", table=df)
 
 
+def read_zi_setup(path, setups, delay: bool = True, log=print) -> RTData:
+    """Lock-in program file with a user-chosen setup per lock-in (``zi_lockin.RTSetup``):
+    one channel per lock-in, R = Re(V/I) of the chosen demodulators, as rho in µOhm cm if the
+    dimensions are given."""
+    from .. import zi_lockin
+    path = Path(path)
+    r = zi_lockin.rt_resistivity(path, setups, delay=delay, log=log)
+    df = r["df"]
+    chans = [Channel(n, np.asarray(v, float), unit, kind) for n, v, unit, kind in r["channels"]
+             if np.isfinite(v).sum() >= 3]
+    if not chans:
+        raise ValueError("No data for the chosen demodulators")
+    meta = r["meta"]
+    return RTData(path=path, temperature=df["T_K"].to_numpy(float), channels=chans,
+                  time=df["time"].to_numpy(float) if "time" in df else None,
+                  field_oe=df["H_T"].to_numpy(float) * zi_lockin.OE_PER_T if "H_T" in df else None,
+                  source="Lock-in program (ZI), chosen demodulators",
+                  meta={"mode": meta.get("mode", ""), "sequence": meta.get("sequence_name", ""),
+                        "filter_delay": r.get("filter_delay", "")},
+                  table=df)
+
+
 def read_zi(path, delay: bool = True, log=print) -> RTData:
     """File of the Python lock-in program (see module doc). ``delay``: correct the lock-in
     filter delay n·tau of the continuous ramp (see ``zi_lockin.correct_delay``)."""
@@ -290,11 +312,15 @@ def read_zi(path, delay: bool = True, log=print) -> RTData:
                   table=df)
 
 
-def load_rt(path, delay: bool = True, log=print) -> RTData:
-    """Detect the format and read the file. ``delay``: lock-in program files only, see read_zi."""
+def load_rt(path, delay: bool = True, log=print, setups=None) -> RTData:
+    """Detect the format and read the file. ``delay``: lock-in program files only, see read_zi.
+    ``setups``: lock-in program files only – list of ``zi_lockin.RTSetup`` (chosen demodulators and
+    geometry, see read_zi_setup); None = the R/rho columns the program computed."""
     path = Path(path)
     from .. import zi_lockin
     if zi_lockin.is_zi_file(path):
+        if setups:
+            return read_zi_setup(path, setups, delay=delay, log=log)
         return read_zi(path, delay=delay, log=log)
     head = path.read_text(encoding="latin-1", errors="ignore")[:20000]
     if "[Data]" in head:

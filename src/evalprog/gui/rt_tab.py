@@ -36,6 +36,7 @@ class RTTab(QWidget):
         self.datasets = []     # list of RTData
         self.results = []      # summary rows
         self.marker = None
+        self.ask_zi_setup = True    # lock-in program files: ask for demodulators / geometry (False: tests)
         self._build()
 
     def _build(self):
@@ -234,12 +235,26 @@ class RTTab(QWidget):
         for p in paths:
             self.add_file(p)
 
+    @staticmethod
+    def _is_zi(path) -> bool:
+        from evalprog.core import zi_lockin
+        return zi_lockin.is_zi_file(path)
+
     def add_file(self, path):
         if any(str(d.path) == str(path) for d in self.datasets):
             self.log(f"Already loaded: {Path(path).name}")
             return
+        setups = None
+        if self.ask_zi_setup and self._is_zi(path):
+            from .zi_setup_dialog import ZISetupDialog
+            dlg = ZISetupDialog(path, self)
+            if dlg.exec() != ZISetupDialog.Accepted:
+                self.log(f"Skipped {Path(path).name}")
+                return
+            dlg.remember()
+            setups = dlg.setups()
         try:
-            d = load_rt(path, delay=self.chk_delay.isChecked(), log=self.log)
+            d = load_rt(path, delay=self.chk_delay.isChecked(), log=self.log, setups=setups)
         except Exception as exc:
             show_error(self, "Could not read file", exc, path=path)
             return
