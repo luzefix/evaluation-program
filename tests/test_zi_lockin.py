@@ -121,3 +121,25 @@ def test_steps_file_detection_and_attach(tmp_path):
     fig2 = Figure()
     hh.plot_rh(fig2, res, [1], "theta", show="steps", errorbars=True)
     assert len(fig2.axes[0].collections) >= 1
+
+
+def test_rt_setup_resistivity(zi_files):
+    """Chosen demodulators -> rho in µOhm cm; MR uses w t / L, Hall uses t."""
+    df, h5, _ = zi_files
+    setups = zi_lockin.default_rt_setups(h5)
+    assert [s.measurement for s in setups] == ["MR", "Hall"]
+    assert setups[0].voltage == "DEV1_d0" and setups[1].current == "DEV1_d3"
+    setups[0].thickness_nm, setups[0].width_um, setups[0].length_um = 50.0, 100.0, 500.0
+    setups[1].thickness_nm = 50.0
+    d = load_rt(h5, delay=False, setups=setups, log=lambda *a: None)
+    assert len(d.channels) == 2
+    mr, hall = d.channels
+    assert mr.unit == "uOhm cm" and "ρxx" in mr.name and "ρxy" in hall.name
+    good = df[df["phase"].isin((1, 3))]
+    R0 = 48.0 * (1 + 0.01 * good["H_T"].to_numpy() ** 2)
+    k = 100e-6 * 50e-9 / 500e-6 * 1e8
+    assert np.allclose(mr.values, R0 * k, rtol=1e-3)
+    # missing dimensions: falls back to R in Ohm
+    setups[0].thickness_nm = 0.0
+    d = load_rt(h5, delay=False, setups=setups, log=lambda *a: None)
+    assert d.channels[0].unit == "Ohm"

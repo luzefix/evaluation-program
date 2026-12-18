@@ -27,6 +27,7 @@ from evalprog import errlog
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -375,6 +376,133 @@ def rt_channels(path, delay: bool = False, log=print) -> dict:
                     keep &= np.isfinite(df["T_K"].to_numpy(float))
     df = df[keep].reset_index(drop=True)
     return {"df": df, "rcols": rcols, "meta": meta, "filter_delay": delay_text(used)}
+
+
+# ------------------------------------------------------------------ R(T) with chosen demodulators
+# Several lock-ins can sit in one file (e.g. one holds the virtual ground, both drive voltage at
+# different frequencies, the current is measured on demodulators of the grounded lock-in). Per
+# lock-in the user chooses the voltage and the current demodulator and the sample geometry.
+MEASUREMENTS = ("MR", "Hall")
+RHO_UOHM_CM = 1e8           # Ohm m -> µOhm cm
+
+
+@dataclass
+class RTSetup:
+    """One lock-in -> one R(T) channel. ``voltage``/``current``: channel keys '<SERIAL>_d<k>'."""
+    serial: str
+    label: str = ""
+    enabled: bool = True
+    measurement: str = "MR"         # 'MR': rho_xx = R w t / L;  'Hall': rho_xy = R t
+    voltage: str = ""
+    current: str = ""
+    thickness_nm: float = 0.0
+    width_um: float = 0.0
+    length_um: float = 0.0          # distance between the voltage contacts (MR only)
+
+    def factor_ohm_m(self) -> float:
+        """k with rho [Ohm m] = R [Ohm] * k; raises ValueError if dimensions are missing."""
+        t = self.thickness_nm * 1e-9
+        if t <= 0:
+            raise ValueError("thickness must be > 0")
+        if self.measurement == "Hall":      # transverse voltage: rho_xy = R_xy * t
+            return t
+        if self.width_um <= 0 or self.length_um <= 0:
+            raise ValueError("width and contact distance must be > 0")
+        return self.width_um * 1e-6 * t / (self.length_um * 1e-6)
+
+    def title(self) -> str:
+        return f"{self.label or self.serial} {self.measurement}"
+
+
+def demod_keys(path, meta: dict | None = None) -> dict:
+    """{serial: [channel keys '<SERIAL>_d<k>' that have x and y columns]} in file order."""
+    cols = column_names(path)
+    out = {}
+    for c in cols:
+        m = _DEMOD.match(c)
+        if m and f"{m.group(1)}_d{m.group(2)}_y" in cols:
+            out.setdefault(m.group(1), []).append(f"{m.group(1)}_d{int(m.group(2))}")
+    return out
+
+
+def demod_hint(meta: dict, key: str) -> str:
+    """Scalar settings of a demodulator from the file ('lockin_settings'), e.g. 'timeconstant=0.03,
+    order=4'; empty if the file has none."""
+    m = re.match(r"^(DEV\d+)_d(\d+)$", key)
+    lst = ((meta.get("lockin_settings") or {}).get(m.group(1)) or (meta.get("lockin_settings") or {}).get(
+        m.group(1).lower())) if m else None
+    try:
+        v = lst[int(m.group(2))]
+    except Exception:
+        return ""
+    return ", ".join(f"{k}={val:.6g}" if isinstance(val, float) else f"{k}={val}"
+                     for k, val in v.items() if isinstance(val, (int, float, str)) and not isinstance(val, bool))
+
+
+def default_rt_setups(path) -> list:
+    """One setup per lock-in: first voltage demodulator, current demodulator from the file's
+    configuration; role 'xy' (transverse) -> Hall, otherwise MR. Dimensions 0 = unknown."""
+    meta = read_meta(path)
+    out = []
+    for d in devices(path, meta):
+        cur = f"{d['current'][0]}_d{d['current'][1]}" if d["current"] else ""
+        out.append(RTSetup(serial=d["serial"], label=d["label"],
+                           measurement="Hall" if d["role"] == "xy" else "MR",
+                           voltage=f"{d['serial']}_d{d['voltage'][0]}", current=cur))
+    return out
+
+
+def resistance_ohm(vx, vy, ix, iy) -> np.ndarray:
+    """In-phase resistance Re(V/I) with the complex lock-in values V = vx + i vy, I = ix + i iy
+    (the phase of the current is taken out, so a phase offset does not matter)."""
+    vx, vy, ix, iy = (np.asarray(a, float) for a in (vx, vy, ix, iy))
+    den = ix * ix + iy * iy
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(den > 0, (vx * ix + vy * iy) / den, np.nan)
+
+
+def rt_resistivity(path, setups: list, delay: bool = False, log=print) -> dict:
+    """For the R(T) tab: R = Re(V/I) of the chosen demodulators per lock-in and, if the
+    dimensions are given, rho in µOhm cm (MR: rho_xx = R w t / L, Hall: rho_xy = R t).
+    Returns {'df' (T_K, H_T, time), 'channels': [(name, values, unit, kind)], 'meta',
+    'filter_delay'}. ``delay``: filter-delay correction as in ``rt_channels`` – all selected
+    voltage and current demodulators are brought to the same time."""
+    path = Path(path)
+    setups = [s for s in setups if s.enabled]
+    if not setups:
+        raise ValueError("No lock-in selected.")
+    cols = set(column_names(path))
+    cand = {}
+    for s in setups:
+        for k in (s.voltage, s.current):
+            if not k or f"{k}_x" not in cols or f"{k}_y" not in cols:
+                raise ValueError(f"{s.title()}: demodulator '{k or '?'}' is not in the file.")
+            cand[k] = [k + "_x", k + "_y"]
+    meta = read_meta(path)
+    df = read_table(path, ["time", "T_K", "H_T", "phase"] + [c for v in cand.values() for c in v])
+    keep = _keep_rows(df)
+    used = {}
+    if delay:
+        info = filter_info(path)
+        df, used = correct_delay(df, cand, info, log)
+        if used:
+            log(f"  filter delay corrected ({delay_text(used)}; from {info['source']})")
+            if "T_K" in df.columns:
+                keep &= np.isfinite(df["T_K"].to_numpy(float))
+    df = df[keep].reset_index(drop=True)
+    chans = []
+    for s in setups:
+        R = resistance_ohm(df[s.voltage + "_x"], df[s.voltage + "_y"], df[s.current + "_x"], df[s.current + "_y"])
+        tag = f"{s.title()} ({s.voltage.split('_')[-1]}/{s.current.split('_')[-1]})"
+        try:
+            k = s.factor_ohm_m()
+        except ValueError as e:
+            log(f"  {s.title()}: {e} - showing R in Ohm instead of rho")
+            chans.append((f"{tag} R [Ohm]", R, "Ohm", "R"))
+            continue
+        sym = "ρxy" if s.measurement == "Hall" else "ρxx"
+        chans.append((f"{tag} {sym} [µΩcm]", R * k * RHO_UOHM_CM, "uOhm cm", "rho"))
+    return {"df": df, "channels": chans, "meta": meta, "filter_delay": delay_text(used)}
 
 
 # ------------------------------------------------------------------ lock-in filter delay
