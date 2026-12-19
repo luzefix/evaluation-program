@@ -132,6 +132,9 @@ class XRDTab(QWidget):
         self.db = SaveToDB("XRD", self.db_record, self, figure=self._current_figure,
                            main_axes=lambda: self.ax_main,
                            kind=lambda: "XRF" if self.tabs.currentWidget() is self.fringes else None)
+        from .presets import Presets
+        self.presets = Presets(self, substrate=self.cb_sub, orientation=self.cb_orient, phase=self.cb_phase)
+        self.db.sample_hooks.append(self.presets.apply)
         lay.addWidget(self.db.group)
 
         self.plot = PlotWidget(figsize=(9, 7))

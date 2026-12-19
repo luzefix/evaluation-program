@@ -119,6 +119,9 @@ class RSMTab(QWidget):
         self.export = ExportGroup(lambda: output_dir(self.path) if self.path else None, [self.btn_save])
         lay.addWidget(self.export.group)
         self.db = SaveToDB("RSM", self.db_record, self)
+        from .presets import Presets
+        self.presets = Presets(self, substrate=self.cb_sub, orientation=self.cb_orient, phase=self.cb_phase)
+        self.db.sample_hooks.append(self.presets.apply)
         lay.addWidget(self.db.group)
 
         self.plot = PlotWidget(figsize=(9, 8))

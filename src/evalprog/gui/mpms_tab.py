@@ -130,6 +130,9 @@ class MPMSTab(QWidget):
         self.export = ExportGroup(self._out_folder, [self.btn_save_data, self.btn_save_all, self.btn_save_fig])
         lay.addWidget(self.export.group)
         self.db = SaveToDB("MPMS", self.db_record, self, title=self._elab_title, figure=self._current_figure)
+        from .presets import Presets
+        self.presets = Presets(self, thickness=self.sp_t)
+        self.db.sample_hooks.append(self.presets.apply)
         self.ed_name = self.db.ed_sample          # sample name (file names, CSV header)
         lay.addWidget(self.db.group)
 
@@ -259,12 +262,17 @@ class MPMSTab(QWidget):
                  f"{len(segs)} sweep(s): " + ", ".join(s.label for s in segs[:12])
                  + (" …" if len(segs) > 12 else ""))
         self._rebuild_list()
-        if not self.ed_name.text():
-            self.db.set_source(path)
-        if not self.ed_name.text():
-            self.ed_name.setText(Path(path).stem)
+        # the new file becomes the highlighted one; its sample is recognised from the file name or
+        # asked for, never the file name itself
+        di = len(self.datasets) - 1
+        for r in range(self.list.count()):
+            if self.list.item(r).data(Qt.UserRole)[0] == di:
+                self.list.setCurrentRow(r)
+                break
+        self.db.set_source(path)
         if self.sp_mass.value() == 0 and d.sample.mass_mg:
             self.sp_mass.setValue(d.sample.mass_mg)
+        self.auto_evaluate(di)
 
     def on_remove(self, rows):
         """Remove the files of the marked curves."""
@@ -318,6 +326,7 @@ class MPMSTab(QWidget):
             self.redraw()
             return
         d, s = self._item(it)
+        self.db.set_source(d.path)            # sample field follows the highlighted file
         # column selectors: all numeric columns of this file
         for cb, default in ((self.cb_x, AUTO), (self.cb_y, AUTO)):
             old = cb.currentText()
@@ -488,16 +497,54 @@ class MPMSTab(QWidget):
         self.redraw()
 
     # --------------------------------------------------------------- evaluation
-    def _add_results(self, name, rows):
-        """Log ``rows`` = [(key, value, unit)] and keep them for the database record."""
-        self.results = [r for r in self.results if r.label != name]
+    def _add_results(self, name, rows, path=None):
+        """Log ``rows`` = [(key, value, unit)] and keep them for the database record of the file
+        ``path`` (default: the file of the highlighted curve)."""
+        if path is None:
+            it = self.list.currentItem()
+            path = self._item(it)[0].path if it is not None else ""
+        path = str(path)
+        self.results = [(p, r) for p, r in self.results if not (p == path and r.label == name)]
         for k, v, u in rows:
             if v is not None and np.isfinite(v):
-                self.results.append(Result(k, float(v), None, u, name))
+                self.results.append((path, Result(k, float(v), None, u, name)))
                 self.log(f"  {name}: {k} = {v:.5g} {u}")
 
-    def on_loop(self):
-        it = self.list.currentItem()
+    def _fail(self, title, exc, quiet):
+        if quiet:
+            self.log(f"  {title}: {exc}")
+        else:
+            show_error(self, title, exc)
+
+    def auto_evaluate(self, di):
+        """Standard numbers of a newly loaded file without pressing buttons: loop parameters of
+        every M(H) temperature, ordering temperature and Curie-Weiss fit of every M(T) field.
+        Failures only go to the log; the buttons in group 4 redo them with other settings."""
+        done = set()
+        for r in range(self.list.count()):
+            it = self.list.item(r)
+            key = it.data(Qt.UserRole)
+            if key is None or key[0] != di:
+                continue
+            try:
+                d, sg = self._item(it)
+            except Exception:
+                continue
+            if sg is None:
+                continue
+            tag = (sg.kind, round(float(sg.fixed), 3) if np.isfinite(sg.fixed) else None)
+            if tag in done:
+                continue
+            done.add(tag)
+            if sg.kind == "M(H)":
+                self.on_loop(it, quiet=True)
+            elif sg.kind == "M(T)":
+                self.on_tc(it, quiet=True)
+                self.on_cw(it, quiet=True)
+        self.db.auto()
+
+    def on_loop(self, it=None, quiet=False):
+        it = it or self.list.currentItem()
         if it is None:
             return
         d, sg = self._item(it)
@@ -516,17 +563,17 @@ class MPMSTab(QWidget):
                 m = self._background(d, sg, d.columns.get("field"), h, m)
             r = mpa.loop_parameters(h, m, br)
         except ValueError as exc:
-            show_error(self, "Loop parameters", exc)
+            self._fail("Loop parameters", exc, quiet)
             return
         name = sg.label if sg is not None else "M(H)"
         self.log(f"Loop {d.path.name} | {name} (m in emu, H in Oe):")
         self._add_results(name, [("Hc", r.hc, "Oe"), ("Hc+", r.hc_plus, "Oe"), ("Hc-", r.hc_minus, "Oe"),
                                  ("H_EB", r.h_exchange_bias, "Oe"), ("Mr+", r.mr_plus, "emu"),
                                  ("Mr-", r.mr_minus, "emu"), ("Ms", r.ms, "emu"),
-                                 ("Mr/Ms", r.squareness, "")])
+                                 ("Mr/Ms", r.squareness, "")], d.path)
 
-    def on_cw(self):
-        it = self.list.currentItem()
+    def on_cw(self, it=None, quiet=False):
+        it = it or self.list.currentItem()
         if it is None:
             return
         try:
@@ -538,7 +585,7 @@ class MPMSTab(QWidget):
             r = mpa.curie_weiss_fit(c["x"], chi, (self.sp_cw_tmin.value(), self.sp_cw_tmax.value()),
                                     self.chk_cw_chi0.isChecked())
         except (ValueError, RuntimeError) as exc:
-            show_error(self, "Curie–Weiss", exc)
+            self._fail("Curie–Weiss", exc, quiet)
             return
         name = sg.label
         self.log(f"Curie-Weiss {d.path.name} | {name}: χ = {c['y_label']}/Oe, T {r.t_range[0]:.1f}…{r.t_range[1]:.1f} K, "
@@ -546,10 +593,10 @@ class MPMSTab(QWidget):
         rows = [("C", r.C, ""), ("theta_CW", r.theta, "K"), ("chi0", r.chi0, "")]
         if c["y_label"] == "M (µB/f.u.)" and r.C > 0:
             rows.append(("mu_eff", float(np.sqrt(8 * r.C * NA_MU_B)), "muB/f.u."))
-        self._add_results("CW " + name, rows)
+        self._add_results("CW " + name, rows, d.path)
 
-    def on_tc(self):
-        it = self.list.currentItem()
+    def on_tc(self, it=None, quiet=False):
+        it = it or self.list.currentItem()
         if it is None:
             return
         try:
@@ -573,12 +620,13 @@ class MPMSTab(QWidget):
             r = mpa.transition_temperature(c["x"], c["y"], self.sp_tc_win.value(),
                                            zfc if (zfc and fc) else None, fc if (zfc and fc) else None)
         except ValueError as exc:
-            show_error(self, "T_C", exc)
+            self._fail("T_C", exc, quiet)
             return
         self.log(f"Ordering temperature {d.path.name} | {sg.label} ({c['y_label']}):")
         self._add_results("Tc " + sg.label, [("Tc (inflection)", r.tc_inflection, "K"),
                                              ("Tc (tangent)", r.tc_extrapolated, "K"),
-                                             ("T_irr", r.t_irr, "K"), ("T_ZFC max", r.t_peak_zfc, "K")])
+                                             ("T_irr", r.t_irr, "K"), ("T_ZFC max", r.t_peak_zfc, "K")],
+                          d.path)
 
     # --------------------------------------------------------------- plot
     def redraw(self):
@@ -715,7 +763,7 @@ class MPMSTab(QWidget):
                 except ValueError:
                     pass
         kinds = sorted({s.kind for s in segs if s.kind != "M(t)"}) or ["MPMS"]
-        res = [Result("measurement", " + ".join(kinds)), *self.results,
+        res = [Result("measurement", " + ".join(kinds)), *[r for p, r in self.results if p == str(d.path)],
                Result("segments", "; ".join(s.label for s in segs) if segs else "whole file")]
         si = d.sample
         settings = {"option": d.option, "app": d.app, "moment column": d.columns.get("moment"),

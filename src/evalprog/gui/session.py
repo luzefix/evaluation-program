@@ -19,21 +19,11 @@ def _uniq(it):
     return list(dict.fromkeys(str(p) for p in it if p))
 
 
-# name -> (window attribute, function giving the file paths of the tab, function loading one file into it)
-_SPEC = {
-    "xrd": ("xrd", lambda t: _uniq(e["scan"].path for e in t.entries), lambda t: t.load),
-    "rocking": ("rocking", lambda t: _uniq(e["scan"].path for e in t.entries), lambda t: (lambda p: t.add_files([p]))),
-    "rsm": ("rsm", lambda t: _uniq(e["path"] for e in t.entries), lambda t: t.load),
-    "rt": ("rt", lambda t: _uniq(d.path for d in t.datasets), lambda t: t.add_file),
-    "harmonics": ("harmonics", lambda t: _uniq(t.files), lambda t: (lambda p: t.add_files([p]))),
-    "mpms": ("mpms", lambda t: _uniq(d.path for d, _ in t.datasets), lambda t: t.add_file),
-    "afm": ("afm", lambda t: _uniq(f.path for f in t.images), lambda t: t.load),
-    "tem": ("tem", lambda t: _uniq(f.path for f in t.files), lambda t: t.load),
-    "ebsd": ("ebsd", lambda t: _uniq(m.path for m in t.maps), lambda t: t.load),
-    "noise": ("noise", lambda t: _uniq(nf.path for nf in t.files), lambda t: t.add_file),
-    "relaxation": ("relaxation", lambda t: _uniq(t.files), lambda t: t.add_file),
-    "fsweep": ("fsweep", lambda t: _uniq(t.files), lambda t: t.add_file),
-}
+# name -> (window attribute, function giving the file paths of the tab, function loading one file
+# into it); built from the one import table of loading.py, so every tab with files is in a session
+from .loading import IMPORTERS, add_to_tab  # noqa: E402
+
+_SPEC = {k: (i.attr, i.paths, (lambda t: (lambda p: add_to_tab(t, [p])))) for k, i in IMPORTERS.items()}
 
 
 def _tabs(w, build=()):
@@ -62,15 +52,12 @@ def restore(w, data: dict) -> list:
     """Load the files of a session; returns messages for files that failed."""
     problems = []
     files = data.get("files", {})
-    for name, (_t, _p, load) in _tabs(w, build=tuple(n for n in files if files[n])).items():
-        for p in data.get("files", {}).get(name, []):
-            if not Path(p).exists():
-                problems.append(f"{name}: {p} not found")
-                continue
-            try:
-                load(p)
-            except Exception as exc:       # keep loading the rest
-                problems.append(f"{name}: {Path(p).name}: {exc}")
+    from .loading import import_files
+    for name in [n for n in files if files[n] and n in _SPEC]:
+        try:                               # all files of a tab at once, as 'Add files …' does
+            problems += [f"{name}: {m}" for m in import_files(w, name, files[name], show=False, remember=False)]
+        except Exception as exc:           # keep loading the rest
+            problems.append(f"{name}: {exc}")
     if isinstance(data.get("tab"), int) and 0 <= data["tab"] < w.tabs.count():
         w.tabs.setCurrentIndex(data["tab"])
     return problems

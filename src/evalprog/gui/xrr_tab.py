@@ -286,8 +286,8 @@ class XRRTab(QWidget):
             self.log(f"Loaded {Path(p).name}: 2θ {s.two_theta.min():.3g} … {s.two_theta.max():.3g}°, "
                      f"λ = {s.wavelength:.5g} Å")
         if self.scans:
-            if self.files.list.currentRow() < 0:
-                self.files.list.setCurrentRow(len(self.scans) - 1)
+            # the last added scan becomes the highlighted one (fit, plot and sample follow it)
+            self.files.list.setCurrentRow(len(self.scans) - 1)
             self.db.set_source(self.scans[self.files.list.currentRow()].path)
         self._cmp_items()
 

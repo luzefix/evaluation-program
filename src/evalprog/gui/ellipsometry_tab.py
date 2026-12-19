@@ -153,6 +153,7 @@ class EllipsometryTab(QWidget):
         self.cb_c_what.currentIndexChanged.connect(self.cmp.replot)
         self.views.addTab(self.cmp, "Comparison")
         self.layer_panel = LayerModelPanel(self)
+        self.db = self.layer_panel.db           # same name as in every other tab (loading.py, open from DB)
         self.views.addTab(self.layer_panel, "Layer model")
         split = QSplitter(Qt.Horizontal)
         split.addWidget(panel)

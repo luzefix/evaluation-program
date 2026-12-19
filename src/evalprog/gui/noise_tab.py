@@ -187,8 +187,6 @@ class NoiseTab(QWidget):
                            multi=True, key="noise_dir")
         for p in paths:
             self.add_file(p)
-        if self.files and not self.db.sample():
-            self.db.set_source(self.files[0].path)
 
     def add_file(self, path):
         if len(self.files) >= MAX_FILES:
@@ -207,6 +205,7 @@ class NoiseTab(QWidget):
         self.log(f"Loaded {nf.describe()} ({nf.size_bytes / 1e6:.0f} MB, {ch.duration:.0f} s, "
                  f"channels {', '.join(nf.channels)})")
         self._refresh_files()
+        self.db.set_source(nf.path)       # also for drag & drop, sessions and 'open from database'
         if not self.spectra:
             self.plot.hint("Files loaded – press  ▶ Compute spectra  to calculate the noise spectra.")
 

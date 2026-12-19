@@ -37,6 +37,41 @@ def _pick(mapping: dict, label: str, default: str) -> str:
 _form, _pair = form, pair
 
 
+def _standard_numbers(r, up, B, have: set) -> list:
+    """Key numbers of a field sweep without any fit: MR = (R(B_max) − R(0)) / R(0) and R(0) of the
+    first harmonic (longitudinal sweeps), slope dRxy/dB of the antisymmetric part (Hall sweeps)."""
+    cols = [c for c in r.value_cols if hh.harmonic_of(c) == 1] or list(r.value_cols)
+    if not cols or B.size < 5:
+        return []
+    pref = [c for c in cols if hh.short_name(c).lower().startswith(("rez", "re ", "re_", "x", "r "))]
+    col = (pref or cols)[0]
+    name = hh.short_name(col)
+    out = []
+    try:
+        absb = np.abs(B)
+        if str(r.geometry).lower() == "xy":
+            if "dRxy/dB" not in have:
+                y = up[f"{col}_antisym"].to_numpy(float)
+                ok = np.isfinite(B) & np.isfinite(y)
+                if ok.sum() >= 5:
+                    out.append(Result("dRxy/dB", float(np.polyfit(B[ok], y[ok], 1)[0]), None,
+                                      f"{r.unit}/T", name))
+        else:
+            y = up[f"{col}_sym"].to_numpy(float)
+            ok = np.isfinite(B) & np.isfinite(y)
+            B_, y_ = absb[ok], y[ok]
+            if B_.size >= 5:
+                r0 = float(np.mean(y_[B_ <= B_.min() + 1e-3 * max(B_.max(), 1e-9)]))
+                rmax = float(np.mean(y_[B_ >= 0.98 * B_.max()]))
+                out.append(Result("R(0)", r0, None, r.unit, name))
+                if r0:
+                    out.append(Result("MR", (rmax - r0) / abs(r0) * 100.0, None, "%",
+                                      f"{name}, {B_.max():.3g} T"))
+    except Exception:
+        return []
+    return out
+
+
 def _legend_menu(button, on_change, fields=None):
     """Checkable menu 'Legend text' on a QToolButton. Returns (actions per field, action 'common')."""
     return legend_menu(button, on_change, fields or hh.LEGEND_FIELDS)
@@ -125,6 +160,9 @@ class HarmonicsTab(QWidget):
         lay.addWidget(b_out)
         self.db = SaveToDB("R(H)", self.db_record, self, figure=self._current_figure, title=self.series_title,
                            kind=self._export_kind)
+        from .presets import Presets
+        self.presets = Presets(self, thickness=self.sp_t, nm_per_unit=1000.0)
+        self.db.sample_hooks.append(self.presets.apply)
         self.db.btn.setText("Save all evaluated curves to database")
 
         right = QSplitter(Qt.Vertical)
@@ -906,8 +944,11 @@ class HarmonicsTab(QWidget):
                 self.file_list.addItem(p.name)
         self._drop_duplicate_files()
         self._refresh_orient()
-        if paths and not self.db.sample():
-            self.db.set_source(paths[0])
+        # every file gets its own sample (recognised now, asked on evaluation if unknown); the
+        # field shows the sample of the last added file
+        for p in paths:
+            if p in self.files:
+                self.db.set_source(p)
 
     def _drop_duplicate_files(self):
         """The lock-in program writes <name>.h5, a CSV copy <name>.csv and the averaged steps
@@ -962,6 +1003,7 @@ class HarmonicsTab(QWidget):
                     res.append(Result(key, v, None, unit.rstrip("]"), hh.short_name(col)))
             up = r.loop[r.loop[hh.BRANCH] == "up"]
             B = up[hh.FIELD_COL].to_numpy(float) / hh.OE_PER_T
+            res += _standard_numbers(r, up, B, {x.key for x in res})
             curves = []
             for col in r.value_cols:
                 name = hh.short_name(col)

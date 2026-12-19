@@ -270,11 +270,11 @@ class LockinFitTab(QWidget):
                     new.append(s)
                     self.log(f"Loaded {s.describe()}")
             if new:
-                first = not self.db.sample()
-                self._refresh_list(select=new[0])
+                for s in dict.fromkeys(str(s.path) for s in new):
+                    self.db.set_source(s)         # each file its own sample (asked if unknown)
+                self._refresh_list(select=new[-1])     # the last added series becomes the highlighted one
                 self.on_loaded(new)
-                if first:
-                    self.db.set_source(new[0].path)
+                self.db.set_source(new[-1].path)
             self._next_load()
 
         run_async(self, _load_job, done, buttons=(self.filegrp.b_add,))
@@ -351,6 +351,8 @@ class LockinFitTab(QWidget):
 
     def _on_current(self, *_):
         s = self.current()
+        if s is not None:
+            self.db.set_source(s.path)        # sample field follows the highlighted series
         if s is not None and s.sid in self.fits:
             self._show_fit(self.fits[s.sid])
         self.redraw()
