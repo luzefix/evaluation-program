@@ -259,6 +259,166 @@ def archive_root(parent=None, ask: bool = True) -> str | None:
     return d or None
 
 
+# techniques whose samples are usually bulk crystals (default sample type of a new sample)
+_CRYSTAL_TECHNIQUES = ("MPMS", "Heat capacity", "EBSD")
+
+
+def default_sample_type(technique: str) -> str:
+    """Sample type proposed for a new sample: crystals for bulk methods or the crystal workspace."""
+    try:
+        from evalprog import profile
+        ws = profile.current().workspace
+    except Exception:
+        ws = "both"
+    if technique in _CRYSTAL_TECHNIQUES or ws == "crystals":
+        return "bulk crystal"
+    return "thin film"
+
+
+def known_sample(name: str) -> str | None:
+    """The database spelling of ``name`` if that sample exists, else None."""
+    if not name:
+        return None
+    low = name.strip().lower()
+    return next((n for n in sample_names() if n.lower() == low), None)
+
+
+def _new_samples_allowed() -> bool:
+    """Scripts and tests may create samples without asking ($EVALPROG_AUTO_NEW_SAMPLE=1)."""
+    import os
+    return os.environ.get("EVALPROG_AUTO_NEW_SAMPLE", "") not in ("", "0")
+
+
+def goto_database(widget, name: str):
+    """Database tab of the main window, filtered to sample ``name``."""
+    w = widget.window() if widget is not None else None
+    tab = getattr(w, "database", None) if w is not None else None
+    if tab is None:
+        return
+    if hasattr(w, "show_tab"):
+        w.show_tab(tab)
+    if hasattr(tab, "show_sample"):
+        tab.show_sample(name)
+
+
+def goto_labbook(parent, name: str):
+    """Opens the elabFTW entry of sample ``name`` in the browser."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    from evalprog.db import elab
+    known = known_sample(name)
+    if not known:
+        QMessageBox.information(parent, "Lab book", "Enter or choose a sample of the database first.")
+        return
+    cfg = elab.load_config()
+    s = current_db().get_sample(known) or {}
+    if not s.get("elab_id") or not cfg.get("url"):
+        QMessageBox.information(parent, "Lab book",
+                                f"No elabFTW entry is known for {known} (or elabFTW is not set up). "
+                                "Sync the database with elabFTW in the Database tab.")
+        return
+    QDesktopServices.openUrl(QUrl(elab.entry_link(cfg, s.get("elab_kind") or "experiments", int(s["elab_id"]))))
+
+
+def _controls_of(tab) -> dict:
+    """Values of the tab's controls (sp_*, cb_*, chk_*), see gui/workflow.py; {} on failure."""
+    try:
+        from .workflow import current_values
+        return {k: v for k, v in current_values(tab).items() if isinstance(v, (bool, int, float, str))}
+    except Exception:
+        return {}
+
+
+def apply_controls(tab, values: dict) -> list[str]:
+    """Sets stored control values on ``tab`` (combo boxes first); returns the ones that failed."""
+    from .common import set_widget_value
+    from .workflow import preset_widgets
+    widgets = preset_widgets(tab)
+    bad = []
+    for k in sorted(values, key=lambda k: not k.startswith("cb_")):
+        w = widgets.get(k)
+        if w is None or not set_widget_value(w, values[k]):
+            bad.append(k)
+    return bad
+
+
+class SampleDialog(QDialog):
+    """Which sample is this file? Asked when the name is not recognised from the file name.
+    A sample that is not in the database yet is only created if 'new sample' is ticked."""
+
+    def __init__(self, parent, technique: str, path: str = "", guess: str = "", stype: str = ""):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QLabel, QVBoxLayout
+        self.setWindowTitle("Which sample?")
+        self.setMinimumWidth(460)
+        v = QVBoxLayout(self)
+        what = f"<b>{Path(path).name}</b>" if path else "this measurement"
+        v.addWidget(QLabel(f"The sample of {what} ({technique}) was not recognised from the file name.<br>"
+                           "Choose an existing sample or enter a new one."))
+        self.cb_name = QComboBox()
+        self.cb_name.setEditable(True)
+        self.cb_name.addItems(sorted(sample_names(), key=str.lower))
+        self.cb_name.setCurrentText(guess)
+        self.cb_name.lineEdit().setPlaceholderText("sample name, e.g. CIO9")
+        comp = QCompleter(sample_names(), self.cb_name)
+        comp.setCaseSensitivity(Qt.CaseInsensitive)
+        comp.setFilterMode(Qt.MatchContains)
+        self.cb_name.setCompleter(comp)
+        self.cb_type = combo(SAMPLE_TYPES)
+        self.cb_type.setCurrentText(stype or default_sample_type(technique))
+        self.chk_new = QCheckBox("create this as a new sample in the database")
+        self.lbl = QLabel("")
+        self.lbl.setWordWrap(True)
+        f = QFormLayout()
+        f.addRow("Sample", self.cb_name)
+        f.addRow("Sample type", self.cb_type)
+        v.addLayout(f)
+        v.addWidget(self.chk_new)
+        v.addWidget(self.lbl)
+        bb = QDialogButtonBox()
+        self.b_ok = bb.addButton("Use this sample", QDialogButtonBox.AcceptRole)
+        bb.addButton("Do not save this file", QDialogButtonBox.RejectRole)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.cb_name.currentTextChanged.connect(self._update)
+        self.chk_new.toggled.connect(self._update)
+        self._update()
+
+    def _update(self, *_):
+        name = self.cb_name.currentText().strip()
+        known = known_sample(name)
+        self.chk_new.setVisible(bool(name) and known is None)
+        self.cb_type.setEnabled(known is None)
+        if known:
+            s = None
+            try:
+                s = current_db().get_sample(known)
+            except Exception:
+                pass
+            if s:
+                self.cb_type.setCurrentText(s.get("sample_type") or self.cb_type.currentText())
+            self.lbl.setText(f"Existing sample <b>{known}</b>: results are added to it.")
+        elif name:
+            self.lbl.setText(f"<span style='color:#b35c00'>'{name}' is not in the database.</span> "
+                             "Tick the box to create it, or pick an existing sample.")
+        else:
+            self.lbl.setText("")
+        self.b_ok.setEnabled(bool(name) and (known is not None or self.chk_new.isChecked()))
+
+    def result_value(self) -> tuple[str, str, bool]:
+        """(name, sample type, new sample?)"""
+        name = self.cb_name.currentText().strip()
+        known = known_sample(name)
+        return (known or name), self.cb_type.currentText(), known is None
+
+
+def ask_sample(parent, technique: str, path: str = "", guess: str = "", stype: str = ""):
+    """Shows :class:`SampleDialog`; returns (name, type, new) or None. Replaced in tests."""
+    d = SampleDialog(parent, technique, path, guess, stype)
+    return d.result_value() if d.exec() == QDialog.Accepted else None
+
+
 class SaveToDB:
     """'Database' group for an analysis tab.
 
@@ -288,6 +448,14 @@ class SaveToDB:
         self.ed_sample.setToolTip("Sample name. Guessed from the file name; correct it if needed.")
         self.ed_sample.editingFinished.connect(self._on_name)
         self.cb_type = combo(SAMPLE_TYPES)
+        self.cb_type.setCurrentText(default_sample_type(technique))
+        self._confirmed_new = set()     # new sample names the user agreed to create (lower case)
+        self._asked = set()             # source files already asked about (no second pop-up)
+        self._source = ""
+        self._ask_timer = QTimer()
+        self._ask_timer.setSingleShot(True)
+        self._ask_timer.setInterval(0)
+        self._ask_timer.timeout.connect(self._ask_now)
         self.ed_note = QLineEdit()
         self.ed_note.setPlaceholderText("optional note")
         self.chk_replace = QCheckBox("overwrite earlier entry of this file")
@@ -315,11 +483,31 @@ class SaveToDB:
         self.chk_loc.setChecked(str(settings().value("archive_write_location", "true")).lower() == "true")
         self.chk_loc.toggled.connect(lambda v: settings().setValue("archive_write_location",
                                                                    "true" if v else "false"))
+        self.btn_go_db = QPushButton("→ Database")
+        self.btn_go_db.setToolTip("Shows all saved measurements of this sample in the Database tab")
+        self.btn_go_db.clicked.connect(self.on_go_database)
+        self.btn_go_lab = QPushButton("→ Lab book")
+        self.btn_go_lab.setToolTip("Opens the elabFTW entry of this sample in the browser")
+        self.btn_go_lab.clicked.connect(self.on_go_labbook)
+        self.badge = info_label("")
+        self.badge.setObjectName("dbBadge")
+        self.badge.setWordWrap(False)
+        # main results of the current evaluation (labbook_config.KEY_RESULTS), shown on top of the bar
+        self.lbl_key = info_label("")
+        self.lbl_key.setObjectName("keyResults")
+        self.lbl_key.setVisible(False)
+        self._key_timer = QTimer()
+        self._key_timer.setSingleShot(True)
+        self._key_timer.setInterval(300)
+        self._key_timer.timeout.connect(self.update_key_results)
         self.lbl = info_label("")
         rows = [("Sample", self.ed_sample)] if self.own_edit else []
         self.group = group("Database", rows + [("Sample type", self.cb_type), ("Note", self.ed_note),
                                                self.chk_auto, self.chk_replace, self.btn, self.btn_arch,
-                                               self.chk_loc, self.btn_elab, self.lbl])
+                                               self.chk_loc, self.btn_elab, self.btn_go_db, self.btn_go_lab,
+                                               self.badge, self.lbl, self.lbl_key])
+        self.ed_sample.textChanged.connect(lambda *_: self._set_badge())
+        self._set_badge()
         BUS.changed.connect(self._refresh_completer)
         self._refresh_completer()
 
@@ -348,19 +536,23 @@ class SaveToDB:
         g.setVerticalSpacing(3)
         col = 0
         for text, w in fields:
-            g.addWidget(QLabel(text), 0, col)
-            g.addWidget(w, 0, col + 1)
+            g.addWidget(QLabel(text), 1, col)
+            g.addWidget(w, 1, col + 1)
             col += 2
+        g.addWidget(self.lbl_key, 0, 0, 1, max(col, 1))
         g.setColumnStretch(col - 1 if col else 0, 1)
         row2 = QHBoxLayout()
-        info = [w for w in others if isinstance(w, QLabel)]
+        others = [w for w in others if w is not self.lbl_key]
+        info = [w for w in others if isinstance(w, QLabel) and w is not self.badge]
+        if self.badge in others:
+            row2.addWidget(self.badge)          # saved / not saved: first thing on the left
         for w in others:
-            if w not in info:
+            if w not in info and w is not self.badge:
                 row2.addWidget(w)
         row2.addStretch(1)
         for w in info:
             row2.addWidget(w)
-        g.addLayout(row2, 1, 0, 1, max(col, 1))
+        g.addLayout(row2, 2, 0, 1, max(col, 1))
         old.hide()
         old.setParent(None)
         self.group = bar
@@ -389,13 +581,69 @@ class SaveToDB:
         return self.ed_sample.text().strip()
 
     def set_source(self, path):
+        """After loading a file: sample name from the file name. If it is not a sample of the
+        database, the user is asked on the first evaluation or save of the file."""
         if not path:
             return
+        self._source = str(path)
         name = guess_sample(path, sample_names())
-        if name:
+        known = known_sample(name)
+        if known:
+            self.ed_sample.setText(known)
+        elif name:
             self.ed_sample.setText(name)
         self._on_name()
         self.lbl.setText("")
+        self._set_badge()      # not recognised: asked on the first evaluation / save (see auto)
+
+    def _ask_now(self):
+        """Pop-up 'Which sample?' for the current source file."""
+        src = self._source
+        if src in self._asked or self._sample_ok(self.sample()):
+            return
+        self._asked.add(src)
+        r = ask_sample(self.parent, self.technique, src, self.sample(), self.cb_type.currentText())
+        if r is None:
+            self.lbl.setText("Not saved to the database: no sample chosen for this file.")
+            self._set_badge()
+            return
+        self._apply_choice(*r)
+        if self.chk_auto.isChecked():
+            self._timer.start()
+
+    def _apply_choice(self, name: str, stype: str, new: bool):
+        self.ed_sample.setText(name)
+        if new:
+            self._confirmed_new.add(name.lower())
+            self.cb_type.setEnabled(True)
+            self.cb_type.setCurrentText(stype)
+        self._on_name()
+        self._set_badge()
+
+    def _sample_ok(self, name: str) -> bool:
+        """May results be saved for ``name``: existing sample, or a new one the user confirmed."""
+        return bool(name) and (known_sample(name) is not None or name.lower() in self._confirmed_new
+                               or _new_samples_allowed())
+
+    def _set_badge(self, saved: str = ""):
+        """Coloured state next to the buttons: saved / not saved / new sample to confirm."""
+        name = self.sample()
+        if saved:
+            txt, col = saved, "#2e7d32"
+        elif not name:
+            txt, col = "● no sample – nothing is saved", "#b35c00"
+        elif not self._sample_ok(name):
+            txt, col = f"● '{name}' is not in the database – press Save to confirm it", "#b35c00"
+        else:
+            txt, col = f"● sample {known_sample(name) or name}" + \
+                ("" if known_sample(name) else " (new)"), "#555555"
+        self.badge.setText(f"<span style='color:{col}'><b>{txt}</b></span>")
+
+    def on_go_database(self):
+        goto_database(self.parent, self.sample())
+
+    def on_go_labbook(self):
+        goto_labbook(self.parent, self.sample())
 
     def on_save(self):
         self._timer.stop()
@@ -403,8 +651,33 @@ class SaveToDB:
 
     def auto(self):
         """Call after every evaluation: saves (debounced) if automatic saving is on."""
+        self._key_timer.start()
+        if not self._sample_ok(self.sample()) and self._source not in self._asked:
+            self._ask_timer.start()          # 'Which sample?' once the evaluation has finished
+            return
         if self.chk_auto.isChecked() and self.sample():
             self._timer.start()
+        else:
+            self._set_badge()
+
+    def update_key_results(self):
+        """'Result: c = 3.950 Å · ε_zz = −0.21 %' from the measurement the tab would save now."""
+        from evalprog.db import labbook
+        try:
+            ms = self.build()
+        except Exception:
+            ms = None
+        ms = [] if ms is None else (ms if isinstance(ms, list) else [ms])
+        lines = []
+        for tech in dict.fromkeys((m.technique or self.technique) for m in ms):
+            try:
+                lines += labbook.key_lines(tech, [m for m in ms if (m.technique or self.technique) == tech])
+            except Exception:
+                pass
+        if len(lines) > 6:
+            lines = lines[:6] + [f"… ({len(lines) - 6} more)"]
+        self.lbl_key.setText("<b>Result:</b>&nbsp; " + " &nbsp;·&nbsp; ".join(lines) if lines else "")
+        self.lbl_key.setVisible(bool(lines))
 
     def attach(self, path, role="export"):
         """Call after writing an evaluated file: stores the entry and the file's path."""
@@ -427,8 +700,17 @@ class SaveToDB:
             else:
                 QMessageBox.information(self.parent, "Save to database", msg)
 
-        if not name:
-            return fail("enter the sample name first.")
+        if not name or not self._sample_ok(name):
+            if silent:
+                self._set_badge()
+                return fail("no sample chosen." if not name else
+                            f"'{name}' is not in the database; press 'Save to database' to confirm it.")
+            r = ask_sample(self.parent, self.technique, self._source, name, self.cb_type.currentText())
+            if r is None:
+                self._set_badge()
+                return
+            self._apply_choice(*r)
+            name = self.sample()
         try:
             ms = self.build()
         except ValueError as exc:
@@ -446,6 +728,9 @@ class SaveToDB:
                 if self.ed_note.text().strip():
                     m.notes = self.ed_note.text().strip()
                 m.files = list(m.files) + list(files)
+                ctl = _controls_of(self.parent)
+                if ctl:     # the tab's controls, to open the evaluation again exactly as saved
+                    m.settings = dict(m.settings or {}, _controls=ctl)
                 db.save_measurement(m, replace=self.chk_replace.isChecked())
         except Exception as exc:
             return fail(str(exc), exc)
@@ -458,9 +743,10 @@ class SaveToDB:
         if getattr(db, "offline", False):
             self.lbl.setText(f"{datetime.now():%H:%M:%S} kept {what} for <b>{name}</b> on this computer: "
                              "the shared database cannot be reached; it is added automatically later.")
+            self._set_badge(f"✔ kept {datetime.now():%H:%M} for {name} (offline)")
         else:
-            self.lbl.setText(f"{datetime.now():%H:%M:%S} saved {what} for <b>{name}</b>"
-                             + (" (new sample)" if new_sample else "") + ".")
+            self.lbl.setText(f"saved {what}" + (" (new sample)" if new_sample else "") + ".")
+            self._set_badge(f"✔ saved {datetime.now():%H:%M} for {name}")
         if new_sample and "film" in self.cb_type.currentText().lower():
             # a new thin-film sample: did it take a substrate from the stock? (asked once per sample)
             from .substrate_prompt import ask_new_sample
@@ -724,3 +1010,43 @@ def file_date(path) -> str | None:
         return datetime.fromtimestamp(Path(path).stat().st_mtime).isoformat(timespec="seconds")
     except (OSError, TypeError, ValueError):
         return None
+
+
+class NavBar:
+    """'Database & lab book' bar of a tab that saves nothing itself (Phase diagram, Planer,
+    Crystal growth): the sample it shows and the links to the Database tab and the lab book."""
+
+    def __init__(self, parent, sample: Callable[[], str]):
+        from PySide6.QtWidgets import QGroupBox, QLabel
+        self.parent, self.sample = parent, sample
+        self.group = QGroupBox("Database && lab book")
+        self.group.setObjectName("dbBar")
+        h = QHBoxLayout(self.group)
+        h.setContentsMargins(8, 4, 8, 4)
+        self.lbl = QLabel("")
+        b_db, b_lab = QPushButton("→ Database"), QPushButton("→ Lab book")
+        b_db.setToolTip("Saved measurements of this sample in the Database tab")
+        b_lab.setToolTip("elabFTW entry of this sample")
+        b_db.clicked.connect(lambda: goto_database(self.parent, self.sample()))
+        b_lab.clicked.connect(lambda: goto_labbook(self.parent, self.sample()))
+        h.addWidget(self.lbl)
+        h.addStretch(1)
+        h.addWidget(b_db)
+        h.addWidget(b_lab)
+        t = QTimer(self.group)
+        t.setInterval(700)
+        t.timeout.connect(self._refresh)
+        t.start()
+        self._refresh()
+
+    def _refresh(self):
+        try:
+            name = self.sample() or ""
+        except Exception:
+            name = ""
+        k = known_sample(name)
+        self.lbl.setText(f"Sample: <b>{k}</b>" if k else
+                         (f"Sample: {name} (not in the database)" if name else "No sample selected"))
+
+    def to_bar(self):
+        return self.group

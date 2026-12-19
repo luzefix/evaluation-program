@@ -126,7 +126,6 @@ class HarmonicsTab(QWidget):
         self.db = SaveToDB("R(H)", self.db_record, self, figure=self._current_figure, title=self.series_title,
                            kind=self._export_kind)
         self.db.btn.setText("Save all evaluated curves to database")
-        lay.addWidget(self.db.group)
 
         right = QSplitter(Qt.Vertical)
         self.tabs = QTabWidget()
@@ -149,9 +148,13 @@ class HarmonicsTab(QWidget):
         right.addWidget(self.log_box)
         right.setSizes([720, 160])
 
-        main = QHBoxLayout(self)
-        main.addWidget(panel)
-        main.addWidget(right, 1)
+        main = QVBoxLayout(self)
+        main.setContentsMargins(8, 6, 8, 6)
+        body = QHBoxLayout()
+        body.addWidget(panel)
+        body.addWidget(right, 1)
+        main.addLayout(body, 1)
+        main.addWidget(self.db.to_bar())        # same 'Database & lab book' bar as the other tabs
         self._load_config()
 
     def _tab(self, controls, plot):

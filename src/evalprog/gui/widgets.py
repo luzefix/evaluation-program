@@ -52,6 +52,12 @@ class PlotWidget(QWidget):
     def draw(self):
         self.canvas.draw_idle()
 
+    def hint(self, text: str):
+        """Empty plot with a short note what to do (e.g. 'press ▶ Compute spectra')."""
+        self.figure.clear()
+        self.figure.text(0.5, 0.5, text, ha="center", va="center", color="0.45", wrap=True)
+        self.draw()
+
 
 class ResultsTable(QTableWidget):
     """Read-only table. ``formats``: optional list of format specs per column

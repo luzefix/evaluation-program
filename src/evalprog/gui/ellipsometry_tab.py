@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPushButton, QSplitter, QTabWidget, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget
 from PySide6.QtCore import Qt
 
 from evalprog.core.ellipsometry import (Setup, Substrate, find_fringes, fit_to_reference,
@@ -158,8 +158,9 @@ class EllipsometryTab(QWidget):
         split.addWidget(panel)
         split.addWidget(self.views)
         split.setStretchFactor(1, 1)
-        box = QHBoxLayout(self)
-        box.addWidget(split)
+        box = QVBoxLayout(self)
+        box.addWidget(split, 1)
+        box.addWidget(self.layer_panel.db.to_bar())     # 'Database & lab book' bar like the other tabs
 
     # ---------------------------------------------------------------- loading
     def on_film(self):
@@ -216,6 +217,7 @@ class EllipsometryTab(QWidget):
             self._add_run(self.film)
         except Exception as e:  # noqa: BLE001
             return show_error(self, "Load film run", e, path=path)
+        self.layer_panel.db.set_source(path)
         self.update_label()
         self.redraw()
 

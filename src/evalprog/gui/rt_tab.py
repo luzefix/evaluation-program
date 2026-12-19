@@ -517,6 +517,11 @@ class RTTab(QWidget):
             details += f"; manual {self.marker:.2f} K"
         row += [rrr_v, rho300, details]
         names = RESULT_NAMES.get(mode) or names
+        # column headers T1…T4/ΔT named after the last analysis (Tc_onset, Tc_mid, …)
+        hdr = list(self.table.columns)
+        for i, n in enumerate(list(names)[:5]):
+            hdr[4 + i] = f"{n} (K)" if n else "–"
+        self.table.setHorizontalHeaderLabels(hdr)
         vals = {n: v for n, v in zip(names, row[4:9]) if n and np.isfinite(v)}
         vals[f"RRR ({self.sp_rrr_hi.value():.0f} K)"] = rrr_v
         vals["rho(300 K)"] = rho300

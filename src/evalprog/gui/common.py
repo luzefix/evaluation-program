@@ -656,7 +656,7 @@ class ComparisonPanel(QWidget):
         return [it.data(Qt.UserRole) for it in self.list.selectedItems()]
 
     def replot(self, *_):
-        if self.last is None or not self.selected():
+        if not self.selected():
             return
         if not self.isVisible():          # hidden sub-tab: redraw when it is shown again
             self._dirty = True
@@ -665,7 +665,7 @@ class ComparisonPanel(QWidget):
 
     def showEvent(self, ev):
         super().showEvent(ev)
-        if self._dirty:
+        if self._dirty or (self.last is None and self.selected()):   # first visit: draw without 'Plot'
             self._dirty = False
             QTimer.singleShot(0, self.replot)
 

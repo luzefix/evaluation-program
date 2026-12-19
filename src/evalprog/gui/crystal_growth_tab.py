@@ -311,9 +311,12 @@ class CrystalGrowthTab(QWidget):
         sp.addWidget(panel)
         sp.addWidget(right)
         sp.setStretchFactor(1, 1)
-        top = QHBoxLayout(self)
+        top = QVBoxLayout(self)
         top.setContentsMargins(0, 0, 0, 0)
-        top.addWidget(sp)
+        top.addWidget(sp, 1)
+        from .db_widgets import NavBar
+        self.nav = NavBar(self, lambda: self.ed_sample.text().strip())
+        top.addWidget(self.nav.to_bar())
         for w in (self.ed_sample, self.ed_notes):
             (w.textChanged).connect(self._changed)
         self.sp_p.valueChanged.connect(self._changed)

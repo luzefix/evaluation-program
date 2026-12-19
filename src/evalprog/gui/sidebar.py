@@ -309,10 +309,11 @@ class Sidebar(QFrame):
         idx = cur.data(self.ROLE_INDEX)
         if idx is None:
             return
-        self._show(cur.data(self.ROLE_VIEW))
+        view = cur.data(self.ROLE_VIEW)      # read now: building a tab can rebuild the list (item deleted)
+        self._show(view)
         if idx != self.tabs.currentIndex():
             self.tabs.setCurrentIndex(int(idx))
-        self.page_changed.emit(cur.data(self.ROLE_VIEW))
+        self.page_changed.emit(view)
 
     def _on_tab(self, index):
         """The tab was changed from code (e.g. 'open in analysis tab'): select its entry; for a
@@ -335,7 +336,9 @@ class Sidebar(QFrame):
             self._last_sub = {}
         prev_inner = self._inner(prev)
         if prev_inner is not None and prev != name:
-            self._last_sub[prev] = prev_inner.tabText(prev_inner.currentIndex())
+            cur_sub = prev_inner.tabText(prev_inner.currentIndex())
+            if cur_sub in VIEWS.get(prev, ("", ()))[1]:      # only a sub-tab of that view (else: endless switching)
+                self._last_sub[prev] = cur_sub
         self._current = name
         if name not in VIEWS:
             return
@@ -376,8 +379,15 @@ class Sidebar(QFrame):
     def _follow(self, tab_name, inner, i):
         """The tab itself jumped to a sub-tab of the other view (e.g. 'Orientation' after loading):
         switch the sidebar to that view."""
-        if i < 0 or inner.isTabVisible(i):
+        if i < 0 or inner.isTabVisible(i) or getattr(self, "_following", False):
             return
+        self._following = True
+        try:
+            self._follow_to(tab_name, inner, i)
+        finally:
+            self._following = False
+
+    def _follow_to(self, tab_name, inner, i):
         sub = inner.tabText(i)
         view = next((v for v, (t, subs) in VIEWS.items() if t == tab_name and sub in subs), None)
         for r in range(self.list.count()):

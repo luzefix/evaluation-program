@@ -11,3 +11,4 @@ import tempfile  # noqa: E402
 
 os.environ["EVALPROG_SETTINGS_DIR"] = tempfile.mkdtemp(prefix="evalprog-settings-")
 os.environ["EVALPROG_PROFILE"] = os.path.join(os.environ["EVALPROG_SETTINGS_DIR"], "profile.json")   # none = all methods
+os.environ["EVALPROG_AUTO_NEW_SAMPLE"] = "1"   # tests save to new samples without the 'Which sample?' pop-up

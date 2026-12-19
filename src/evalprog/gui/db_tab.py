@@ -750,6 +750,14 @@ class DatabaseTab(QWidget):
         df = self.filtered()
         return per_sample(df) if self.per_sample_mode() else df
 
+    def show_sample(self, name: str):
+        """All measurements of one sample (from '→ Database' of an analysis tab)."""
+        self.cb_view.setCurrentIndex(0)
+        self.cb_tech.setCurrentIndex(0)
+        self.cb_stype.setCurrentIndex(0)
+        self.ed_search.setText(name or "")
+        self.refilter()
+
     def refilter(self, *_):
         df = self.filtered()
         nmeas = int(df["id"].notna().sum()) if "id" in df.columns else len(df)

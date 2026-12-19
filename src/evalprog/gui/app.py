@@ -378,7 +378,6 @@ class MainWindow(QMainWindow):
             elif tech in ("R(H)", "R(φ)"):
                 self.harmonics.add_files(paths)
                 tab = self.harmonics
-                tab.on_run()
             elif tech == "R(T)":
                 loaded = {str(d.path) for d in self.rt.datasets}
                 for p in paths:
@@ -389,9 +388,33 @@ class MainWindow(QMainWindow):
                 continue
             tab.db.ed_sample.setText(sample)
             tab.db._on_name()
+            self._restore_controls(tab, rs)
+            if tech in ("R(H)", "R(φ)"):
+                tab.on_run()                 # evaluated with the restored settings
             last = tab
         if last is not None:
             self.show_tab(last)
+
+    def _restore_controls(self, tab, rows):
+        """Settings of the tab as they were when the (last) row was saved: the evaluation opens
+        exactly as stored. Older entries without stored controls keep the current settings."""
+        from .db_widgets import apply_controls
+        mid = next((r.get("id") for r in reversed(rows) if r.get("id") is not None), None)
+        if mid is None:
+            return
+        try:
+            m = current_db().measurement(int(mid))
+        except Exception:
+            return
+        ctl = (m.get("settings") or {}).get("_controls")
+        when = str(m.get("saved_at") or "")[:16].replace("T", " ")
+        if not ctl:
+            self.statusBar().showMessage(f"Opened with the current settings (the entry of {when} has no stored "
+                                         "settings: saved by an older version).", 15000)
+            return
+        bad = apply_controls(tab, ctl)
+        self.statusBar().showMessage(f"Opened with the settings saved on {when}"
+                                     + (f" ({len(bad)} could not be set)" if bad else "") + ".", 15000)
 
     def open_plan_files(self, paths, which, sample=""):
         """Data files of a plan task (Planer tab) into their analysis tab."""

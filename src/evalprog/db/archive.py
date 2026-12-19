@@ -117,7 +117,7 @@ def _results_text(m: Measurement, series: str) -> str:
     if m.measured_at:
         out.write(f"# measured: {m.measured_at}\n")
     for k, v in (m.settings or {}).items():
-        if v is not None and v != "":
+        if v is not None and v != "" and not str(k).startswith("_"):     # '_controls': GUI state only
             out.write(f"# {k}: {str(v).replace(chr(10), ' ')}\n")
     if m.notes:
         out.write(f"# note: {m.notes}\n")

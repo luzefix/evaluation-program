@@ -229,10 +229,10 @@ class HomePage(QWidget):
             db = self.db() if self.db else None
             if db is not None:
                 cur = db.con.execute(
-                    "SELECT m.technique, s.name, m.label, m.saved_at, m.raw_path FROM measurements m "
+                    "SELECT m.id, m.technique, s.name, m.label, m.saved_at, m.raw_path FROM measurements m "
                     "JOIN samples s ON s.id = m.sample_id ORDER BY m.saved_at DESC LIMIT 12")
-                rows = [dict(technique=t, sample=s, label=lab or "", saved_at=at, raw_path=raw)
-                        for t, s, lab, at, raw in cur.fetchall()]
+                rows = [dict(id=i, technique=t, sample=s, label=lab or "", saved_at=at, raw_path=raw)
+                        for i, t, s, lab, at, raw in cur.fetchall()]
                 n_s = db.con.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
                 n_m = db.con.execute("SELECT COUNT(*) FROM measurements").fetchone()[0]
                 stats = f"{n_s} samples and {n_m} evaluated measurements in the database"

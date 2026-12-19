@@ -16,7 +16,7 @@ from evalprog.core import export as ex
 from evalprog.core import phase_diagram as pdg
 
 from .common import LogPanel, analysis_layout, debounced
-from .db_widgets import current_db
+from .db_widgets import NavBar, current_db
 from .widgets import PlotWidget, ResultsTable, group, hbox, info_label, save_file, scroll_panel, settings, show_error
 
 MARKERS = "osD^v<>ph*"
@@ -43,6 +43,7 @@ class PhaseDiagramTab(QWidget):
         self.chk_rt0.toggled.connect(self.reload_points)
         lay.addWidget(group("1  Samples", [self.l_samples, info_label(
             "Select one sample, or several to overlay them (colour = sample)."), b_reload, self.chk_rt0]))
+        self.db = NavBar(self, self._first_sample_name)       # bottom bar (analysis_layout)
 
         self.l_series = QListWidget()
         self.l_series.setMinimumHeight(170)
@@ -90,6 +91,11 @@ class PhaseDiagramTab(QWidget):
         if not self._loaded:
             self._loaded = True
             self.reload()
+
+    def _first_sample_name(self) -> str:
+        """Name of the first selected sample ('' if none)."""
+        its = self.l_samples.selectedItems()
+        return its[0].text().split("   (")[0].strip() if its else ""
 
     def reload(self):
         self._pcache.clear()
@@ -222,8 +228,11 @@ class PhaseDiagramTab(QWidget):
     def redraw(self):
         args = self._args()
         points = args[0]
-        self._draw(self.plot.figure, *args)
-        self.plot.draw()
+        if not self.l_samples.selectedItems() and not args[3]:
+            self.plot.hint("Select a sample on the left: its transitions saved in the database are drawn here.")
+        else:
+            self._draw(self.plot.figure, *args)
+            self.plot.draw()
         self.table.set_rows([(p.series, p.T, p.H, p.err if p.err is not None else float("nan"), p.measurement,
                               p.measured_at, p.sample) for p in points])
 

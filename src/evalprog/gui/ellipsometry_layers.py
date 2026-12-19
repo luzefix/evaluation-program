@@ -102,7 +102,6 @@ class LayerModelPanel(QWidget):
         self.table_res = ResultsTable(["Quantity", "Value", "±", "Unit"])
         self.db = SaveToDB("Ellipsometry", self.db_record, self, figure=lambda: self.plot.figure,
                            main_axes=lambda: self.plot.figure.axes[0] if self.plot.figure.axes else None)
-        lay.addWidget(self.db.group)
         b_csv = QPushButton("Export model / fit (CSV) …")
         b_csv.clicked.connect(self.on_export)
         lay.addWidget(b_csv)

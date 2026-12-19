@@ -327,7 +327,7 @@ def details_of(technique: str, ms) -> list:
             lab = m.label or (Path(str(m.raw_path)).stem if m.raw_path else "")
             pre = f"[{lab}] " if lab else ""
         for k, v in (m.settings or {}).items():
-            if k in shown or v in (None, "", [], ()):
+            if k in shown or str(k).startswith("_") or v in (None, "", [], ()):
                 continue
             lines.append(f"{pre}{k} = {_short(v)}")
     if not lines:

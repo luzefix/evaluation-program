@@ -464,9 +464,16 @@ class PlanTab(QWidget):
         self.timer.timeout.connect(self.auto_reload)
         self.timer.start()
 
+    def _add_nav(self, lay):
+        """'Database & lab book' bar at the bottom: links for the sample selected on the left."""
+        from .db_widgets import NavBar
+        self.nav = NavBar(self, lambda: self.cur.name if getattr(self, "cur", None) else "")
+        lay.addWidget(self.nav.to_bar())
+
     # ------------------------------------------------------------------ UI
     def _build(self):
         lay = QVBoxLayout(self)
+        QTimer.singleShot(0, lambda: self._add_nav(lay))
         top = QHBoxLayout()
         top.addWidget(QLabel("elabFTW user:"))
         self.cb_user = QComboBox()

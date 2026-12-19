@@ -207,6 +207,8 @@ class NoiseTab(QWidget):
         self.log(f"Loaded {nf.describe()} ({nf.size_bytes / 1e6:.0f} MB, {ch.duration:.0f} s, "
                  f"channels {', '.join(nf.channels)})")
         self._refresh_files()
+        if not self.spectra:
+            self.plot.hint("Files loaded – press  ▶ Compute spectra  to calculate the noise spectra.")
 
     def on_remove(self, rows):
         for r in rows:
@@ -228,7 +230,8 @@ class NoiseTab(QWidget):
         for nf in self.files:
             ch = next(iter(nf.channels.values()))
             est = "≈" if nf.n_estimated else ""
-            self.filegrp.add_item(f"{nf.describe()}  [{nf.size_bytes / 1e6:.0f} MB, {est}{ch.duration:.0f} s]",
+            self.filegrp.add_item(f"{Path(nf.path).name}  –  {nf.describe()}  "
+                                  f"[{nf.size_bytes / 1e6:.0f} MB, {est}{ch.duration:.0f} s]",
                                   tip=str(nf.path))
         cur = self.cb_channel.currentText()
         names = list(dict.fromkeys(c for nf in self.files for c in nf.channels))
@@ -336,8 +339,11 @@ class NoiseTab(QWidget):
     def update_results(self, *_):
         if not self.spectra:
             self.table.set_rows([])
-            self.plot.figure.clear()
-            self.plot.draw()
+            if self.files:
+                self.plot.hint("Press  ▶ Compute spectra  to calculate the noise spectra.")
+            else:
+                self.plot.figure.clear()
+                self.plot.draw()
             return
         f1, f2 = sorted((self.sp_f1.value(), self.sp_f2.value()))
         norm = self.chk_norm.isChecked()
