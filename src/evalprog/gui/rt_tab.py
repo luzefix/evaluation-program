@@ -100,7 +100,7 @@ class RTTab(QWidget):
         self.export = ExportGroup(self._out_folder, [self.btn_save_data, self.btn_save_res, self.btn_save_fig])
         self.grp_export = self.export.group
         lay.addWidget(self.grp_export)
-        self.db = SaveToDB("R(T)", self.db_record, self, figure=self._current_figure,
+        self.db = SaveToDB("R(T)", self.db_record, self, figure=self._db_figure,
                            main_axes=lambda: self.ax1)
         self.ed_name = self.db.ed_sample          # sample name (used for file names and the table)
         lay.addWidget(self.db.group)
@@ -150,6 +150,9 @@ class RTTab(QWidget):
         self.last = None
         remember("rt", {"geom": self.cb_geom, "t": self.sp_t, "L": self.sp_L, "w": self.sp_w, "f": self.sp_f,
                         "unit": self.cb_unit, "win": self.sp_win, "rrr": self.sp_rrr_hi})
+
+    def _db_figure(self):
+        return self.fit_panel.labbook_figure() or self._current_figure()
 
     def _current_figure(self):
         return self.cmp.figure if self.tabs.currentWidget() is self.cmp else self.plot.figure

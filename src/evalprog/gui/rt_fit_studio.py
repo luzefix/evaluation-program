@@ -31,6 +31,8 @@ class RTFitStudio(QDialog):
         self.setWindowFlag(Qt.Window)
         self.series: list[rf.FitResult] = []
         self.T = self.y = None
+        self.key = None
+        self.Ti = self.yi = None
         self.unit = ""
         self.label = ""
 
@@ -84,8 +86,15 @@ class RTFitStudio(QDialog):
         self.b_clear.clicked.connect(self.on_clear)
         self.cb_param = combo(["n"])
         self.cb_param.currentIndexChanged.connect(self.redraw_param)
+        self.cb_param2 = combo(["(none)"])
+        self.cb_param2.setToolTip("Second parameter (e.g. the amplitude A) on the right axis of the parameter plot")
+        self.cb_param2.currentIndexChanged.connect(self.redraw_param)
         self.cb_x = combo(["window centre", "T_max of window", "T_min of window"])
         self.cb_x.currentIndexChanged.connect(self.redraw_param)
+        self.chk_lab = QCheckBox("use this figure + series for database / lab book export")
+        self.chk_lab.setChecked(True)
+        self.chk_lab.setToolTip("When fits exist, 'Save to database' / elabFTW of the R(T) tab export this "
+                                "window's figure and add the series (n, A, … vs T) to the results and curves")
         self.chk_fits = QCheckBox("draw fit curves in the preview")
         self.chk_fits.setChecked(True)
         self.chk_fits.toggled.connect(self.redraw)
@@ -110,8 +119,9 @@ class RTFitStudio(QDialog):
             ("Start T", self.sp_t0), ("Stop T", self.sp_t1), ("Window width", self.sp_width),
             ("Step", self.sp_step), ("Mode", self.cb_mode), self.b_single, self.b_series, self.b_clear,
             self.chk_fits]))
-        sl.addWidget(group("Parameter plot", [("Parameter", self.cb_param), ("x axis", self.cb_x),
-                                              self.b_export]))
+        sl.addWidget(group("Parameter plot", [("Left axis", self.cb_param),
+                                              ("Right axis", self.cb_param2), ("x axis", self.cb_x),
+                                              self.chk_lab, self.b_export]))
         sl.addWidget(self.lbl)
         sl.addStretch(1)
         side.setFixedWidth(360)
@@ -154,6 +164,11 @@ class RTFitStudio(QDialog):
         elif len(names) > 1:
             self.cb_param.setCurrentIndex(1)
         self.cb_param.blockSignals(False)
+        self.cb_param2.blockSignals(True)
+        self.cb_param2.clear()
+        self.cb_param2.addItems(["(none)"] + list(names))
+        self.cb_param2.setCurrentText("A" if "A" in names else "(none)")
+        self.cb_param2.blockSignals(False)
 
     def reload(self):
         it = self.tab.list.currentItem()
@@ -164,6 +179,7 @@ class RTFitStudio(QDialog):
             self.redraw()
             return
         self.T, self.y, self.label, self.unit = c
+        self.key = tuple(it.data(Qt.UserRole))
         o = np.argsort(self.T)
         self.T, self.y = self.T[o], self.y[o]
         self._on_changed()
@@ -230,6 +246,7 @@ class RTFitStudio(QDialog):
             self._meta(r, "series")
         self.series = [r for r in self.series if r.meta.get("source") != "series"] + res
         self._refresh()
+        self.tab.db.auto()
         msg = f"{len(res)} fits"
         if bad:
             msg += f", {len(bad)} windows skipped (e.g. {bad[0][0][0]:.4g}–{bad[0][0][1]:.4g} K: {bad[0][1]})"
@@ -313,38 +330,88 @@ class RTFitStudio(QDialog):
         self.redraw_param(draw=False)
         self.plot.draw()
 
+    def _xval(self, f):
+        k = self.cb_x.currentIndex()
+        return (f.t_min + f.t_max) / 2 if k == 0 else (f.t_max if k == 1 else f.t_min)
+
+    def param_series(self, name):
+        """(x, value, error) arrays of one parameter over all fits, sorted by x."""
+        rows = [(self._xval(f), f.param(name), f.errors[f.names.index(name)]) for f in self.series
+                if name in f.names]
+        if not rows:
+            return np.array([]), np.array([]), np.array([])
+        x, v, e = (np.array(c, float) for c in zip(*rows))
+        e = np.where(np.isfinite(e), e, 0.0)
+        o = np.argsort(x)
+        return x[o], v[o], e[o]
+
     def redraw_param(self, *_, draw=True):
         if not hasattr(self, "axp"):
             return
         ax = self.axp
         ax.clear()
+        for extra in list(ax.figure.axes):
+            if extra not in (self.ax, ax):
+                extra.remove()
         name = self.cb_param.currentText()
-        xs, ys, es = [], [], []
-        for f in self.series:
-            if name in f.names:
-                k = self.cb_x.currentIndex()
-                xs.append((f.t_min + f.t_max) / 2 if k == 0 else (f.t_max if k == 1 else f.t_min))
-                ys.append(f.param(name))
-                e = f.errors[f.names.index(name)]
-                es.append(e if np.isfinite(e) else 0.0)
-        if xs:
-            o = np.argsort(xs)
-            xs, ys, es = np.array(xs)[o], np.array(ys)[o], np.array(es)[o]
-            ax.errorbar(xs, ys, yerr=es, fmt="o-", ms=4, lw=1, capsize=2, color="tab:blue")
-            sel = self.table.selected_row()
-            if sel is not None and sel < len(self.series):
-                f = self.series[sel]
-                if name in f.names:
-                    k = self.cb_x.currentIndex()
-                    xv = (f.t_min + f.t_max) / 2 if k == 0 else (f.t_max if k == 1 else f.t_min)
-                    ax.plot([xv], [f.param(name)], "o", ms=9, mfc="none", color="tab:red")
-            if self.chk_ylim.isChecked() is False and self.ax.get_xlim():
-                pass
+        x, v, e = self.param_series(name)
+        sel = self.table.selected_row()
+        selx = self._xval(self.series[sel]) if sel is not None and sel < len(self.series) else None
+        if x.size:
+            ax.errorbar(x, v, yerr=e, fmt="o-", ms=4, lw=1, capsize=2, color="tab:blue")
+            if selx is not None and name in self.series[sel].names:
+                ax.plot([selx], [self.series[sel].param(name)], "o", ms=9, mfc="none", color="tab:red")
         ax.set_xlabel("T (K) – " + self.cb_x.currentText())
-        ax.set_ylabel(name)
+        ax.set_ylabel(name, color="tab:blue")
+        ax.tick_params(axis="y", colors="tab:blue")
         ax.grid(alpha=0.25)
+        n2 = self.cb_param2.currentText()
+        if n2 and n2 != "(none)":
+            x2, v2, e2 = self.param_series(n2)
+            if x2.size:
+                ax2 = ax.twinx()
+                ax2.errorbar(x2, v2, yerr=e2, fmt="s--", ms=4, lw=1, capsize=2, color="tab:orange")
+                ax2.set_ylabel(n2, color="tab:orange")
+                ax2.tick_params(axis="y", colors="tab:orange")
         if draw:
             self.plot.draw()
+
+    # ------------------------------------------------------------ database / lab book
+    def active(self, key=None) -> bool:
+        return bool(self.series) and self.chk_lab.isChecked() and (key is None or tuple(key) == self.key)
+
+    def db_results(self, key):
+        from evalprog.db.store import Result
+        if not self.active(key):
+            return []
+        f0 = self.series[0]
+        out = [Result("fitseries:model", f"{f0.formula} [{self.tab.cb_qty.currentText()}], "
+                      f"{len(self.series)} windows, width {self.sp_width.value():g} K, step "
+                      f"{self.sp_step.value():g} K, {self.cb_mode.currentText()}", None, "", "fit series"),
+               Result("fitseries:T_range", f"{min(f.t_min for f in self.series):.4g}–"
+                      f"{max(f.t_max for f in self.series):.4g} K", None, "", "fit series")]
+        for nm in f0.names:
+            x, v, e = self.param_series(nm)
+            if v.size:
+                out.append(Result(f"fitseries:{nm}_first", float(v[0]), None, f0.units[f0.names.index(nm)],
+                                  "fit series"))
+                out.append(Result(f"fitseries:{nm}_last", float(v[-1]), None, f0.units[f0.names.index(nm)],
+                                  "fit series"))
+        return out
+
+    def db_curves(self, key):
+        from evalprog.db.store import Curve
+        if not self.active(key):
+            return []
+        out = []
+        for nm in self.series[0].names:
+            x, v, e = self.param_series(nm)
+            if x.size:
+                out.append(Curve(f"fit series {nm}", x, v, "T (K)", nm))
+        return out
+
+    def db_figure(self):
+        return self.plot.figure
 
     # ------------------------------------------------------------ export
     def on_export(self):

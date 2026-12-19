@@ -303,15 +303,24 @@ class RTFitPanel:
                     Result("fit:R2", f.r2, None, "", f.label),
                     Result("fit:model", f"{f.formula} [{f.meta.get('quantity', '')}, "
                                         f"{f.meta.get('branch', '')}]", None, "", f.label)]
+        if self.studio is not None:
+            out += self.studio.db_results(key)
         return out
 
     def db_curves(self, key) -> list[Curve]:
+        extra = self.studio.db_curves(key) if self.studio is not None else []
         fs = self.fits_for(key)
         if not fs:
-            return []
+            return extra
         T = rf.fit_grid(fs, 400)
         return [Curve(f"fit {f.label}", T, f.evaluate(T), "T (K)", f"fit {f.label} ({f.y_unit})")
-                for f in fs]
+                for f in fs] + extra
+
+    def labbook_figure(self):
+        """Figure for the lab book export: the fit window's, if it holds a fit series."""
+        if self.studio is not None and self.studio.active():
+            return self.studio.db_figure()
+        return None
 
     def settings(self, key) -> str:
         return "; ".join(f"{f.label}: {f.formula}" for f in self.fits_for(key))

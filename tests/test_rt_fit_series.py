@@ -43,3 +43,27 @@ def test_studio_gui(qtbot=None):
     st.on_single()
     st.table.selectRow(1)
     st.cb_raw.setCurrentText("line")
+
+
+def test_studio_db_and_right_axis():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from evalprog.gui.rt_tab import RTTab
+    from evalprog.gui.rt_fit_studio import RTFitStudio
+    tab = RTTab()
+    st = RTFitStudio(tab)
+    tab.fit_panel.studio = st
+    T = np.linspace(2, 80, 500)
+    st.T, st.y, st.unit, st.label, st.key = T, 3 + 0.02 * T ** 2, "Ω", "x", (0, 0)
+    st.sp_width.setValue(15)
+    st.sp_step.setValue(10)
+    st.on_series()
+    assert st.cb_param2.currentText() == "A"
+    st.redraw()
+    assert len(st.plot.figure.axes) == 3          # preview, parameter, right axis
+    assert any(r.key.startswith("fitseries:") for r in tab.fit_panel.db_results((0, 0)))
+    names = [c.name for c in tab.fit_panel.db_curves((0, 0))]
+    assert "fit series n" in names and "fit series A" in names
+    assert tab._db_figure() is st.plot.figure
