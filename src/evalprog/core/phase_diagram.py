@@ -91,6 +91,66 @@ def samples_with_points(db) -> list[tuple[int, str, int]]:
     return [(r[0], r[1], r[2]) for r in db.con.execute(q)]
 
 
+def the_maps(db, sample_id: int) -> dict[str, list]:
+    """Stored topological-Hall residuals (curves '<…> THE residual' saved by the Hall fit of R(H))
+    of one sample, grouped by fit ('Hall fit Re1 up', …): {name: [(T, |H|, ρxy^unc·sign(H)), …]}.
+    Of each branch the field half with the larger hump is kept and folded to |H| ≥ 0 (the hump
+    of one branch sits at one field sign), so the map lies on the same axes as the points."""
+    q = ("SELECT c.measurement_id AS mid, c.name FROM curves c JOIN measurements m ON m.id = c.measurement_id "
+         "WHERE m.sample_id = ? AND c.name LIKE '% THE residual'")
+    out: dict[str, list] = {}
+    for r in db.con.execute(q, (int(sample_id),)).fetchall():
+        t = db.con.execute("SELECT value FROM results WHERE measurement_id = ? AND key = 'T' "
+                           "AND (label IS NULL OR label = '')", (r["mid"],)).fetchone()
+        if t is None or t[0] is None:
+            continue
+        c = next((c for c in db.curves(r["mid"]) if c.name == r["name"]), None)
+        if c is None:
+            continue
+        H, y = np.asarray(c.x, float), np.asarray(c.y, float)
+        ok = np.isfinite(H) & np.isfinite(y)
+        H, y = H[ok], y[ok]
+        pos, neg = H >= 0, H < 0
+        half = pos if (np.abs(y[pos]).max(initial=0) >= np.abs(y[neg]).max(initial=0)) else neg
+        o = np.argsort(np.abs(H[half]))
+        out.setdefault(r["name"][:-len(" THE residual")], []).append(
+            (float(t[0]), np.abs(H[half])[o], (y[half] * np.sign(H[half] + 1e-300))[o]))
+    for v in out.values():
+        v.sort(key=lambda x: x[0])
+    return out
+
+
+def draw_map(ax, curves: list, swap: bool = False, unit: str = ""):
+    """Colour map ρxy^unc(T, H) under the points: one column per temperature (edges halfway
+    between neighbouring temperatures), values on a common field grid."""
+    if not curves:
+        return None
+    Ts = np.array([c[0] for c in curves])
+    hmax = max(float(c[1].max()) for c in curves if len(c[1]))
+    grid = np.linspace(0, hmax, 300)
+    Z = np.array([np.interp(grid, c[1], c[2], left=np.nan, right=np.nan) for c in curves])
+    if len(Ts) == 1:
+        Te = np.array([Ts[0] - 0.5, Ts[0] + 0.5])
+    else:
+        mid = (Ts[1:] + Ts[:-1]) / 2
+        Te = np.concatenate([[Ts[0] - (mid[0] - Ts[0])], mid, [Ts[-1] + (Ts[-1] - mid[-1])]])
+    He = np.concatenate([[0], (grid[1:] + grid[:-1]) / 2, [hmax]])
+    lim = np.nanmax(np.abs(Z)) if np.isfinite(Z).any() else 1.0
+    if swap:
+        m = ax.pcolormesh(He, Te, Z, cmap="RdBu_r", vmin=-lim, vmax=lim, shading="flat", zorder=0)
+    else:
+        m = ax.pcolormesh(Te, He, Z.T, cmap="RdBu_r", vmin=-lim, vmax=lim, shading="flat", zorder=0)
+    tlo, thi = min(0.0, ax.get_xlim()[0] if not swap else ax.get_ylim()[0]), max(Te[-1], (ax.get_ylim() if swap else ax.get_xlim())[1])
+    if swap:
+        ax.set_xlim(0, hmax)
+        ax.set_ylim(tlo, thi)
+    else:
+        ax.set_ylim(0, hmax)
+        ax.set_xlim(tlo, thi)
+    ax.figure.colorbar(m, ax=ax, label=f"ρxy^unc (THE){' [' + unit + ']' if unit else ''}")
+    return m
+
+
 COLUMNS = ["series", "T [K]", "H [T]", "error", "from", "measurement", "measured", "id"]
 
 

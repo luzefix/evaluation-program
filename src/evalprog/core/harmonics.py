@@ -1342,6 +1342,22 @@ def process_path(path: Path, s: Settings, log=print) -> list:
     return _process_segments(path, segs, s, log)
 
 
+_VIRTUAL = re.compile(r"_(DEV\d+(?:_[A-Za-z]+)?|part\d+)$")
+
+
+def real_path(path) -> Path:
+    """File behind the name of an evaluated measurement: one lock-in of a lock-in program file
+    is called '<file>_DEV30985_xx.h5', one section '<file>_part2.dat' (see :func:`process_path`);
+    those names exist only in evalprog and the database. Returns the file on disk (unchanged
+    path if it exists or nothing matches)."""
+    p = Path(path)
+    if p.exists():
+        return p
+    stem = _VIRTUAL.sub("", p.stem)
+    q = p.with_name(stem + p.suffix)
+    return q if stem != p.stem and q.exists() else p
+
+
 def zi_lockin_is_steps(path: Path) -> bool:
     from . import zi_lockin
     return zi_lockin.is_steps_file(path)

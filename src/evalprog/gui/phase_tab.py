@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QListWidget, QListWidgetItem,
                                QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QWidget)
 
 from evalprog.core import export as ex
@@ -53,7 +53,8 @@ class PhaseDiagramTab(QWidget):
         b_none.clicked.connect(lambda: self._check_all(False))
         lay.addWidget(group("2  Transitions", [self.l_series, hbox(b_all, b_none), info_label(
             "Temperature results (Tc, T_MI, T_C …) at the field of their measurement, and field results "
-            "(Hall-fit Hc, coercive fields …) at its temperature. Saved with 'Save to database' on each page.")]))
+            "(Hall-fit Hc, THE onset / peak / end, coercive fields …) at its temperature. Saved with "
+            "'Save to database' on each page.")]))
 
         self.tbl_manual = QTableWidget(0, 3)
         self.tbl_manual.setHorizontalHeaderLabels(["T (K)", "μ₀H (T)", "Label"])
@@ -70,9 +71,16 @@ class PhaseDiagramTab(QWidget):
         self.chk_swap = QCheckBox("T on the vertical axis")
         for c in (self.chk_connect, self.chk_swap):
             c.toggled.connect(lambda *_: self.redraw())
+        self.cb_map = QComboBox()
+        self.cb_map.addItem("none")
+        self.cb_map.setToolTip("Colour map of the topological Hall residual ρxy^unc(T, H) of the selected "
+                               "sample: from the Hall fits (R(H) → Hall fit) saved to the database.")
+        self.cb_map.currentIndexChanged.connect(lambda *_: self.redraw())
+        self._maps: dict[str, list] = {}
         b_save = QPushButton("Save CSV + PNG …")
         b_save.clicked.connect(self.on_save)
-        lay.addWidget(group("4  Plot and export", [self.chk_connect, self.chk_swap, b_save]))
+        lay.addWidget(group("4  Plot and export", [self.chk_connect, self.chk_swap,
+                                                   hbox("THE map", self.cb_map), b_save]))
 
         self.plot = PlotWidget()
         self.table = ResultsTable(["Series", "T (K)", "μ₀H (T)", "±", "Measurement", "Measured", "Sample"])
@@ -147,7 +155,26 @@ class PhaseDiagramTab(QWidget):
         self.l_series.blockSignals(False)
         if ids and not self.points:
             self.log("Phase diagram: no transition results saved for this sample yet.")
+        self._fill_maps(ids)
         self.redraw()
+
+    def _fill_maps(self, ids):
+        """Hall-fit THE residuals of the (first) selected sample for the colour map."""
+        try:
+            self._maps = pdg.the_maps(current_db(), ids[0]) if len(ids) == 1 else {}
+        except Exception as exc:  # noqa: BLE001
+            self._maps = {}
+            self.log(f"Phase diagram: THE residuals not readable: {exc}")
+        cur = self.cb_map.currentText()
+        self.cb_map.blockSignals(True)
+        self.cb_map.clear()
+        self.cb_map.addItem("none")
+        for k, v in self._maps.items():
+            self.cb_map.addItem(k, k)
+            self.cb_map.setItemData(self.cb_map.count() - 1, f"{len(v)} temperature(s)", Qt.ToolTipRole)
+        self.cb_map.setCurrentText(cur if cur in self._maps else "none")
+        self.cb_map.setEnabled(bool(self._maps))
+        self.cb_map.blockSignals(False)
 
     def _check_all(self, on):
         self.l_series.blockSignals(True)
@@ -195,6 +222,11 @@ class PhaseDiagramTab(QWidget):
     def _draw(self, fig, points, series, samples, manual, connect, swap):
         if len(samples) <= 1:
             pdg.draw(fig, points, series, samples[0] if samples else "", connect, swap, manual)
+            key = self.cb_map.currentData()
+            if key and self._maps.get(key) and fig.axes:
+                ax = fig.axes[0]
+                pdg.draw_map(ax, self._maps[key], swap)
+                ax.set_title(f"{samples[0] if samples else ''}   colour: {key} residual ρxy^unc (THE)")
             return
         # several samples: colour = sample, marker = series
         fig.clear()

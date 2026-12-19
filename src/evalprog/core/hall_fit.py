@@ -283,6 +283,51 @@ def comparable(fits: list) -> bool:
     return len({f.N for f in fits}) <= 1
 
 
+# ============================================================ THE residual, save / restore
+def the_features(H, y, fit: "HallFit", frac: float = 0.5) -> dict:
+    """Topological-Hall hump in the residual ρxy^unc = data − fit: its largest |value|
+    ('THE_max', signed, unit of y), the field of that maximum ('H_THE_peak', T) and the field
+    range around it where |ρxy^unc| ≥ ``frac``·max ('H_THE_onset' < 'H_THE_end', T).
+    Searched inside the excluded windows if there are any (that is where the hump is),
+    otherwise over the whole branch. Fields are signed (the hump of one branch sits at one sign).
+    Empty when the largest deviation is below 3× the RMS of the fit (no hump above the noise)."""
+    H, y = np.asarray(H, float), np.asarray(y, float)
+    r = y - model(fit.p, H, fit.n)
+    m = np.isfinite(r) & np.isfinite(H)
+    if fit.exclude:
+        m &= ~make_mask(H, fit.exclude)
+    if m.sum() < 3:
+        return {}
+    idx = np.flatnonzero(m)
+    i0 = idx[np.argmax(np.abs(r[idx]))]
+    amp = float(r[i0])
+    if amp == 0 or abs(amp) < 3 * fit.rms:      # no hump above the noise of the fitted points
+        return {}
+    above = m & (np.abs(r) >= frac * abs(amp)) & (np.sign(r) == np.sign(amp))
+    lo = hi = i0
+    while lo - 1 >= 0 and above[lo - 1]:
+        lo -= 1
+    while hi + 1 < len(H) and above[hi + 1]:
+        hi += 1
+    return {"THE_max": amp, "H_THE_peak": float(H[i0]), "H_THE_onset": float(min(H[lo], H[hi])),
+            "H_THE_end": float(max(H[lo], H[hi]))}
+
+
+def stage_state(f: "HallFit") -> dict:
+    """What is needed to rebuild a stage after reopening (JSON-able)."""
+    return {"n": int(f.n), "p": [float(v) for v in f.p], "exclude": [list(map(float, w)) for w in f.exclude]}
+
+
+def rebuild_stage(H, y, st: dict, bounds: dict | None = None) -> "HallFit":
+    """Stage from :func:`stage_state`: a warm-started fit from the stored parameters (one start,
+    converges at once to the stored result)."""
+    win = [tuple(w) for w in st.get("exclude") or []]
+    f = fit_branch(H, y, make_mask(H, win), int(st["n"]), 1, 0, p_init=np.asarray(st["p"], float),
+                   tight=0.0, bounds=bounds)
+    f.exclude = list(win)
+    return f
+
+
 # ============================================================ data from evalprog
 def branch_data(res: "hh.FileResult", col: str, branch: str, quantity: str):
     """Antisymmetrised Hall signal of one branch of an evaluated sweep, sorted by field.

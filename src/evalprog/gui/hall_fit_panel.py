@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QLineEdit, QPushButton, QSplitter, QVBoxLayout, Q
 
 from evalprog.core import hall_fit as hf
 from evalprog.core import harmonics as hh
-from evalprog.db.store import Result
+from evalprog.db.store import Curve, Result
 
 from .widgets import PlotWidget, ResultsTable, combo, hbox, info_label, ispin, show_error, spin
 
@@ -285,4 +285,60 @@ class HallFitPanel(QWidget):
             out.append(Result("excluded", hf.format_windows(f.exclude) or "none", None, "T", label))
             out.append(Result("RMS", f.rms, None, u, label))
             out.append(Result("BIC", f.BIC, None, "", label))
+            # topological Hall hump of the residual: amplitude and its field range (phase diagram)
+            units = {"THE_max": u, "H_THE_peak": "T", "H_THE_onset": "T", "H_THE_end": "T"}
+            for k, v in hf.the_features(run["H"], run["y"], f).items():
+                out.append(Result(k, v, None, units[k], label))
         return out
+
+    def db_curves(self, res) -> list:
+        """Data, fit and residual ρxy^unc (THE) of the last stage of every Hall fit of this sweep:
+        the curves can be shown again in the Database tab / comparison without refitting."""
+        out = []
+        for (path, col, branch, q), run in self.runs.items():
+            if path != str(res.path) or not run["stages"]:
+                continue
+            f, u, H, y = run["stages"][-1], run["unit"], run["H"], run["y"]
+            nm = f"Hall fit {hh.short_name(col)} {branch}"
+            fit = hf.model(f.p, H, f.n)
+            out.append(Curve(f"{nm} data", H, y, "µ0H (T)", f"ρxy antisym ({u})", single=True))
+            out.append(Curve(f"{nm} fit ({f.n} ch)", H, fit, "µ0H (T)", f"fit ({u})", single=True))
+            out.append(Curve(f"{nm} THE residual", H, y - fit, "µ0H (T)", f"ρxy^unc ({u})", single=True))
+        return out
+
+    def state(self, res) -> list:
+        """Fit stages of this sweep for the database (reopened with :meth:`restore`)."""
+        out = []
+        for (path, col, branch, q), run in self.runs.items():
+            if path == str(res.path) and run["stages"]:
+                out.append({"signal": col, "branch": branch, "quantity": q,
+                            "bounds": self.ed_bounds.text(),
+                            "stages": [hf.stage_state(f) for f in run["stages"]]})
+        return out
+
+    def restore(self, res, states: list) -> int:
+        """Rebuild the stored fit stages of one evaluated sweep (after 'Open' from the database).
+        Returns the number of rebuilt stages."""
+        n = 0
+        for st in states or []:
+            try:
+                H, y, unit = hf.branch_data(res, st["signal"], st["branch"], st["quantity"])
+                bounds = hf.parse_bounds(st.get("bounds") or "")
+                stages = [hf.rebuild_stage(H, y, x, bounds) for x in st.get("stages") or []]
+            except (ValueError, KeyError, TypeError) as e:
+                self.tab.log(f"Hall fit: stored fit of {res.path.name} could not be rebuilt: {e}")
+                continue
+            self.runs[(str(res.path), st["signal"], st["branch"], st["quantity"])] = {
+                "H": H, "y": y, "unit": unit, "stages": stages}
+            n += len(stages)
+            if stages:
+                self.ed_win.setText(hf.format_windows(stages[-1].exclude))
+                self.ed_bounds.setText(st.get("bounds") or "")
+                self.sp_n.setValue(stages[-1].n)
+                self.cb_sweep.setCurrentText(res.label)
+                self.cb_sig.setCurrentText(st["signal"])
+                self.cb_branch.setCurrentText(st["branch"])
+                self.cb_q.setCurrentText(hh.HALL_QUANT.get(st["quantity"], self.cb_q.currentText()))
+        if n:
+            self._on_data()
+        return n

@@ -968,8 +968,12 @@ class HarmonicsTab(QWidget):
                 for part in ("sym", "antisym"):
                     curves.append(Curve(f"{name} {part}", B, up[f"{col}_{part}"].to_numpy(float), "B (T)",
                                         f"{name} {part} ({r.unit})", single=True))
+            curves += self.hall_fit.db_curves(r)
             settings = {"unit": r.unit, "field_step_Oe": r.field_step}
             settings.update({k: str(v) for k, v in (r.meta or {}).items()})
+            hall_state = self.hall_fit.state(r)
+            if hall_state:
+                settings["_hall_fit"] = hall_state        # reopened by restore_saved()
             files = [("evaluated csv", r.csv_path)] if r.csv_path else []
             if (r.path.parent / "output").is_dir():
                 files.append(("output folder", r.path.parent / "output"))
@@ -1023,6 +1027,25 @@ class HarmonicsTab(QWidget):
         self.rts.clear()
         self.rphis.clear()
         self.refresh_lists()
+
+    def restore_saved(self, rows):
+        """After 'Open' from the database (and the evaluation): rebuild the stored Hall fits
+        (stages, excluded windows → THE residual) of the opened measurements."""
+        from .db_widgets import current_db
+        n = 0
+        for row in rows:
+            try:
+                m = current_db().measurement(int(row["id"]))
+            except Exception:
+                continue
+            st = (m.get("settings") or {}).get("_hall_fit")
+            res = self.sweeps.get(str(m.get("raw_path") or ""))
+            if st and res is not None:
+                n += self.hall_fit.restore(res, st)
+        if n:
+            self.log(f"Hall fit: {n} stored fit stage(s) restored (sub-tab 'Hall fit').")
+            self.tabs.setCurrentWidget(self.hall_fit)
+        return n
 
     def on_run(self):
         if not self.files:

@@ -376,7 +376,8 @@ class MainWindow(QMainWindow):
                 tab = self.relaxation if tech == "Relaxation" else self.fsweep
                 tab.add_files(paths)
             elif tech in ("R(H)", "R(φ)"):
-                self.harmonics.add_files(paths)
+                from evalprog.core.harmonics import real_path    # '<file>_DEV…_xx.h5' → '<file>.h5'
+                self.harmonics.add_files(list(dict.fromkeys(str(real_path(p)) for p in paths)))
                 tab = self.harmonics
             elif tech == "R(T)":
                 loaded = {str(d.path) for d in self.rt.datasets}
@@ -391,6 +392,7 @@ class MainWindow(QMainWindow):
             self._restore_controls(tab, rs)
             if tech in ("R(H)", "R(φ)"):
                 tab.on_run()                 # evaluated with the restored settings
+                tab.restore_saved(rs)        # stored Hall fits (THE residual) again
             last = tab
         if last is not None:
             self.show_tab(last)
