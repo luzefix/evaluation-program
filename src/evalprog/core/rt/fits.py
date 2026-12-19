@@ -354,3 +354,73 @@ def write_fit_curves(path, fits, n=500):
             fh.write(f"# {f.label}: {f.formula}; {f.t_min:g}–{f.t_max:g} K; {ps}; R2 = {f.r2:.6f}\n")
         fh.write("\t".join(heads) + "\n")
         np.savetxt(fh, np.column_stack(cols), fmt="%.8g", delimiter="\t")
+
+
+# ------------------------------------------------------------------ interpolation / fit series
+INTERP_METHODS = {"linear": "linear", "pchip": "PCHIP (monotone cubic)", "cubic": "cubic spline",
+                  "smooth": "smoothed spline"}
+
+
+def interpolate(T, y, step: float, method: str = "pchip", t_min: float | None = None,
+                t_max: float | None = None):
+    """Resample (T, y) on a regular grid with spacing ``step`` (K).
+
+    Duplicate temperatures are averaged first. Returns (T_grid, y_grid)."""
+    from scipy.interpolate import CubicSpline, PchipInterpolator, UnivariateSpline
+    T = np.asarray(T, float)
+    y = np.asarray(y, float)
+    ok = np.isfinite(T) & np.isfinite(y)
+    T, y = T[ok], y[ok]
+    if T.size < 4:
+        raise ValueError("too few points to interpolate")
+    o = np.argsort(T)
+    T, y = T[o], y[o]
+    Tu, inv = np.unique(T, return_inverse=True)
+    yu = np.bincount(inv, weights=y) / np.bincount(inv)
+    lo = Tu[0] if not t_min or t_min <= 0 else max(float(t_min), Tu[0])
+    hi = Tu[-1] if not t_max or t_max <= 0 else min(float(t_max), Tu[-1])
+    if step <= 0 or hi <= lo:
+        raise ValueError("invalid interpolation range / step")
+    Tg = np.arange(lo, hi + 1e-9, step)
+    if method == "linear":
+        yg = np.interp(Tg, Tu, yu)
+    elif method == "cubic":
+        yg = CubicSpline(Tu, yu)(Tg)
+    elif method == "smooth":
+        s = float(np.var(np.diff(yu)) * 0.5 * len(Tu)) if len(Tu) > 3 else 0.0
+        yg = UnivariateSpline(Tu, yu, s=s)(Tg)
+    else:
+        yg = PchipInterpolator(Tu, yu)(Tg)
+    return Tg, yg
+
+
+def series_windows(t_start: float, t_stop: float, width: float, step: float, mode: str = "sliding"):
+    """Fit ranges for a series: 'sliding' = fixed width moved up by ``step``;
+    'growing' = T_min fixed at ``t_start``, T_max rises from t_start+width by ``step``."""
+    if width <= 0 or step <= 0 or t_stop <= t_start:
+        raise ValueError("invalid series: need width > 0, step > 0 and T_stop > T_start")
+    out = []
+    k = 0
+    while True:
+        if mode == "growing":
+            a, b = t_start, t_start + width + k * step
+        else:
+            a, b = t_start + k * step, t_start + k * step + width
+        if b > t_stop + 1e-9:
+            break
+        out.append((a, b))
+        k += 1
+    return out
+
+
+def fit_series(T, y, model: str, windows, n: float | None = None, y_unit: str = ""):
+    """Fit every (t_min, t_max) window; windows that fail are skipped.
+
+    Returns (list of FitResult, list of (window, error message))."""
+    res, bad = [], []
+    for a, b in windows:
+        try:
+            res.append(fit_rt(T, y, model, a, b, n=n, y_unit=y_unit))
+        except Exception as exc:       # too few points, no convergence …
+            bad.append(((a, b), str(exc)))
+    return res, bad

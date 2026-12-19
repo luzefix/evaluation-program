@@ -77,6 +77,11 @@ class RTFitPanel:
         self.btn_diag.setToolTip("Residuals of the fits, log-log of ρ − ρ0 vs T and the local exponent "
                                  "d ln(ρ − ρ0)/d ln T to find the T range of a Tⁿ law")
         self.btn_diag.clicked.connect(self.on_diag)
+        self.btn_studio = QPushButton("Fit window (zoom, interpolation, series) …")
+        self.btn_studio.setToolTip("Own window: zoomable preview, interpolation and a series of fits, "
+                                   "e.g. T^n with free n from the lowest T upwards in K steps")
+        self.btn_studio.clicked.connect(self.on_studio)
+        self.studio = None
         self.btn_export = QPushButton("Export fits (.csv + .json + curves .txt)")
         self.btn_export.clicked.connect(self.on_export)
         self.lbl = info_label("Fits the selected curve in the quantity shown (R, ρ, …) and branch. "
@@ -85,7 +90,7 @@ class RTFitPanel:
             ("Model", self.cb_model), ("n / order", hbox("n", self.sp_n, "order", self.sp_order)),
             ("Fit range", hbox(self.sp_tmin, self.sp_tmax)), self.btn_pick, ("Name", self.ed_label),
             hbox(self.btn_fit, self.btn_remove, self.btn_clear), self.chk_extra, self.btn_diag,
-            self.btn_export, self.lbl])
+            self.btn_studio, self.btn_export, self.lbl])
         self.table = ResultsTable(["#", "Fit", "Curve", "Branch", "Quantity", "T range (K)",
                                    "Parameters (± 1σ)", "R²", "χ²_red", "N"])
         self.table.itemSelectionChanged.connect(lambda: self.tab.redraw())
@@ -331,6 +336,15 @@ class RTFitPanel:
         self.lbl.setText(f"Exported {p.name}, {stem.with_suffix('.json').name}, {cp.name}")
         self.tab.db.attach(p, "fit results csv")
         self.tab.db.attach(cp, "fit curves txt")
+
+    def on_studio(self):
+        from .rt_fit_studio import RTFitStudio
+        if self.studio is None:
+            self.studio = RTFitStudio(self.tab)
+        else:
+            self.studio.reload()
+        self.studio.show()
+        self.studio.raise_()
 
     def on_diag(self):
         if self.diag is None:
