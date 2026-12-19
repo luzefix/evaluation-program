@@ -55,7 +55,7 @@ TECHNIQUES = {
         "section": "rh",
         "params": [("T", "T", "K"), ("I", "I", "A"), ("f", "f", "Hz"), ("Winkel", "angle", "°"),
                    ("B_max", "B_max", "T"), ("Geometrie", "geometry", "")],
-        "results": ["R_H", "n", "Type", "dRxy/dB",                       # normal Hall effect
+        "results": ["R_H", "n", "Type", "dRxy/dB", "MR", "R(0)",         # normal Hall effect, MR
                     "R0", "A1", "Hc1", "w1", "A2", "Hc2", "w2",          # Hall fit (AHE/THE)
                     "n1*", "μ1*", "n2*", "μ2*", "α", "l_φ", "B_φ*",    # two-band, HLN
                     "phi", "C parallel",                                 # inductance
@@ -217,11 +217,11 @@ KEY_RESULTS = {
     "TEM": ["thickness", "repeat_perp", "strain_perp"],
     "Ellipsometry": ["total thickness", "n", "k", "growth rate"],
     "EBSD": ["ECD mean", "ECD median", "grains"],
-    "R(T)": ["Tc_mid", "Tc_zero", "T_MI*", "RRR*", "rho(300 K)"],
-    "R(H)": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],
+    "R(T)": ["Tc_mid", "Tc_zero", "Tc_onset", "T_MI*", "T_feature1", "RRR*", "rho(300 K)"],
+    "R(H)": ["R_H", "n", "dRxy/dB", "MR", "Hc1", "Hc2"],
     "R(H) stepwise": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],
     "R(φ)": ["AMR", "PHE amplitude", "φ2"],
-    "MPMS": ["Ms*", "Hc*", "Tc*", "H_EB*"],
+    "MPMS": ["Ms*", "Hc*", "Tc (inflection)", "theta_CW", "mu_eff", "H_EB*"],
     "Heat capacity": ["gamma", "theta_D", "Tc_jump", "T_peak"],
     "Noise": ["alpha", "A_1Hz"],
     "Relaxation": ["tau*", "beta"],

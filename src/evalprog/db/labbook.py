@@ -103,6 +103,8 @@ def value_error(v, e=None) -> str:
         return str(v)
     if not _is_num(e) or e <= 0:
         return num(v)
+    if v and e < 1e-9 * abs(v):          # error numerically zero (undetermined fit parameter)
+        return num(v)
     exp = math.floor(math.log10(abs(e))) - 1
     big = max(abs(v), abs(e))
     if big >= 1e5 or big < 1e-3:                      # scientific: common power of ten
@@ -231,7 +233,7 @@ def _results_of_one(technique: str, m, prefix: str, pats=None) -> list:
     have = {(r.key, r.label) for r in m.results}
 
     def per_peak(r):   # single reflection while the mean over the reflections exists
-        return bool(r.label) and "(" in r.label and (r.key, r.label.split(" (")[0]) in have
+        return bool(r.label) and " (" in r.label and (r.key, r.label.split(" (")[0]) in have
 
     picked = []
     for r in m.results:

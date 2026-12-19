@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -32,6 +33,22 @@ def _invalidate_names():
 
 
 BUS.changed.connect(_invalidate_names)
+
+
+def _fkey(path) -> str:
+    """Key of a raw file in the per-file sample map (case-insensitive absolute path)."""
+    try:
+        return str(Path(str(path)).resolve()).lower()
+    except Exception:
+        return str(path).lower()
+
+
+def quality_warnings(ms, technique: str = "") -> list:
+    from evalprog.db.quality import warnings_for
+    try:
+        return warnings_for(ms, technique)
+    except Exception:
+        return []
 
 
 def sample_names() -> list:
@@ -452,6 +469,11 @@ class SaveToDB:
         self._confirmed_new = set()     # new sample names the user agreed to create (lower case)
         self._asked = set()             # source files already asked about (no second pop-up)
         self._source = ""
+        self.sample_hooks: list[Callable] = []   # f(name, sample record or None) when the sample changes
+        # sample of every loaded file (key: _fkey(path)); a tab may hold files of several samples,
+        # each measurement is saved under the sample of its own raw file
+        self._file_samples: dict[str, str] = {}
+        self._last_sample = ""          # proposed in the pop-up when the next file is not recognised
         self._ask_timer = QTimer()
         self._ask_timer.setSingleShot(True)
         self._ask_timer.setInterval(0)
@@ -565,10 +587,18 @@ class SaveToDB:
         self.ed_sample.setCompleter(c)
 
     def _on_name(self):
+        name = self.sample()
+        if self._source and name and self._sample_ok(name):
+            self._file_samples[_fkey(self._source)] = known_sample(name) or name
         try:
-            s = current_db().get_sample(self.sample())
+            s = current_db().get_sample(name)
         except Exception:
             s = None
+        for hook in self.sample_hooks:        # settings of the tab from the sample record (presets.py)
+            try:
+                hook(name, dict(s) if s else None)
+            except Exception:
+                pass
         if s:
             self.cb_type.setCurrentText(s["sample_type"])
             self.cb_type.setEnabled(False)
@@ -581,28 +611,102 @@ class SaveToDB:
         return self.ed_sample.text().strip()
 
     def set_source(self, path):
-        """After loading a file: sample name from the file name. If it is not a sample of the
-        database, the user is asked on the first evaluation or save of the file."""
+        """A file was loaded or highlighted: shows its sample. That is the sample chosen for this
+        file before, else the one recognised from the file name. If neither exists the field is
+        emptied (never the sample of the previous file) and the user is asked on the first
+        evaluation or save of the file."""
         if not path:
             return
+        if self.sample():
+            self._last_sample = self.sample()
         self._source = str(path)
-        name = guess_sample(path, sample_names())
-        known = known_sample(name)
-        if known:
-            self.ed_sample.setText(known)
-        elif name:
-            self.ed_sample.setText(name)
+        name = self._file_samples.get(_fkey(path))
+        if not name:
+            guess = guess_sample(path, sample_names())
+            name = known_sample(guess) or guess
+            if known_sample(guess):
+                self._file_samples[_fkey(path)] = name
+        self.ed_sample.blockSignals(True)
+        self.ed_sample.setText(name or "")
+        self.ed_sample.blockSignals(False)
         self._on_name()
         self.lbl.setText("")
         self._set_badge()      # not recognised: asked on the first evaluation / save (see auto)
 
+    def sample_for(self, raw_path) -> str:
+        """Sample chosen / recognised for the raw file ``raw_path`` ('' if none). Matches also
+        derived names such as '<file>_DEV123_d0.h5' of '<file>.h5'."""
+        if not raw_path:
+            return ""
+        k = _fkey(raw_path)
+        if k in self._file_samples:
+            return self._file_samples[k]
+        stem = Path(str(raw_path)).stem.lower()
+        for fk, name in self._file_samples.items():
+            fs = Path(fk).stem.lower()
+            if fs and stem.startswith(fs) and Path(fk).parent == Path(k).parent:
+                return name
+        return ""
+
+    def _unassigned(self, ms) -> list:
+        """Raw files of ``ms`` that have no sample yet and are not the highlighted file (whose
+        sample is the one in the field)."""
+        out = []
+        for m in ms:
+            p = getattr(m, "raw_path", "") or ""
+            if p and not self.sample_for(p) and _fkey(p) != _fkey(self._source) and p not in out:
+                out.append(p)
+        return out
+
+    def _ask_files(self, paths) -> bool:
+        """'Which sample?' for files without a sample. One answer covers every other file of the
+        same folder with the same name guess (e.g. ten field sweeps of one lamella). False if the
+        user declined."""
+        todo = list(paths)
+        while todo:
+            p = todo.pop(0)
+            guess = guess_sample(p, sample_names())
+            r = ask_sample(self.parent, self.technique, p, guess or self.sample() or self._last_for(p),
+                           self.cb_type.currentText())
+            self._asked.add(str(p))
+            if r is None:
+                return False
+            name, stype, new = r
+            if new:
+                self._confirmed_new.add(name.lower())
+                self.cb_type.setCurrentText(stype)
+            same = [q for q in todo if Path(q).parent == Path(p).parent
+                    and guess_sample(q, sample_names()) == guess]
+            for q in [p] + same:
+                self._file_samples[_fkey(q)] = name
+                self._asked.add(str(q))
+            todo = [q for q in todo if q not in same]
+        return True
+
+    def _last_for(self, path) -> str:
+        """Sample of the last file chosen in the same folder whose name starts the same (proposed in
+        the pop-up for a file that is not recognised); '' for a file in another folder, so the name of another sample is never proposed."""
+        def head(k):         # first part of the file name without a time stamp: 'HoAgGeL13', 'YbCr6Ge6'
+            return re.sub(r"^\d{8}_\d{6}_", "", Path(k).stem.lower()).split("_")[0]
+
+        k0 = _fkey(path)
+        return next((n for k, n in reversed(list(self._file_samples.items()))
+                     if Path(k).parent == Path(k0).parent and head(k) == head(k0)), "")
+
     def _ask_now(self):
-        """Pop-up 'Which sample?' for the current source file."""
+        """Pop-up 'Which sample?' for the current source file (and other loaded files without one)."""
+        loose, self._loose = getattr(self, "_loose", []), []
+        if loose:
+            if self._ask_files(loose) and self.chk_auto.isChecked():
+                self._timer.start()
+            self._set_badge()
+            return
         src = self._source
         if src in self._asked or self._sample_ok(self.sample()):
             return
         self._asked.add(src)
-        r = ask_sample(self.parent, self.technique, src, self.sample(), self.cb_type.currentText())
+        r = ask_sample(self.parent, self.technique, src, self.sample() or self._last_for(src),
+                       self.cb_type.currentText())
         if r is None:
             self.lbl.setText("Not saved to the database: no sample chosen for this file.")
             self._set_badge()
@@ -613,6 +717,8 @@ class SaveToDB:
 
     def _apply_choice(self, name: str, stype: str, new: bool):
         self.ed_sample.setText(name)
+        if self._source:
+            self._file_samples[_fkey(self._source)] = name
         if new:
             self._confirmed_new.add(name.lower())
             self.cb_type.setEnabled(True)
@@ -625,10 +731,18 @@ class SaveToDB:
         return bool(name) and (known_sample(name) is not None or name.lower() in self._confirmed_new
                                or _new_samples_allowed())
 
-    def _set_badge(self, saved: str = ""):
+    def _ask_later(self, paths):
+        """Files without a sample found by an automatic save: asked once the evaluation is done."""
+        self._loose = [p for p in paths if str(p) not in self._asked]
+        if self._loose:
+            self._ask_timer.start()
+
+    def _set_badge(self, saved: str = "", warn: bool = False):
         """Coloured state next to the buttons: saved / not saved / new sample to confirm."""
         name = self.sample()
-        if saved:
+        if saved and warn:
+            txt, col = saved, "#b35c00"
+        elif saved:
             txt, col = saved, "#2e7d32"
         elif not name:
             txt, col = "● no sample – nothing is saved", "#b35c00"
@@ -676,8 +790,17 @@ class SaveToDB:
                 pass
         if len(lines) > 6:
             lines = lines[:6] + [f"… ({len(lines) - 6} more)"]
-        self.lbl_key.setText("<b>Result:</b>&nbsp; " + " &nbsp;·&nbsp; ".join(lines) if lines else "")
-        self.lbl_key.setVisible(bool(lines))
+        text = "<b>Result:</b>&nbsp; " + " &nbsp;·&nbsp; ".join(lines) if lines else ""
+        warn = quality_warnings(ms, self.technique) if ms else []
+        if warn:
+            text += ("<br>" if text else "") + "<span style='color:#b35c00'><b>⚠ check:</b> " + \
+                " · ".join(warn) + "</span>"
+        names = list(dict.fromkeys(n for n in (self.sample_for(getattr(m, "raw_path", "")) for m in ms) if n))
+        if len(names) > 1:
+            text += ("<br>" if text else "") + f"Files of {len(names)} samples: {', '.join(names)} " \
+                "(each is saved under its own sample)"
+        self.lbl_key.setText(text)
+        self.lbl_key.setVisible(bool(text))
 
     def attach(self, path, role="export"):
         """Call after writing an evaluated file: stores the entry and the file's path."""
@@ -718,11 +841,38 @@ class SaveToDB:
         except Exception as exc:
             return fail(str(exc), exc)
         ms = ms if isinstance(ms, list) else [ms]
+        # files of other samples in the same tab: each one is saved under its own sample
+        loose = self._unassigned(ms)
+        if loose:
+            if silent:
+                self._set_badge()
+                self._ask_later(loose)
+                return fail(f"{len(loose)} file(s) without a sample (e.g. {Path(loose[0]).name}).")
+            if not self._ask_files(loose):
+                self._set_badge()
+                return
+        # results that look wrong (bad fit, undefined error, ...) are not saved automatically
+        warn = quality_warnings(ms, self.technique)
+        if warn:
+            if silent:
+                self._set_badge(f"⚠ not saved automatically: {warn[0]}", warn=True)
+                return fail("check the evaluation: " + "; ".join(warn) + ". Press 'Save to database' to keep "
+                            "it anyway.")
+            ans = QMessageBox.question(
+                self.parent, "Save to database",
+                "This evaluation looks unreliable:\n\n• " + "\n• ".join(warn) + "\n\nSave it anyway?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ans != QMessageBox.Yes:
+                return
         try:
             db = current_db()
-            new_sample = db.get_sample(name) is None
+            per = {}
             for m in ms:
-                m.sample = name
+                per[id(m)] = self.sample_for(getattr(m, "raw_path", "")) or name
+            names = list(dict.fromkeys(per.values()))
+            new_names = [n for n in names if db.get_sample(n) is None]
+            for m in ms:
+                m.sample = per[id(m)]
                 m.technique = m.technique or self.technique
                 m.sample_type = self.cb_type.currentText()
                 if self.ed_note.text().strip():
@@ -731,6 +881,8 @@ class SaveToDB:
                 ctl = _controls_of(self.parent)
                 if ctl:     # the tab's controls, to open the evaluation again exactly as saved
                     m.settings = dict(m.settings or {}, _controls=ctl)
+                if warn:
+                    m.notes = ((m.notes or "") + " ⚠ " + "; ".join(warn)).strip()
                 db.save_measurement(m, replace=self.chk_replace.isChecked())
         except Exception as exc:
             return fail(str(exc), exc)
@@ -739,20 +891,27 @@ class SaveToDB:
             (f", {ncur} curve(s)" if ncur else "")
         if files:
             what += f", file {Path(files[-1][1]).name}"
+        if len(names) > 1:
+            counts = {n: sum(1 for v in per.values() if v == n) for n in names}
+            who = ", ".join(f"{n} ({k})" for n, k in counts.items())
+        else:
+            who = names[0] if names else name
         from datetime import datetime
         if getattr(db, "offline", False):
-            self.lbl.setText(f"{datetime.now():%H:%M:%S} kept {what} for <b>{name}</b> on this computer: "
+            self.lbl.setText(f"{datetime.now():%H:%M:%S} kept {what} for <b>{who}</b> on this computer: "
                              "the shared database cannot be reached; it is added automatically later.")
-            self._set_badge(f"✔ kept {datetime.now():%H:%M} for {name} (offline)")
+            self._set_badge(f"✔ kept {datetime.now():%H:%M} for {who} (offline)")
         else:
-            self.lbl.setText(f"saved {what}" + (" (new sample)" if new_sample else "") + ".")
-            self._set_badge(f"✔ saved {datetime.now():%H:%M} for {name}")
-        if new_sample and "film" in self.cb_type.currentText().lower():
-            # a new thin-film sample: did it take a substrate from the stock? (asked once per sample)
-            from .substrate_prompt import ask_new_sample
-            sub = ask_new_sample(self.parent, name)
-            if sub:
-                self.lbl.setText(self.lbl.text() + f" Substrate: {sub}.")
+            self.lbl.setText(f"saved {what}" + (f" (new sample: {', '.join(new_names)})" if new_names else "")
+                             + (f" for {who}" if len(names) > 1 else "") + ".")
+            self._set_badge(f"✔ saved {datetime.now():%H:%M} for {who}")
+        for n in new_names:
+            if "film" in self.cb_type.currentText().lower():
+                # a new thin-film sample: did it take a substrate from the stock? (asked once per sample)
+                from .substrate_prompt import ask_new_sample
+                sub = ask_new_sample(self.parent, n)
+                if sub:
+                    self.lbl.setText(self.lbl.text() + f" Substrate of {n}: {sub}.")
         self._on_name()
         changed_soon()
 

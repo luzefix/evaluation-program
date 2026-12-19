@@ -23,7 +23,7 @@ import pandas as pd
 T_COND = {"T"}
 H_COND = {"B", "H", "B_max", "B max", "field"}
 # widths, steps and fit by-products that carry the unit K or T but are no transition
-NOT_TRANSITION = re.compile(r"^(d|Δ|delta|w\d*$|width|sigma|FWHM|excluded|R0|step|T_manual_err)", re.I)
+NOT_TRANSITION = re.compile(r"^(d|Δ|delta|w\d*$|width|sigma|FWHM|excluded|R0|step|T_manual_err|theta|θ)", re.I)
 
 
 @dataclass

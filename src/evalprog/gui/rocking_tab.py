@@ -279,8 +279,7 @@ class RockingTab(QWidget):
                 self.files.add_item(s.name)
                 self.log(f"Loaded {s.name}: {s.omega.size} points, ω {s.omega.min():.4f}–{s.omega.max():.4f}°"
                          + (f", sample {e['sample']}" if e["sample"] else ""))
-                if first_new is None:
-                    first_new = len(self.entries) - 1
+                first_new = len(self.entries) - 1     # the last added curve becomes the highlighted one
         if first_new is not None:
             self.list.setCurrentRow(first_new)
         for err in errors:

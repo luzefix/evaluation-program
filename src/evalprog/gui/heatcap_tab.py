@@ -55,7 +55,7 @@ class HeatCapacityTab(QWidget):
                                         "the highlighted one is analysed and exported.")
         self.list = self.files.list
         self.list.itemChanged.connect(lambda *_: self.redraw())
-        self.list.currentItemChanged.connect(lambda *_: self.redraw())
+        self.list.currentItemChanged.connect(lambda *_: (self._follow_sample(), self.redraw()))
         lay.addWidget(self.files.group)
 
         # ---- 2 sample, addenda, normalisation
@@ -244,12 +244,41 @@ class HeatCapacityTab(QWidget):
                                 data=e["key"], tip=str(d.path))
         self.log(f"Loaded {d.path.name}: {d.n} points, {len(groups)} field(s), unit {d.unit}"
                  + (f", header mass {d.sample.mass_mg:g} mg" if d.sample.mass_mg else ""))
-        if self.list.currentRow() < 0 and self.list.count():
-            self.list.setCurrentRow(self.list.count() - len(groups))
-        if len(self.entries) == len(groups):          # first file: pre-fill sample data and name
+        if len(self.entries) == len(groups):          # first file: pre-fill sample data
             self.on_from_header(quiet=True)
-            self.db.set_source(d.path)
+        # the new file becomes the highlighted one; its sample is recognised or asked for
+        self.list.setCurrentRow(self.list.count() - len(groups))
+        self.db.set_source(d.path)
+        self.auto_evaluate(self.entries[-len(groups):])
         self.redraw()
+
+    def _follow_sample(self):
+        """Sample field shows the sample of the highlighted file."""
+        e = self._cur()
+        if e is not None:
+            self.db.set_source(e["data"].path)
+
+    def auto_evaluate(self, entries):
+        """Standard numbers of newly loaded curves without pressing buttons: transitions (T_peak /
+        T_step) and the low-temperature fit γ, β (θ_D). Failures only go to the log; the buttons
+        redo them with other settings."""
+        cur = self.list.currentRow()
+        keys = [e["key"] for e in entries]
+        for r in range(self.list.count()):
+            if self.list.item(r).data(Qt.UserRole) not in keys:
+                continue
+            self.list.blockSignals(True)
+            self.list.setCurrentRow(r)
+            self.list.blockSignals(False)
+            for fn in (self._detect, self._low_fit):
+                try:
+                    fn()
+                except Exception as exc:
+                    self.log(f"  (automatic) {exc}")
+        self.list.blockSignals(True)
+        self.list.setCurrentRow(cur)
+        self.list.blockSignals(False)
+        self.db.auto()
 
     def on_remove(self, rows):
         for r in rows:
@@ -916,8 +945,9 @@ class HeatCapacityTab(QWidget):
         d = e["data"]
         multi = len(self.entries) > 1
         res = []
-        for r in self.rows.values():
-            res.append(Result(r["key"], r["value"], r["err"], r["unit"], r["label"]))
+        for k, r in self.rows.items():
+            if str(k[0]).startswith(f"{d.path}|"):        # only results of this file
+                res.append(Result(r["key"], r["value"], r["err"], r["unit"], r["label"]))
         curves = []
         for ent in self._ticked() or [e]:
             try:

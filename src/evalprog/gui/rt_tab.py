@@ -48,7 +48,7 @@ class RTTab(QWidget):
                                         "analysed and saved.")
         self.list = self.files.list
         self.list.itemChanged.connect(lambda *_: self.redraw())
-        self.list.currentItemChanged.connect(lambda *_: self.redraw())
+        self.list.currentItemChanged.connect(lambda *_: (self._follow_sample(), self.redraw()))
         lay.addWidget(self.files.group)
         self.chk_delay = QCheckBox("Correct filter delay (lock-in program, continuous ramps)")
         self.chk_delay.setChecked(True)
@@ -102,6 +102,9 @@ class RTTab(QWidget):
         lay.addWidget(self.grp_export)
         self.db = SaveToDB("R(T)", self.db_record, self, figure=self._db_figure,
                            main_axes=lambda: self.ax1)
+        from .presets import Presets
+        self.presets = Presets(self, thickness=self.sp_t)
+        self.db.sample_hooks.append(self.presets.apply)
         self.ed_name = self.db.ed_sample          # sample name (used for file names and the table)
         lay.addWidget(self.db.group)
         self.analysed = {}     # (dataset, channel) -> {"values": {...}, "mode": str, "branch": str}
@@ -265,12 +268,11 @@ class RTTab(QWidget):
         di = len(self.datasets) - 1
         for ci, ch in enumerate(d.channels):
             self.files.add_item(f"{Path(path).name} | {ch.name}", (di, ci), checked=ci == 0)
-        if self.list.currentRow() < 0:
-            self.list.setCurrentRow(0)
-        if not self.ed_name.text():
-            self.db.set_source(path)
-        if not self.ed_name.text():
-            self.ed_name.setText(Path(path).stem)
+        # the new file becomes the highlighted one (analysis, plot and sample follow it); the
+        # sample is recognised from the file name or asked for, never the file name itself
+        self.list.setCurrentRow(self.list.count() - len(d.channels))
+        self.db.set_source(path)
+        self._auto_analyse()
         self.log(f"Loaded {Path(path).name}: {d.source}, {len(d.channels)} channel(s), "
                  f"{np.nanmin(d.temperature):.2f}…{np.nanmax(d.temperature):.2f} K, {len(d.temperature)} points")
         self._refresh_cmp()
@@ -360,6 +362,14 @@ class RTTab(QWidget):
             T, y = T[ok], y[ok]
         return T, y, label or f"{Path(d.path).name} | {ch.name}", unit
 
+    def _follow_sample(self):
+        """Sample field shows the sample of the highlighted file."""
+        it = self.list.currentItem()
+        if it is not None and it.data(Qt.UserRole) is not None:
+            di = it.data(Qt.UserRole)[0]
+            if 0 <= di < len(self.datasets):
+                self.db.set_source(self.datasets[di].path)
+
     # --------------------------------------------------------------- plot
     def redraw(self):
         self.ax1.clear()
@@ -419,13 +429,56 @@ class RTTab(QWidget):
             self.redraw()
 
     # --------------------------------------------------------------- analysis
-    def on_analyse(self):
+    @staticmethod
+    def auto_mode(T, y) -> int:
+        """Kind of analysis that fits the curve: 0 superconducting (R drops to ~0), 2 metal-insulator
+        (R rises towards low T), else 1 (kinks / magnetic transitions)."""
+        T, y = np.asarray(T, float), np.asarray(y, float)
+        ok = np.isfinite(T) & np.isfinite(y)
+        T, y = T[ok], y[ok]
+        if T.size < 20 or np.ptp(T) <= 0:
+            return 1
+        o = np.argsort(T)
+        T, y = T[o], np.abs(y[o])
+        lo = T <= T[0] + 0.05 * np.ptp(T)
+        hi = T >= T[-1] - 0.10 * np.ptp(T)
+        r_lo, r_hi, r_max = float(np.median(y[lo])), float(np.median(y[hi])), float(np.max(y))
+        if r_max > 0 and r_lo < 0.05 * r_max:
+            return 0
+        low_part = T <= T[0] + 0.15 * np.ptp(T)
+        if low_part.sum() >= 5 and np.polyfit(T[low_part], y[low_part], 1)[0] < 0 and r_lo > 1.02 * np.min(y):
+            return 2
+        if r_lo > r_hi:
+            return 2
+        return 1
+
+    def _auto_analyse(self):
+        """After loading: analysis of the highlighted curve with the kind that fits the data."""
+        it = self.list.currentItem()
+        if it is None:
+            return
+        try:
+            c = self.curve(it)
+            if c is None:
+                return
+            self.cb_mode.setCurrentIndex(self.auto_mode(c[0], c[1]))
+        except Exception:
+            return
+        self.on_analyse(quiet=True)
+
+    def _fail(self, title, exc, quiet):
+        if quiet:
+            self.log(f"  {title}: {exc}")
+        else:
+            show_error(self, title, exc)
+
+    def on_analyse(self, *_, quiet=False):
         it = self.list.currentItem()
         if it is None:
             return
         c = self.curve(it)
         if c is None:
-            show_error(self, "No data", ValueError("This branch has no data."))
+            self._fail("No data", ValueError("This branch has no data."), quiet)
             return
         T, y, label, unit = c
         tmin = self.sp_tmin.value()
@@ -506,7 +559,7 @@ class RTTab(QWidget):
                 row += vals + [hyst]
                 details = ", ".join(br.keys())
         except Exception as exc:
-            show_error(self, "Analysis failed", exc)
+            self._fail("Analysis failed", exc, quiet)
             return
         if np.isfinite(rrr_v):
             txt += f"<br>RRR (R({self.sp_rrr_hi.value():.0f} K)/R(T_min)) = {rrr_v:.3f}"

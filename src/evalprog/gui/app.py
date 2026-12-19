@@ -15,7 +15,7 @@ from evalprog import __version__, materials, profile, registry
 
 from evalprog.db import elab
 
-from .db_widgets import current_db
+from .db_widgets import _fkey, current_db
 from . import help as page_help
 from . import session
 from . import setup_dialog
@@ -309,86 +309,40 @@ class MainWindow(QMainWindow):
             add_recent(page, key, paths)
 
     def reopen_recent(self, entry: dict):
-        tab = getattr(self, entry.get("widget", ""), None)
-        if tab is None or not Path(entry["path"]).exists():
+        from .loading import IMPORTERS, import_files
+        key = next((k for k, i in IMPORTERS.items() if i.attr == entry.get("widget")), None)
+        if key is None or not Path(entry["path"]).exists():
             return
         try:
-            if hasattr(tab, "add_files"):
-                tab.add_files([entry["path"]])
-            elif hasattr(tab, "add_file"):
-                tab.add_file(entry["path"])
-            else:
-                tab.load(entry["path"])
+            import_files(self, key, [entry["path"]])
         except Exception as exc:
             QMessageBox.warning(self, "Open again", f"Could not open {entry['path']}:\n{exc}")
             return
-        self.show_tab(tab)
         self.sidebar.select(entry.get("page", ""))
 
     def open_measurements(self, rows):
         """Load the raw files of database rows into their analysis tabs."""
+        from .loading import IMPORTERS, import_files, key_for_technique
         by_tech = {}
         for r in rows:
             by_tech.setdefault(r["technique"], []).append(r)
         last = None
         for tech, rs in by_tech.items():
-            paths = list(dict.fromkeys(r["raw_path"] for r in rs))
-            sample = rs[-1]["sample"]
-            if tech == "XRD":
-                for p in paths:
-                    self.xrd.load(p)
-                tab = self.xrd
-            elif tech == "XRC":
-                self.rocking.add_files(paths)
-                tab = self.rocking
-            elif tech == "XRR":
-                self.xrr.add_files(paths)
-                tab = self.xrr
-            elif tech == "RSM":
-                for p in paths:
-                    self.rsm.load(p)
-                tab = self.rsm
-            elif tech == "AFM":
-                for p in paths:
-                    self.afm.load(p)
-                tab = self.afm
-            elif tech == "TEM":
-                for p in paths:
-                    self.tem.load(p)
-                tab = self.tem
-            elif tech == "EBSD":
-                for p in paths:
-                    self.ebsd.load(p)
-                tab = self.ebsd
-            elif tech == "MPMS":
-                for p in paths:
-                    self.mpms.load(p)
-                tab = self.mpms
-            elif tech == "Heat capacity":
-                for p in paths:
-                    self.heatcap.load(p)
-                tab = self.heatcap
-            elif tech == "Noise":
-                for p in paths:
-                    self.noise.add_file(p)
-                tab = self.noise
-            elif tech in ("Relaxation", "f-Scan"):
-                tab = self.relaxation if tech == "Relaxation" else self.fsweep
-                tab.add_files(paths)
-            elif tech in ("R(H)", "R(φ)"):
-                from evalprog.core.harmonics import real_path    # '<file>_DEV…_xx.h5' → '<file>.h5'
-                self.harmonics.add_files(list(dict.fromkeys(str(real_path(p)) for p in paths)))
-                tab = self.harmonics
-            elif tech == "R(T)":
-                loaded = {str(d.path) for d in self.rt.datasets}
-                for p in paths:
-                    if str(p) not in loaded:
-                        self.rt.add_file(p)
-                tab = self.rt
-            else:
+            key = key_for_technique(tech)
+            if key is None:
                 continue
-            tab.db.ed_sample.setText(sample)
-            tab.db._on_name()
+            paths = list(dict.fromkeys(r["raw_path"] for r in rs))
+            if tech in ("R(H)", "R(φ)", "R(H) stepwise"):
+                from evalprog.core.harmonics import real_path    # '<file>_DEV…_xx.h5' → '<file>.h5'
+                paths = list(dict.fromkeys(str(real_path(p)) for p in paths))
+            tab = getattr(self, IMPORTERS[key].attr)
+            # each file keeps the sample it was saved under (no 'Which sample?' on opening)
+            for r in rs:
+                tab.db._file_samples[_fkey(r["raw_path"])] = r["sample"]
+            for p in paths:
+                tab.db._file_samples.setdefault(_fkey(p), rs[-1]["sample"])
+            import_files(self, key, paths, show=False)
+            tab.db.set_source(paths[-1])
             self._restore_controls(tab, rs)
             if tech in ("R(H)", "R(φ)"):
                 tab.on_run()                 # evaluated with the restored settings

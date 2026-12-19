@@ -17,38 +17,14 @@ from PySide6.QtWidgets import QInputDialog, QTabBar
 
 MAX_FILES = 400
 
-# technique key -> (tab attribute, label, extensions it takes, loader name)
-_T = {
-    "xrd": ("xrd", "XRD 2θ-ω", {".xy", ".txt", ".csv", ".dat", ".xrdml"}),
-    "rocking": ("rocking", "XRD rocking curve", {".xrdml", ".xy", ".txt", ".csv", ".dat"}),
-    "xrr": ("xrr", "XRR", {".xrdml", ".xy", ".txt", ".dat", ".csv", ".asc"}),
-    "rsm": ("rsm", "RSM", {".xrdml", ".csv"}),
-    "rt": ("rt", "R(T)", {".dat", ".txt", ".csv", ".lvm", ".h5"}),
-    "harmonics": ("harmonics", "R(H) / Harmonics", {".txt", ".dat", ".csv", ".lvm", ".h5"}),
-    "noise": ("noise", "Noise", {".h5", ".hdf5", ".csv"}),
-    "relaxation": ("relaxation", "Relaxation", {".h5", ".hdf5", ".csv", ".dat", ".txt"}),
-    "fsweep": ("fsweep", "f-Sweep", {".h5", ".hdf5", ".csv", ".dat", ".txt"}),
-    "afm": ("afm", "AFM", {".spm", ".txt", ".asc", ".dat"}),
-    "mpms": ("mpms", "MPMS", {".dat"}),
-    "heatcap": ("heatcap", "Heat capacity", {".dat", ".csv", ".txt"}),
-    "ellipsometry": ("ellipsometry", "Ellipsometry", {".txt", ".dat"}),
-    "tem": ("tem", "TEM", {".dm3", ".dm4"}),
-    "ebsd": ("ebsd", "EBSD", {".ang", ".ctf", ".h5oina"}),
-}
+# technique key -> (tab attribute, label, extensions it takes): from the one import table
+from .loading import IMPORTERS, import_files  # noqa: E402
+
+_T = {k: (i.attr, i.label, set(i.exts)) for k, i in IMPORTERS.items()}
 _UNIQUE = {".dm3": "tem", ".dm4": "tem", ".ang": "ebsd", ".ctf": "ebsd", ".h5oina": "ebsd",
            ".spm": "afm", ".lvm": None, ".asc": None}
 _ALL_EXT = set().union(*(v[2] for v in _T.values()))
 
-
-def _loader(w, key):
-    t = getattr(w, _T[key][0])
-    if key in ("rocking", "xrr", "harmonics", "relaxation", "fsweep"):
-        return t, (lambda p: t.add_files([p]))
-    if key in ("rt", "noise", "mpms", "heatcap"):
-        return t, t.add_file
-    if key == "ellipsometry":
-        return t, t.load_film
-    return t, t.load
 
 
 def expand(urls) -> list[Path]:
@@ -187,7 +163,7 @@ class DropFilter(QObject):
             w.statusBar().showMessage("Nothing to load in the dropped items.", 6000)
             return
         pref = self._key_of(target if target is not None else w.current_tab())
-        n, last, errs, asked = 0, None, [], {}
+        errs, asked, by_key = [], {}, {}
         for p in files:
             c = candidates(p)
             if not c:
@@ -199,15 +175,15 @@ class DropFilter(QObject):
                 key = c[0] if len(c) == 1 else (sniff(p, c) or asked.get(p.suffix.lower()) or self._ask(p, c, asked))
             if key is None:
                 continue
+            by_key.setdefault(key, []).append(str(p))
+        # all files of one tab in one go, the same way as 'Add files …' (see loading.py)
+        n = 0
+        for key, paths in by_key.items():
             try:
-                tab, load = _loader(w, key)
-                load(str(p))
-                n += 1
-                last = tab
+                errs += import_files(w, key, paths)
+                n += len(paths)
             except Exception as exc:
-                errs.append(f"{p.name}: {exc}")
-        if last is not None:
-            w.show_tab(last)
+                errs.append(f"{IMPORTERS[key].label}: {exc}")
         msg = f"{n} file(s) loaded by drag & drop"
         if errs:
             msg += f"; skipped: {'; '.join(errs[:3])}" + (" …" if len(errs) > 3 else "")
