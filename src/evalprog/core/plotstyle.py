@@ -154,6 +154,57 @@ def apply_fonts(fig, fonts: dict | None = None):
         _set_size(getattr(fg, "_supylabel", None), f["label"])
 
 
+LEGEND_MAX_W, LEGEND_MAX_H = 0.34, 0.45     # largest share of the axes a legend may cover
+LEGEND_MIN_SIZE = 4.5
+
+
+def fit_legends(fig, renderer):
+    """Keeps legends from eating the plot: a legend larger than a third of its axes (many curves,
+    long names) is shrunk step by step down to 5 pt; if it still does not fit it is hidden and the
+    plot says so. Legends that fit are left untouched. Runs before every draw (screen and file)."""
+    for ax in _axes_of(fig):
+        leg = ax.get_legend()
+        if leg is None:
+            continue
+        texts = list(leg.get_texts()) + [leg.get_title()]
+        base = getattr(leg, "_ep_fit", None)
+        if base is None or any(abs(t.get_fontsize() - base["set"].get(id(t), -1)) > 1e-6 for t in texts[:-1]):
+            # first time, or the size was changed from outside: new reference
+            base = {"orig": {id(t): t.get_fontsize() for t in texts}, "set": {}}
+            leg._ep_fit = base
+        for t in texts:
+            if id(t) in base["orig"]:
+                t.set_fontsize(base["orig"][id(t)])
+        leg.set_visible(True)
+        ab = ax.get_window_extent(renderer)
+        if ab.width <= 0 or ab.height <= 0:
+            continue
+        scale = 1.0
+        while True:
+            lb = leg.get_window_extent(renderer)
+            if lb.width <= LEGEND_MAX_W * ab.width and lb.height <= LEGEND_MAX_H * ab.height:
+                break
+            smallest = min(base["orig"][id(t)] * scale for t in texts)
+            if smallest * 0.9 < LEGEND_MIN_SIZE:
+                if lb.width <= 1.5 * LEGEND_MAX_W * ab.width and lb.height <= 1.5 * LEGEND_MAX_H * ab.height:
+                    break            # small enough at the smallest size: keep it
+                leg.set_visible(False)
+                if not getattr(ax, "_ep_leg_note", None):
+                    ax._ep_leg_note = ax.text(0.99, 0.99, f"legend hidden ({len(texts) - 1} entries)",
+                                              transform=ax.transAxes, ha="right", va="top", fontsize=6,
+                                              color="0.4")
+                break
+            scale *= 0.9
+            for t in texts:
+                t.set_fontsize(max(LEGEND_MIN_SIZE, base["orig"][id(t)] * scale))
+        else:
+            pass
+        if leg.get_visible() and getattr(ax, "_ep_leg_note", None):
+            ax._ep_leg_note.remove()
+            ax._ep_leg_note = None
+        base["set"] = {id(t): t.get_fontsize() for t in texts[:-1]}
+
+
 class FontFigure(Figure):
     """matplotlib Figure that applies the global font sizes before every draw (screen and file)."""
 
@@ -161,6 +212,10 @@ class FontFigure(Figure):
         if any(FONTS.values()) or getattr(self, "_ep_fonts_on", False):
             apply_fonts(self)
             self._ep_fonts_on = any(FONTS.values())
+        try:
+            fit_legends(self, renderer)
+        except Exception:        # never let the legend fit break a plot
+            pass
         super().draw(renderer)
 
 

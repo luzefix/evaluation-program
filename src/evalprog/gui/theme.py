@@ -217,6 +217,21 @@ QGroupBox::title {{
     padding: 0 4px; color: {t.accent}; font-weight: 600; font-size: 10pt;
 }}
 QGroupBox::indicator {{ width: 14px; height: 14px; }}
+/* each kind of step gets its own coloured edge, so files / sample / evaluation / fit / export are told apart */
+QGroupBox[kind="files"] {{ border-left: 4px solid #3D5DB8; }}
+QGroupBox[kind="files"]::title {{ color: #3D5DB8; }}
+QGroupBox[kind="sample"] {{ border-left: 4px solid {t.border_strong}; }}
+QGroupBox[kind="sample"]::title {{ color: {t.text_muted}; }}
+QGroupBox[kind="eval"] {{ border-left: 4px solid {t.accent}; background: {t.accent_soft}; }}
+QGroupBox[kind="fit"] {{ border-left: 4px solid #8C5BD6; }}
+QGroupBox[kind="fit"]::title {{ color: #8C5BD6; }}
+QGroupBox[kind="export"] {{ border-left: 4px solid {t.text_muted}; }}
+QGroupBox[kind="export"]::title {{ color: {t.text_muted}; }}
+QGroupBox[kind="db"], QGroupBox#dbBar {{ border-left: 4px solid {t.amber}; }}
+QGroupBox[kind="db"]::title, QGroupBox#dbBar::title {{ color: {t.amber}; }}
+QWidget#actionBar {{ background: {t.panel}; border: 1px solid {t.border}; border-radius: 6px; }}
+QLabel#actionBarLabel {{ color: {t.accent}; font-weight: 600; }}
+
 QLabel {{ background: transparent; }}
 QLabel:disabled {{ color: {t.text_muted}; }}
 

@@ -167,7 +167,7 @@ def scroll_panel(width=380):
     area.setWidget(inner)
     area.setWidgetResizable(True)
     area.setMinimumWidth(width + 32)      # room for the theme's group padding
-    area.setMaximumWidth(width + 140)
+    area.setMaximumWidth(width + 400)
     return area, lay
 
 

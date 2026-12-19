@@ -7,7 +7,8 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
-                               QFormLayout, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox)
+                               QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
+                               QSpinBox, QWidget)
 
 from evalprog.core.export import save_canvas
 from evalprog.db.naming import guess_sample
@@ -321,6 +322,49 @@ class SaveToDB:
                                                self.chk_loc, self.btn_elab, self.lbl])
         BUS.changed.connect(self._refresh_completer)
         self._refresh_completer()
+
+    def to_bar(self) -> QWidget:
+        """Re-arranges the 'Database' group as a compact two-row bar (for the bottom of a tab):
+        row 1 sample / type / note, row 2 the buttons and tick boxes. Returns the bar; the old
+        group is dropped (all widgets move over, so every reference stays valid)."""
+        from PySide6.QtWidgets import QFormLayout, QGridLayout, QGroupBox, QLabel
+        old = self.group
+        form = old.layout()
+        fields, others = [], []
+        for i in range(form.rowCount()):
+            lab = form.itemAt(i, QFormLayout.LabelRole)
+            fld = form.itemAt(i, QFormLayout.FieldRole)
+            span = form.itemAt(i, QFormLayout.SpanningRole)
+            if lab is not None and fld is not None and lab.widget() is not None and fld.widget() is not None:
+                fields.append((lab.widget().text(), fld.widget()))
+            elif span is not None and span.widget() is not None:
+                others.append(span.widget())
+            elif fld is not None and fld.widget() is not None:
+                others.append(fld.widget())
+        bar = QGroupBox("Database && lab book")
+        bar.setObjectName("dbBar")
+        g = QGridLayout(bar)
+        g.setContentsMargins(8, 4, 8, 4)
+        g.setVerticalSpacing(3)
+        col = 0
+        for text, w in fields:
+            g.addWidget(QLabel(text), 0, col)
+            g.addWidget(w, 0, col + 1)
+            col += 2
+        g.setColumnStretch(col - 1 if col else 0, 1)
+        row2 = QHBoxLayout()
+        info = [w for w in others if isinstance(w, QLabel)]
+        for w in others:
+            if w not in info:
+                row2.addWidget(w)
+        row2.addStretch(1)
+        for w in info:
+            row2.addWidget(w)
+        g.addLayout(row2, 1, 0, 1, max(col, 1))
+        old.hide()
+        old.setParent(None)
+        self.group = bar
+        return bar
 
     def _refresh_completer(self):
         names = sample_names()

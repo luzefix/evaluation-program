@@ -28,7 +28,7 @@ from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
-                               QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTabWidget, QToolButton,
+                               QLabel, QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from evalprog.core import plotstyle as ps
@@ -95,17 +95,128 @@ def tab_page(controls, plot):
     return w
 
 
+_ACTION_BUTTONS = ("btn_run", "btn_fit", "btn_fit_all")      # evaluation starters mirrored in the top bar
+
+
+def _group_kind(title: str) -> str:
+    """Role of a control-panel group from its title (the theme draws a coloured edge per role)."""
+    t = title.replace("&&", "&").strip().lower()
+    if "file" in t or t.startswith("1"):
+        return "files"
+    if t.startswith("export"):
+        return "export"
+    if t.startswith(("database", "datenbank")):
+        return "db"
+    if "sample" in t or "geometry" in t or t.startswith("2"):
+        return "sample"
+    if "fit" in t:
+        return "fit"
+    return "eval"
+
+
+def mark_groups(panel: QWidget):
+    """Gives every group box of a control panel its role (see theme.py: coloured left edge)."""
+    from PySide6.QtWidgets import QGroupBox
+    for g in panel.findChildren(QGroupBox):
+        if g.property("kind") is None:
+            g.setProperty("kind", _group_kind(g.title()))
+
+
+class _Mirror(QObject):
+    """Top-bar copy of a button elsewhere in the tab: a click presses the original; text and
+    enabled state follow it."""
+
+    def __init__(self, src: QPushButton, parent):
+        super().__init__(parent)
+        self.src = src
+        self.btn = QPushButton(src.text())
+        self.btn.clicked.connect(lambda: src.click())
+        self.sync()
+
+    def sync(self):
+        try:
+            self.btn.setText(self.src.text())
+            self.btn.setToolTip(self.src.toolTip())
+            self.btn.setEnabled(self.src.isEnabled())
+        except RuntimeError:        # original deleted
+            self.btn.setEnabled(False)
+
+
 def analysis_layout(owner: QWidget, panel, tabs: QTabWidget, log: "LogPanel", sizes=(720, 160)):
-    """Left panel | (sub-tabs over the log) – the frame of every analysis tab."""
+    """The frame of every analysis tab::
+
+        top bar        evaluation buttons (copies of the ▶ / fit buttons of the panel)
+        files | panel  |  sub-tabs over the log          (all dividers can be dragged)
+        bottom bar     Database & lab book in one row
+
+    The file list sits above the panel in its own splitter cell, so it can be pulled larger
+    when many files are loaded."""
+    from PySide6.QtWidgets import QSizePolicy
     right = QSplitter(Qt.Vertical)
     right.addWidget(tabs)
     right.addWidget(log)
     right.setSizes(list(sizes))
-    main = QHBoxLayout(owner)
-    main.setContentsMargins(8, 8, 8, 8)
-    main.setSpacing(8)
-    main.addWidget(panel)
-    main.addWidget(right, 1)
+    right.setStretchFactor(0, 1)
+
+    mark_groups(panel)
+    left = panel
+    grp = None
+    for name in ("files", "files_grp", "filegrp"):
+        g = getattr(getattr(owner, name, None), "group", None)
+        if g is not None:
+            grp = g
+            break
+    if grp is not None:
+        grp.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+        lst = getattr(getattr(owner, name), "list", None)
+        if lst is not None:
+            lst.setMinimumHeight(110)
+            lst.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        left = QSplitter(Qt.Vertical)
+        left.setChildrenCollapsible(False)
+        left.addWidget(grp)
+        left.addWidget(panel)
+        left.setStretchFactor(0, 1)
+        left.setStretchFactor(1, 2)
+        left.setSizes([320, 520])
+        left.setMinimumWidth(panel.minimumWidth())
+        mark_groups(grp)
+    hs = QSplitter(Qt.Horizontal)
+    hs.setChildrenCollapsible(False)
+    hs.addWidget(left)
+    hs.addWidget(right)
+    hs.setStretchFactor(0, 0)
+    hs.setStretchFactor(1, 1)
+    hs.setSizes([panel.minimumWidth() + 20, 1200])
+
+    main = QVBoxLayout(owner)
+    main.setContentsMargins(8, 6, 8, 6)
+    main.setSpacing(6)
+    mirrors = []
+    for n in _ACTION_BUTTONS:
+        b = getattr(owner, n, None)
+        if isinstance(b, QPushButton):
+            mirrors.append(_Mirror(b, owner))
+    if mirrors:
+        bar = QWidget()
+        bar.setObjectName("actionBar")
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(8, 3, 8, 3)
+        lab = QLabel("Evaluate:")
+        lab.setObjectName("actionBarLabel")
+        h.addWidget(lab)
+        for m in mirrors:
+            h.addWidget(m.btn)
+        h.addStretch(1)
+        main.addWidget(bar)
+        timer = QTimer(owner)
+        timer.setInterval(400)
+        timer.timeout.connect(lambda: [m.sync() for m in mirrors])
+        timer.start()
+    main.addWidget(hs, 1)
+    db = getattr(owner, "db", None)
+    if db is not None and hasattr(db, "to_bar"):
+        main.addWidget(db.to_bar())
     return right
 
 
