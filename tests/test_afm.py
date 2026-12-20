@@ -201,3 +201,46 @@ def test_flatten_terraces_untilted_is_nearly_identity():
     zl = afm.level_terraces(z)
     r = afm.flatten_terraces(zl)
     assert np.nanmedian(np.abs(r.z - zl)) < 0.05
+
+
+def _two_step_image(n=160, d=5.0, h1=0.4, h2=0.8, gx=2e-3, gy=-1e-3, seed=3):
+    """Two parallel step edges (tilted a little) on a tilted plane; pixel d nm."""
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[:n, :n]
+    X, Y = (x + 0.5) * d, (y + 0.5) * d
+    e1 = 0.3 * n * d + 0.1 * Y          # edge positions x(y)
+    e2 = 0.65 * n * d + 0.1 * Y
+    z = gx * X + gy * Y + h1 * (X > e1) + h2 * (X > e2) + rng.normal(0, 0.01, (n, n))
+    return z, d, (e1, e2)
+
+
+def test_tilt_plane_removes_plane_and_retilt_matches_correct():
+    z, d, _ = _two_step_image()
+    t = afm.tilt_plane(np.zeros((20, 30)) + 1.0, 2.0, 2.0, 0.0, 0.0)
+    assert np.allclose(t, 1.0)
+    c0 = afm.Corrections(scars=False, mask_features=False, background="none", rows="none", zero="median")
+    c1 = afm.Corrections(scars=False, mask_features=False, background="none", rows="none", zero="median",
+                         tilt_x_deg=0.1, tilt_y_deg=-0.05)
+    full = afm.correct(z, c1, d, d)
+    fast = afm.retilt(afm.correct(z, c0, d, d), c1, d, d)
+    assert np.allclose(full.z, fast.z)
+    assert full.log[-1] == fast.log[-1]
+
+
+def test_fit_step_lines_recovers_heights_and_tilt():
+    z, d, (e1, e2) = _two_step_image()
+    n = z.shape[0]
+    # hand-drawn lines: shifted by ~10 px and rotated a bit
+    l1 = ((0.3 * n * d + 50, 0.0), (0.3 * n * d + 0.1 * n * d + 20, n * d))
+    l2 = ((0.65 * n * d - 40, 0.0), (0.65 * n * d + 0.1 * n * d - 60, n * d))
+    fit = afm.fit_step_lines(z, d, d, [l1, l2])
+    assert fit.heights[0] == pytest.approx(0.4, abs=0.03)
+    assert fit.heights[1] == pytest.approx(0.8, abs=0.03)
+    assert np.tan(np.radians(fit.tilt_deg[0])) == pytest.approx(2e-3, abs=3e-4)
+    assert np.tan(np.radians(fit.tilt_deg[1])) == pytest.approx(-1e-3, abs=3e-4)
+    # refined line 1 passes closer to the real edge than the drawn one
+    mid_y = n * d / 2
+    real = 0.3 * n * d + 0.1 * mid_y
+    drawn = (l1[0][0] + l1[1][0]) / 2
+    ref = (fit.lines[0][0][0] + fit.lines[0][1][0]) / 2
+    assert abs(ref - real) < abs(drawn - real)

@@ -308,6 +308,17 @@ def level_polynomial(z, order=1, mask=None):
     return z - polynomial_background(z, order, mask)
 
 
+def tilt_plane(z, dx, dy, tilt_x_deg=0.0, tilt_y_deg=0.0):
+    """Manual levelling: subtract a plane that rises by ``tan(tilt_x_deg)`` along +x and
+    ``tan(tilt_y_deg)`` along +y (image centre fixed). Needs z and dx, dy in the same
+    length unit (nm). Returns a new array."""
+    z = np.asarray(z, float)
+    ny, nx = z.shape
+    x = (np.arange(nx) - (nx - 1) / 2.0) * dx
+    y = (np.arange(ny) - (ny - 1) / 2.0) * dy
+    return z - (np.tan(np.radians(tilt_x_deg)) * x[None, :] + np.tan(np.radians(tilt_y_deg)) * y[:, None])
+
+
 def plane_slopes(z, dx, dy, mask=None):
     """Mean slopes (dz/dx, dz/dy) of a least-squares plane, in units of z per nm."""
     ny, nx = z.shape
@@ -750,6 +761,8 @@ class Corrections:
     smooth_nm: float = 0.0          # Gaussian σ or median window (nm)
     zero: str = "median"
     terrace_bow: int = 2            # polynomial bow order for 'terraces' (0 = off, 2, 3)
+    tilt_x_deg: float = 0.0         # manual levelling on top of everything above (see tilt_plane)
+    tilt_y_deg: float = 0.0
 
 
 @dataclass
@@ -820,8 +833,24 @@ def correct(z, c: Corrections = Corrections(), dx=None, dy=None) -> Corrected:
     if c.smooth != "none" and c.smooth_nm > 0 and dx:
         z = smooth(z, c.smooth, c.smooth_nm, dx, dy or dx)
         log.append(f"smoothing: {c.smooth}, {c.smooth_nm:g} nm")
+    if c.tilt_x_deg or c.tilt_y_deg:
+        z = tilt_plane(z, dx or 1.0, dy or dx or 1.0, c.tilt_x_deg, c.tilt_y_deg)
+        log.append(_tilt_log(c))
     z = set_zero(z, c.zero)
     return Corrected(z=z, mask=mask, scars=scars, outliers=outl, log=log)
+
+
+def _tilt_log(c: Corrections) -> str:
+    return f"manual tilt: x {c.tilt_x_deg:+.4f}°, y {c.tilt_y_deg:+.4f}°"
+
+
+def retilt(base: Corrected, c: Corrections, dx, dy) -> Corrected:
+    """Fast path for the manual tilt: ``base`` is ``correct()`` of the same settings with zero
+    tilt; the tilt is the last step of ``correct`` so only a plane has to be subtracted."""
+    z = tilt_plane(base.z, dx or 1.0, dy or dx or 1.0, c.tilt_x_deg, c.tilt_y_deg)
+    z = set_zero(z, c.zero)
+    return Corrected(z=z, mask=base.mask, scars=base.scars, outliers=base.outliers,
+                     log=list(base.log) + [_tilt_log(c)])
 
 
 # --------------------------------------------------------------------------- analysis
@@ -1338,3 +1367,172 @@ def auto_profile(z, dx, dy, fraction=0.8, width_factor=0.4, min_width=3, max_wid
     else:
         w = int(round(0.02 * min(nx, ny)))
     return AutoProfile(p0, p1, int(np.clip(w, min_width, max_width)), sd)
+
+
+# --------------------------------------------------------------------------- steps from user lines
+
+
+@dataclass
+class LineStepFit:
+    lines: list               # refined step lines ((x0, y0), (x1, y1)) in nm, ordered across the image
+    heights: np.ndarray       # step height of every line (terrace i+1 minus terrace i, at the line centre)
+    errors: np.ndarray        # 1σ statistical (neighbouring pixels are correlated: lower bound)
+    slopes: np.ndarray        # (n_terraces, 2): dz/dx, dz/dy of every terrace (height unit per nm)
+    tilt_deg: tuple           # (x, y) angles of the mean terrace plane
+    sigma_nm: float           # fitted edge width (Gaussian-blurred step)
+    shifts_nm: np.ndarray     # refinement of every line: shift along its normal
+    rotations_deg: np.ndarray # … and rotation about its centre
+    rms: float                # residual rms of the fit
+    n_points: int
+    separate_tilt: bool
+
+
+def fit_step_lines(z, dx, dy, lines, mask=None, refine=True, separate_tilt=False,
+                   max_points=80_000, max_shift_frac=0.15, max_rotation_deg=15.0) -> LineStepFit:
+    """Fit terrace planes and step heights from step edges the user has drawn as straight lines.
+
+    Model (all pixels, no edge zone cut out): ``z = a + gx·x + gy·y + Σ_k H_k · S_k(x, y)`` with
+    the smooth step ``S_k = ½(1 + erf(d_k / (√2 σ)))`` and ``d_k`` the signed distance from line k.
+    The plane (gx, gy) is common to all terraces unless ``separate_tilt`` (every terrace its own
+    plane, step height = difference of the neighbouring planes at the line centre). Plane
+    coefficients and heights are linear → solved exactly for given lines; the position and
+    angle of each line and the common edge width σ are refined by a robust nonlinear fit
+    (``refine=False``: lines fixed, only σ). Lines may be non-parallel but must not cross inside
+    the image; they are ordered across the image (terrace 0 | line 0 | terrace 1 | …).
+    Pixels in ``mask`` (pits, particles) are ignored."""
+    from scipy.optimize import least_squares
+    from scipy.special import erf
+
+    z = np.asarray(z, float)
+    ny, nx = z.shape
+    dy = dy or dx
+    W, H = nx * dx, ny * dy
+    if not lines:
+        raise ValueError("at least one step line is needed")
+    P = [(np.asarray(a, float), np.asarray(b, float)) for a, b in lines]
+    mid = np.array([(a + b) / 2 for a, b in P])
+    half = np.array([np.hypot(*(b - a)) / 2 for a, b in P])
+    if np.any(half < 2 * min(dx, dy)):
+        raise ValueError("a step line is too short")
+    ang = np.array([np.arctan2(b[1] - a[1], b[0] - a[0]) for a, b in P])
+    alpha = ang + np.pi / 2                                    # normal angle
+    n_l = len(P)
+    # order the lines across the image: normals all point the same way
+    if n_l > 1:
+        far = int(np.argmax(np.hypot(*(mid - mid[0]).T)))
+        sep = mid[far] - mid[0]
+    else:
+        sep = np.array([np.cos(alpha[0]), np.sin(alpha[0])])
+    ref = np.array([np.cos(alpha[0]), np.sin(alpha[0])])
+    if ref @ sep < 0:
+        alpha[0] += np.pi
+        ref = -ref
+    for k in range(1, n_l):
+        if np.array([np.cos(alpha[k]), np.sin(alpha[k])]) @ ref < 0:
+            alpha[k] += np.pi
+    order = np.argsort(mid @ ref)
+    mid, half, ang, alpha = mid[order], half[order], ang[order], alpha[order]
+    orig_dir = np.array([P[i][1] - P[i][0] for i in order])
+
+    ok = np.isfinite(z)
+    if mask is not None:
+        ok &= ~np.asarray(mask, bool)
+    stride = max(1, int(np.ceil(np.sqrt(max(ok.sum(), 1) / max_points))))
+    sub = ok[::stride, ::stride]
+    ii, jj = np.nonzero(sub)
+    if ii.size < 20 * (3 * (n_l + 1) + n_l):
+        raise ValueError("too few valid pixels for the step fit")
+    X = (jj * stride + 0.5) * dx
+    Y = (ii * stride + 0.5) * dy
+    zv = z[::stride, ::stride][ii, jj]
+    Xc, Yc = (X - W / 2) / W, (Y - H / 2) / W
+    pix = max(dx, dy) * stride
+
+    def steps(dlt, phi, sig):
+        a = alpha + phi
+        d = np.cos(a)[:, None] * (X[None] - mid[:, 0, None]) + np.sin(a)[:, None] * (Y[None] - mid[:, 1, None]) \
+            - dlt[:, None]
+        return 0.5 * (1.0 + erf(d / (np.sqrt(2.0) * sig)))
+
+    def design(S, xc, yc):
+        one = np.ones_like(xc)
+        if not separate_tilt:
+            return np.column_stack([one, xc, yc] + [S[k] for k in range(n_l)])
+        w = [1.0 - S[0]] + [S[k - 1] - S[k] for k in range(1, n_l)] + [S[-1]]
+        return np.column_stack([c for wr in w for c in (wr, wr * xc, wr * yc)])
+
+    d_unit, p_unit = 5 * pix, 0.02
+    sig0 = 1.5 * pix
+    s_lo, s_hi = 0.5 * pix, 0.1 * min(W, H)
+
+    def unpack(q):
+        if refine:
+            dlt, phi, sig = q[:n_l] * d_unit, q[n_l:2 * n_l] * p_unit, np.exp(q[-1])
+        else:
+            dlt, phi, sig = np.zeros(n_l), np.zeros(n_l), np.exp(q[-1])
+        return dlt, phi, sig
+
+    def solve(q, w=None):
+        S = steps(*unpack(q))
+        A = design(S, Xc, Yc)
+        if w is None:
+            coef = np.linalg.lstsq(A, zv, rcond=None)[0]
+        else:
+            sw = np.sqrt(w)
+            coef = np.linalg.lstsq(A * sw[:, None], zv * sw, rcond=None)[0]
+        return coef, zv - A @ coef, A, S
+
+    q0 = np.r_[np.zeros(2 * n_l), np.log(sig0)] if refine else np.array([np.log(sig0)])
+    r0 = solve(q0)[1]
+    fs = max(1.5 * robust_sigma(r0), 1e-9)
+    mx = max_shift_frac * max(W, H) / d_unit
+    mr = np.radians(max_rotation_deg) / p_unit
+    lo = np.r_[-mx * np.ones(n_l), -mr * np.ones(n_l), np.log(s_lo)] if refine else np.array([np.log(s_lo)])
+    hi = np.r_[mx * np.ones(n_l), mr * np.ones(n_l), np.log(s_hi)] if refine else np.array([np.log(s_hi)])
+    q0 = np.clip(q0, lo + 1e-9, hi - 1e-9)
+    sol = least_squares(lambda q: solve(q)[1], q0, bounds=(lo, hi), loss="soft_l1", f_scale=fs,
+                        diff_step=1e-3, max_nfev=80)
+    q = sol.x
+    # final linear fit with Huber weights (outliers: pits, particles, scars)
+    w = np.ones_like(zv)
+    for _ in range(4):
+        coef, r, A, S = solve(q, w)
+        c = max(1.5 * robust_sigma(r), 1e-9)
+        w = np.where(np.abs(r) <= c, 1.0, c / np.maximum(np.abs(r), 1e-30))
+    dlt, phi, sig = unpack(q)
+    dof = max(1, zv.size - A.shape[1])
+    s2 = float((w * r * r).sum() / dof)
+    cov = s2 * np.linalg.pinv((A * w[:, None]).T @ A)
+
+    # step height of line k: plane of terrace k+1 minus plane of terrace k at the line centre
+    a_f = alpha + phi
+    cen = mid + dlt[:, None] * np.c_[np.cos(a_f), np.sin(a_f)]
+    heights, errors = np.zeros(n_l), np.zeros(n_l)
+    for k in range(n_l):
+        xc, yc = np.array([(cen[k, 0] - W / 2) / W]), np.array([(cen[k, 1] - H / 2) / W])
+        rows = []
+        for reg in (k, k + 1):
+            Sr = np.array([[1.0 if j < reg else 0.0] for j in range(n_l)])
+            rows.append(design(Sr, xc, yc)[0])
+        cvec = rows[1] - rows[0]
+        heights[k] = float(cvec @ coef)
+        errors[k] = float(np.sqrt(max(cvec @ cov @ cvec, 0.0)))
+    if separate_tilt:
+        slopes = np.array([[coef[3 * r + 1], coef[3 * r + 2]] for r in range(n_l + 1)]) / W
+        reg_w = [1.0 - S[0]] + [S[k - 1] - S[k] for k in range(1, n_l)] + [S[-1]]
+        area = np.array([wr.mean() for wr in reg_w])
+        mean_s = (slopes * area[:, None]).sum(0) / max(area.sum(), 1e-12)
+    else:
+        slopes = np.tile(np.array([coef[1], coef[2]]) / W, (n_l + 1, 1))
+        mean_s = slopes[0]
+    out_lines = []
+    for k in range(n_l):
+        t = np.array([np.sin(a_f[k]), -np.cos(a_f[k])])
+        if t @ orig_dir[k] < 0:
+            t = -t
+        out_lines.append((tuple(cen[k] - half[k] * t), tuple(cen[k] + half[k] * t)))
+    return LineStepFit(lines=out_lines, heights=heights, errors=errors, slopes=slopes,
+                       tilt_deg=(float(np.degrees(np.arctan(mean_s[0]))), float(np.degrees(np.arctan(mean_s[1])))),
+                       sigma_nm=float(sig), shifts_nm=dlt, rotations_deg=np.degrees(phi),
+                       rms=float(np.sqrt(np.sum(w * r * r) / max(w.sum(), 1e-12))), n_points=int(zv.size),
+                       separate_tilt=bool(separate_tilt))

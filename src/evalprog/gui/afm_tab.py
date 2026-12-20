@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from evalprog import errlog
 
+import dataclasses
 from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QPushButton, QSplitter, QTabWidget, QWidget
+from PySide6.QtWidgets import QCheckBox, QPushButton, QSlider, QSplitter, QTabWidget, QWidget
 
 from evalprog.core import afm
 
@@ -97,6 +98,9 @@ class AFMTab(QWidget):
         self.flat_view = False      # image & profile show the flattened data
         self.flat_hist = False      # histogram / level fit from the flattened data
         self.region = False         # histogram of a region (True) or the whole image
+        self.step_lines = [None, None]   # user-drawn step edges ((x0, y0), (x1, y1)) in nm
+        self.linefit = None         # afm.LineStepFit of step_lines
+        self._tilt_key = None       # cache key of the last tilted image (older ones are dropped)
         self.results = []
         self._key = None            # cache key of self.result
         self._cache = OrderedDict() # (id(channel), repr(corrections)) -> [Corrected, stats or None]
@@ -172,6 +176,34 @@ class AFMTab(QWidget):
             "Rough films and particles: 'plane' or 'polynomial 2' and 'median'. "
             "Smoothing reduces noise for step heights but lowers Sq."))
 
+        # manual tilt: rotate the image about x / y until the terraces are flat (live preview)
+        self.sp_tilt = {}
+        self.sl_tilt = {}
+        for ax_ in "xy":
+            sp = spin(0.0, -30.0, 30.0, 3, 0.005, " °")
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(-2000, 2000)            # ±2° in steps of 0.001°; larger angles: type into the box
+            sl.setSingleStep(1)
+            sl.setPageStep(50)
+            sl.valueChanged.connect(lambda v, sp=sp: sp.setValue(v / 1000.0))
+            sp.valueChanged.connect(lambda v, sl=sl: self._sync_slider(sl, v))
+            sp.valueChanged.connect(self._tilt_changed)
+            self.sp_tilt[ax_], self.sl_tilt[ax_] = sp, sl
+        self.btn_tilt_reset = QPushButton("Reset tilt")
+        self.btn_tilt_reset.clicked.connect(lambda: self.set_tilt(0.0, 0.0))
+        self.btn_tilt_prof = QPushButton("Flatten along profile")
+        self.btn_tilt_prof.setToolTip("Adds the residual slope of the staircase fit along the current profile "
+                                      "line to the tilt, so that the terraces become flat along that line")
+        self.btn_tilt_prof.clicked.connect(self.on_tilt_from_profile)
+        lay.addWidget(group("2b  Manual tilt (rotation about x / y)", [
+            ("Tilt about y-axis (slope along x)", hbox(self.sl_tilt["x"], self.sp_tilt["x"])),
+            ("Tilt about x-axis (slope along y)", hbox(self.sl_tilt["y"], self.sp_tilt["y"])),
+            hbox(self.btn_tilt_prof, self.btn_tilt_reset),
+            info_label("Subtracts a plane from the corrected image (centre fixed, heights in nm). "
+                       "Applied as the last correction, on top of the background above (use "
+                       "'plane' or 'none' there), and shown live: turn the sliders until the steps "
+                       "are level, or use 'Flatten along profile'. Slider ±2°, larger angles in the box.")]))
+
         self.cb_cmap = combo(CMAPS)
         self.sp_lo = spin(1.0, 0, 49, 1, 0.5, " %")
         self.sp_hi = spin(99.5, 51, 100, 1, 0.5, " %")
@@ -181,7 +213,7 @@ class AFMTab(QWidget):
         self.cb_cmap.currentIndexChanged.connect(self._restyle_image)
         self.chk_showmask.toggled.connect(lambda *_: self._refresh("img"))
 
-        self.cb_mouse = combo(["profile line", "region (rectangle)"])
+        self.cb_mouse = combo(["profile line", "region (rectangle)", "step line 1", "step line 2"])
         self.btn_clear_roi = QPushButton("Clear region")
         self.btn_clear_roi.clicked.connect(self.clear_roi)
         self.sp_width = ispin(3, 1, 5000)
@@ -227,6 +259,28 @@ class AFMTab(QWidget):
                        "remainder, sample bending). It is a display / step-height aid only: "
                        "roughness (Sq …), PSD and miscut are always computed from the unflattened "
                        "corrected image, and flattened values are marked in the results.")]))
+
+        self.btn_line = [QPushButton("Draw line 1"), QPushButton("Draw line 2")]
+        for k, b in enumerate(self.btn_line):
+            b.setToolTip("Then drag a line along a step edge in the image (toolbar zoom/pan must be off)")
+            b.clicked.connect(lambda _=False, k=k: self.cb_mouse.setCurrentIndex(2 + k))
+        self.btn_clear_lines = QPushButton("Clear lines")
+        self.btn_clear_lines.clicked.connect(self.clear_step_lines)
+        self.chk_refine = QCheckBox("Refine line position and angle")
+        self.chk_refine.setChecked(True)
+        self.chk_sep_tilt = QCheckBox("Own tilt for every terrace")
+        self.chk_sep_tilt.setToolTip("Off: one common plane for all terraces (sample tilt), only the heights differ")
+        self.btn_fit_lines = QPushButton("Fit steps from lines")
+        self.btn_fit_lines.clicked.connect(self.on_fit_lines)
+        self.btn_apply_line_tilt = QPushButton("Apply fitted tilt to image")
+        self.btn_apply_line_tilt.clicked.connect(self.on_apply_line_tilt)
+        lay.addWidget(group("3b  Step lines (two-line fit)", [
+            info_label("Draw one line along each of two step edges (or one line for a single step). "
+                       "The fit finds the terrace planes and the step heights; with 'refine' the "
+                       "lines are also moved and rotated onto the real edges."),
+            hbox(self.btn_line[0], self.btn_line[1], self.btn_clear_lines),
+            self.chk_refine, self.chk_sep_tilt,
+            hbox(self.btn_fit_lines, self.btn_apply_line_tilt)]))
 
         self.cb_kind = combo(["pits", "islands"])
         self.sp_thr = spin(1.0, 0.001, 1e4, 3, 0.1, " nm")
@@ -391,6 +445,7 @@ class AFMTab(QWidget):
 
     def _on_current(self, row):
         self.prof_line = self.profile = self.prof_steps = self.roi = self.auto = None
+        self.step_lines, self.linefit = [None, None], None
         if not (0 <= row < len(self.images)):
             self.file = self.channel = self.result = self.features = self.stats = self.hist = None
             self.levelfit = self._key = self._im = None
@@ -434,7 +489,51 @@ class AFMTab(QWidget):
             mask_sigma=self.sp_mask.value(), outliers=self.chk_outl.isChecked(),
             outlier_sigma=self.sp_outl.value(), smooth=self.cb_smooth.currentText(),
             smooth_nm=self.sp_smooth.value(), zero=self.cb_zero.currentText(),
-            terrace_bow=int(self.cb_bow.currentText()))
+            terrace_bow=int(self.cb_bow.currentText()),
+            tilt_x_deg=self.sp_tilt["x"].value(), tilt_y_deg=self.sp_tilt["y"].value())
+
+    # --------------------------------------------------------------- manual tilt
+    @staticmethod
+    def _sync_slider(sl, v):
+        sl.blockSignals(True)
+        sl.setValue(int(round(max(-2.0, min(2.0, v)) * 1000)))
+        sl.blockSignals(False)
+
+    def _tilt_changed(self, *_):
+        if self.channel is not None:
+            self._changed(120)             # short delay: live preview while a slider is moved
+
+    def set_tilt(self, tx_deg, ty_deg):
+        for ax_, v in (("x", tx_deg), ("y", ty_deg)):
+            self.sp_tilt[ax_].blockSignals(True)
+            self.sp_tilt[ax_].setValue(v)
+            self.sp_tilt[ax_].blockSignals(False)
+            self._sync_slider(self.sl_tilt[ax_], v)
+        if self.channel is not None:
+            self.runner.request(0)
+
+    def _add_tilt(self, gx, gy):
+        """Add the gradient (gx, gy) (height per nm) of the image to the tilt that removes it."""
+        t = [np.tan(np.radians(self.sp_tilt[a].value())) + g for a, g in (("x", gx), ("y", gy))]
+        self.set_tilt(float(np.degrees(np.arctan(t[0]))), float(np.degrees(np.arctan(t[1]))))
+
+    def on_tilt_from_profile(self):
+        if self.profile is None or self.prof_steps is None:
+            self.log("Tilt along profile: draw a profile line across the steps first.")
+            return
+        if self.channel.unit != "nm":
+            self.log("Tilt along profile: only for height channels in nm.")
+            return
+        if self.flat_view:
+            self.log("Tilt along profile: switch off 'Flatten terraces' (the profile must come from the corrected image).")
+            return
+        p0, p1 = self.profile[2], self.profile[3]
+        L = np.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        if L <= 0:
+            return
+        sl = self.prof_steps.slope                   # height per nm along the profile
+        self._add_tilt(sl * (p1[0] - p0[0]) / L, sl * (p1[1] - p0[1]) / L)
+        self.log(f"Tilt: residual profile slope {sl * 1e3:.3g} nm/µm removed.")
 
     # --------------------------------------------------------------- evaluation (background)
     def _changed(self, delay=None):
@@ -472,6 +571,12 @@ class AFMTab(QWidget):
         key = (id(ch), repr(corr))
         hit = self._cache.get(key)
         res0, st0 = (hit if hit is not None else (None, None))
+        tilted = bool(corr.tilt_x_deg or corr.tilt_y_deg)
+        base_corr = dataclasses.replace(corr, tilt_x_deg=0.0, tilt_y_deg=0.0)
+        bkey = (id(ch), repr(base_corr))
+        base_hit = self._cache.get(bkey) if (tilted and res0 is None) else None
+        if base_hit is not None:
+            self._cache.move_to_end(bkey)
         data, dx, dy = ch.data, ch.dx, ch.dy
         a = {"roi": self.roi, "relevel": self.chk_relevel.isChecked(), "bins": self.sp_bins.value(),
              "prom": self.sp_prom.value() / 100, "ref": self.sp_ref.value(), "line": self.prof_line,
@@ -479,21 +584,37 @@ class AFMTab(QWidget):
              "flat": self.chk_flat.isChecked(), "flat_hist": self.chk_flat_hist.isChecked()}
 
         def evaluate():                      # background thread: no widget access
-            res = res0 if res0 is not None else afm.correct(data, corr, dx, dy)
+            extra = None
+            if res0 is not None:
+                res = res0
+            elif tilted:                     # only a plane to subtract: keep the untilted image
+                base = base_hit[0] if base_hit is not None else afm.correct(data, base_corr, dx, dy)
+                if base_hit is None:
+                    extra = (bkey, base)
+                res = afm.retilt(base, corr, dx, dy)
+            else:
+                res = afm.correct(data, corr, dx, dy)
             a["mask"] = res.mask if res.mask.any() else None
             st = st0 if st0 is not None else image_stats(res, dx, dy)
-            return key, res, st, analyse_image(res.z, dx, dy, a), res0 is None
+            return key, res, st, analyse_image(res.z, dx, dy, a), res0 is None, extra, tilted
 
         return evaluate, self._evaluated
 
     def _evaluated(self, out):
-        key, res, st, an, fresh = out
+        key, res, st, an, fresh, extra, tilted = out
         if self.channel is None or key[0] != id(self.channel):
             return                           # image closed meanwhile
+        if extra is not None:
+            self._store(extra[0], [extra[1], None])
         self._store(key, [res, st])
+        if tilted:                           # every slider position would otherwise stay in the cache
+            if self._tilt_key is not None and self._tilt_key != key:
+                self._cache.pop(self._tilt_key, None)
+            self._tilt_key = key
         if key != self._key:
             self.features = None             # pits / islands belong to the old image
-            if fresh or self._key is None or key[0] != self._key[0]:
+            self.linefit = None              # the step-line fit belongs to the old image
+            if (fresh and not tilted) or self._key is None or key[0] != self._key[0]:
                 self.log(f"Corrections {self.file.path.name} / {self.channel.label}: " + "; ".join(res.log))
         self._key, self.result, self.stats = key, res, st
         self.lbl_log.setText("\n".join(res.log))
@@ -581,6 +702,22 @@ class AFMTab(QWidget):
                              f"residual slope {ps.slope * 1e3:.3g} {u}/µm" + fl_note))
             else:
                 rows.append(("Profile peak-to-valley", float(np.ptp(h_)), "", u, "no steps found"))
+        lf2 = self.linefit
+        if lf2 is not None:
+            for k, (hgt, err) in enumerate(zip(lf2.heights, lf2.errors)):
+                rows.append((f"Line step {k + 1} (line fit)", hgt, err, u,
+                             f"= {hgt / ref:.2f} × reference; line moved {lf2.shifts_nm[k]:+.1f} nm, "
+                             f"rotated {lf2.rotations_deg[k]:+.2f}°"))
+            if len(lf2.heights) > 1:
+                hs = np.abs(lf2.heights)
+                rows.append(("Mean |step| (line fit)", hs.mean(), hs.std(ddof=1) / np.sqrt(len(hs)), u,
+                             f"{len(hs)} steps, ± = std/√N; = {hs.mean() / ref:.3f} × reference"))
+            if u == "nm":
+                rows.append(("Line fit: terrace tilt x", lf2.tilt_deg[0], "", "deg",
+                             "mean plane" + ("s (own tilt per terrace)" if lf2.separate_tilt else "")))
+                rows.append(("Line fit: terrace tilt y", lf2.tilt_deg[1], "", "deg", ""))
+            rows.append(("Line fit: residual RMS", lf2.rms, "", u,
+                         f"edge width σ {lf2.sigma_nm:.1f} nm, {lf2.n_points} px; ± are statistical only"))
         if self.features is not None:
             s = self.features.summary
             k = self.features.kind
@@ -669,7 +806,10 @@ class AFMTab(QWidget):
             self.plot.draw()
             return
         # axes are in µm
-        if self._region_mode():
+        mode = self.cb_mouse.currentIndex()
+        if mode >= 2:
+            self.set_step_line(mode - 2, (p0[0] * 1e3, p0[1] * 1e3), (p1[0] * 1e3, p1[1] * 1e3))
+        elif self._region_mode():
             self.set_roi((p0[0] * 1e3, p1[0] * 1e3, p0[1] * 1e3, p1[1] * 1e3))
         else:
             self.set_profile((p0[0] * 1e3, p0[1] * 1e3), (p1[0] * 1e3, p1[1] * 1e3))
@@ -700,6 +840,63 @@ class AFMTab(QWidget):
             self.set_profile(ap.p0, ap.p1)
 
         run_async(self, auto_profile, done, buttons=[self.btn_auto])
+
+    # --------------------------------------------------------------- step lines
+    def set_step_line(self, k, p0_nm, p1_nm):
+        self.step_lines[k] = (tuple(p0_nm), tuple(p1_nm))
+        self.linefit = None
+        self.redraw()
+        self._show_rows()
+
+    def clear_step_lines(self):
+        self.step_lines, self.linefit = [None, None], None
+        if self.result is not None:
+            self.redraw()
+            self._show_rows()
+
+    def _show_rows(self):
+        if self.result is not None:
+            self.results = self._rows()
+            self.table.set_rows(self.results)
+
+    def on_fit_lines(self):
+        lines = [ln for ln in self.step_lines if ln is not None]
+        if self.result is None:
+            return
+        if not lines:
+            self.log("Step lines: press 'Draw line 1' and drag a line along a step edge in the image.")
+            return
+        z, dx, dy = self.result.z, self.channel.dx, self.channel.dy
+        mask = self.result.mask if self.result.mask.any() else None
+        refine, sep, key = self.chk_refine.isChecked(), self.chk_sep_tilt.isChecked(), self._key
+
+        def fit_step_lines():                # background thread: plain data only
+            return afm.fit_step_lines(z, dx, dy, lines, mask, refine=refine, separate_tilt=sep)
+
+        def done(fit):
+            if key != self._key:
+                return                       # image / corrections changed meanwhile
+            self.linefit = fit
+            self.log("Step lines: " + ", ".join(f"{h:.3f} ± {e:.3f} {self.channel.unit}"
+                                                for h, e in zip(fit.heights, fit.errors))
+                     + f"; residual rms {fit.rms:.3f}")
+            self.redraw()
+            self._show_rows()
+
+        run_async(self, fit_step_lines, done, buttons=[self.btn_fit_lines])
+
+    def on_apply_line_tilt(self):
+        fit = self.linefit
+        if fit is None:
+            self.log("Step lines: run 'Fit steps from lines' first.")
+            return
+        if self.channel.unit != "nm":
+            self.log("Step lines: tilt can only be applied to height channels in nm.")
+            return
+        gx, gy = (np.tan(np.radians(a)) for a in fit.tilt_deg)
+        self.step_lines = (list(fit.lines) + [None, None])[:2]      # keep the refined lines
+        self._add_tilt(gx, gy)               # re-evaluates; the fit belongs to the old image and is dropped
+        self.log(f"Tilt: terrace plane x {fit.tilt_deg[0]:+.4f}°, y {fit.tilt_deg[1]:+.4f}° added.")
 
     def set_profile(self, p0_nm, p1_nm):
         self.prof_line = (tuple(p0_nm), tuple(p1_nm))
@@ -782,6 +979,18 @@ class AFMTab(QWidget):
                               + ("\nTERRACES FLATTENED (display aid, not for roughness / miscut)"
                                  if self.flat_view else ""), fontsize=8)
         self.ax_prof.clear()
+        fit = self.linefit
+        for k, ln in enumerate(self.step_lines):
+            if ln is not None:
+                col = ("yellow", "orange")[k]
+                self.ax_img.plot([ln[0][0] / 1e3, ln[1][0] / 1e3], [ln[0][1] / 1e3, ln[1][1] / 1e3],
+                                 "--" if fit is not None else "-", color=col, lw=0.8 if fit is not None else 1.4)
+        if fit is not None:
+            for k, ln in enumerate(fit.lines):
+                self.ax_img.plot([ln[0][0] / 1e3, ln[1][0] / 1e3], [ln[0][1] / 1e3, ln[1][1] / 1e3],
+                                 "-", color="white", lw=1.4)
+                self.ax_img.annotate(f"{fit.heights[k]:+.3f}", ((ln[0][0] + ln[1][0]) / 2e3, (ln[0][1] + ln[1][1]) / 2e3),
+                                     fontsize=7, color="white", xytext=(4, 4), textcoords="offset points")
         if self.roi is not None:
             x0, x1, y0, y1 = (v / 1e3 for v in self.roi)
             self.ax_img.plot([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], "-", color="lime", lw=1.2)
