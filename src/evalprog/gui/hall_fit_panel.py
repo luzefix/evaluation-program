@@ -98,7 +98,11 @@ class HallFitPanel(QWidget):
 
     # ------------------------------------------------------------ state
     def refresh(self):
-        labels = [r.label for r in self.tab._sorted_sweeps()]
+        sw = self.tab._sorted_sweeps()
+        # Hall (xy) evaluations first: after 'Run' the fit starts on the Hall data, not on a
+        # longitudinal (MR) lock-in of the same file
+        sw = [r for r in sw if str(r.geometry).lower() == "xy"] + [r for r in sw if str(r.geometry).lower() != "xy"]
+        labels = [r.label for r in sw]
         t = self.cb_sweep.currentText()
         self.cb_sweep.blockSignals(True)
         self.cb_sweep.clear()
