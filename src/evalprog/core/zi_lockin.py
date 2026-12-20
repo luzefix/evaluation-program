@@ -93,7 +93,7 @@ def read_meta(path) -> dict:
     h5py = _h5py()
     with h5py.File(h5, "r") as f:
         meta = {k: _json_attr(f.attrs, k) for k in ("config", "lockin_settings", "step", "sample",
-                                                   "conditions", "settings")}
+                                                   "conditions", "settings", "wiring")}
         for k in ("mode", "sequence_name", "sequence_text", "created", "label", "kind"):
             if k in f.attrs:
                 v = f.attrs[k]
@@ -164,6 +164,61 @@ def devices(path, meta: dict | None = None) -> list:
         if volt:
             out.append({"serial": s, "role": "", "label": s, "voltage": volt, "current": cur})
     return out
+
+
+def quickscan(path) -> dict:
+    """Quick overview of a lock-in program file for the load dialog (reads only a few columns).
+    Returns {'devices': [{serial, label, role, geometry ('xx'/'xy'), frequency, demods: [{key,
+    harmonic, tc, order}], current_key}], 'n_points', 'T', 'H_T', 'currents': [A, ...],
+    'sequence'}. ``role`` comes from the lock-in configuration, otherwise from the wiring record
+    ('xx' longitudinal = MR, 'xy' transverse = Hall)."""
+    path = Path(path)
+    meta = read_meta(path)
+    devs = devices(path, meta)
+    wiring = {m.get("device"): m.get("role", "") for m in (meta.get("wiring") or {}).get("measurements", [])
+              if isinstance(m, dict)}
+    sets = meta.get("lockin_settings") or {}
+    out_dev, need = [], ["T_K", "H_T", "f_Hz", "phase"]
+    cur_cols = None
+    for d in devs:
+        ser = d["serial"]
+        role = d["role"] or wiring.get(ser, "")
+        lst = sets.get(ser) or []
+        demods = []
+        for k in d["voltage"]:
+            v = lst[k] if k < len(lst) and isinstance(lst[k], dict) else {}
+            demods.append({"key": f"{ser}_d{k}", "harmonic": v.get("harmonic"), "tc": v.get("timeconstant"),
+                           "order": v.get("order")})
+            need += [f"{ser}_d{k}_x"]
+        ck = f"{d['current'][0]}_d{d['current'][1]}" if d["current"] else ""
+        if ck and cur_cols is None:
+            cur_cols = [ck + "_x", ck + "_y"]
+            need += cur_cols
+        out_dev.append({"serial": ser, "label": d["label"], "role": role,
+                        "geometry": "xy" if role == "xy" else "xx", "demods": demods, "current_key": ck})
+    df = read_table(path, list(dict.fromkeys(need)))
+    keep = _keep_rows(df)
+    df = df[keep].reset_index(drop=True)
+
+    def rng(c):
+        if c not in df.columns or not len(df):
+            return None
+        a = df[c].to_numpy(float)
+        a = a[np.isfinite(a)]
+        return (float(a.min()), float(a.max())) if a.size else None
+    cur = []
+    if cur_cols and all(c in df.columns for c in cur_cols):
+        for a, b in split_by_current(df, cur_cols):
+            I = np.hypot(df[cur_cols[0]].to_numpy(float)[a:b], df[cur_cols[1]].to_numpy(float)[a:b])
+            cur.append(float(np.nanmedian(I)))
+    f = df["f_Hz"].to_numpy(float) if "f_Hz" in df.columns else np.array([])
+    f = f[np.isfinite(f)]
+    for d in out_dev:
+        d["frequency"] = float(np.median(f)) if f.size else None
+    smp = ((meta.get("wiring") or {}).get("samples") or [{}])[0] or {}
+    dims = {k: float(smp[k]) for k in ("length_um", "width_um", "thickness_nm") if smp.get(k)}
+    return {"dims": dims, "devices": out_dev, "n_points": int(len(df)), "T": rng("T_K"), "H_T": rng("H_T"),
+            "currents": cur, "sequence": meta.get("sequence_name", ""), "mode": meta.get("mode", "")}
 
 
 def _keep_rows(df: pd.DataFrame) -> np.ndarray:

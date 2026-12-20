@@ -35,7 +35,7 @@ import hashlib
 import re
 import threading
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -207,6 +207,9 @@ class Settings:
     write_files: bool = True
     dpi: int = 200
     orientation: "Orientation | None" = None    # crystal axes along j and H (this file)
+    # lock-in program files: chosen conversion per lock-in {serial: "xx" (MR) | "xy" (Hall) | "skip"};
+    # lock-ins not listed use the role from the file, else ``geometry``
+    device_geometry: "dict | None" = None
 
 
 def rho_factor_from(s: Settings):
@@ -1327,10 +1330,20 @@ def process_path(path: Path, s: Settings, log=print) -> list:
         for d in devs:
             dsegs = [g for g in segs if g.get("device") == d]
             role = dsegs[0].get("role") or ""
+            sd = s
+            choice = (s.device_geometry or {}).get(d)
+            if choice == "skip":
+                log(f"  — lock-in {d}: skipped (user choice)")
+                continue
+            if choice in ("xx", "xy"):
+                role = choice
+                sd = replace(s, geometry=choice)
+            elif role in ("xx", "xy"):
+                sd = replace(s, geometry=role)
             vpath = path.with_name(f"{path.stem}_{d}{'_' + role if role else ''}{path.suffix}")
             log(f"  — lock-in {d}{' (' + role + ')' if role else ''} → {vpath.stem}")
             try:
-                results += _process_segments(vpath, dsegs, s, log)
+                results += _process_segments(vpath, dsegs, sd, log)
             except ValueError as e:
                 errors.append(f"{d}: {e}")
                 log(f"  WARNING: lock-in {d} cannot be evaluated: {e}")

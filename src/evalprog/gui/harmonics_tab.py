@@ -87,6 +87,8 @@ class HarmonicsTab(QWidget):
         self._last_phi = None
         self.settings_used: hh.Settings | None = None
         self._last_cmp = None
+        self.ask_zi_scan = True     # lock-in program files: quick scan dialog on adding (False: tests)
+        self.zi_geo: dict[Path, dict] = {}              # lock-in program files: {serial: xx|xy|skip}
         self.orient: dict[Path, hh.Orientation] = {}    # crystal orientation per measurement file
         self._orient_dirty: set[str] = set()             # evaluated sweeps whose CSV needs the new orientation
         self._orient_timer = QTimer(self)
@@ -943,12 +945,47 @@ class HarmonicsTab(QWidget):
                 self.files.append(p)
                 self.file_list.addItem(p.name)
         self._drop_duplicate_files()
+        self._quickscan(paths)
         self._refresh_orient()
         # every file gets its own sample (recognised now, asked on evaluation if unknown); the
         # field shows the sample of the last added file
         for p in paths:
             if p in self.files:
                 self.db.set_source(p)
+
+    def _quickscan(self, paths):
+        """Lock-in program files: show what was measured and ask per lock-in whether it is
+        converted as MR or Hall (answer in ``self.zi_geo``). Cancel = file is not added."""
+        from evalprog.core import zi_lockin
+        if not self.ask_zi_scan:
+            return
+        for p in paths:
+            if p not in self.files or p in self.zi_geo or p.suffix.lower() not in (".h5", ".hdf5"):
+                continue
+            try:
+                if not zi_lockin.is_zi_file(p):
+                    continue
+                from .zi_scan_dialog import CHOICES, ZIScanDialog
+                dlg = ZIScanDialog(p, self)
+            except Exception as exc:
+                self.log(f"Quick scan of {p.name} failed: {exc}")
+                continue
+            if dlg.exec() != ZIScanDialog.Accepted:
+                r = self.files.index(p)
+                self.file_list.takeItem(r)
+                del self.files[r]
+                self.log(f"Skipped {p.name}")
+                continue
+            dlg.remember()
+            self.zi_geo[p] = dlg.geometry()
+            dims = dlg.info.get("dims", {})       # sample size from the file's wiring record (only empty fields)
+            for sp_, k, f in ((self.sp_L, "length_um", 1.0), (self.sp_w, "width_um", 1.0),
+                              (self.sp_t, "thickness_nm", 1e-3)):
+                if k in dims and sp_.value() == 0:
+                    sp_.setValue(dims[k] * f)
+                    self.log(f"  {k.split('_')[0]} = {dims[k] * f:g} µm taken from the file")
+            names = {v: n for n, v in CHOICES.items()}
+            self.log(f"{p.name}: " + ", ".join(f"{k} → {names[v]}" for k, v in self.zi_geo[p].items()))
 
     def _drop_duplicate_files(self):
         """The lock-in program writes <name>.h5, a CSV copy <name>.csv and the averaged steps
@@ -1058,10 +1095,12 @@ class HarmonicsTab(QWidget):
         rows = sorted({self.file_list.row(it) for it in self.file_list.selectedItems()}, reverse=True)
         for r in rows:
             self.file_list.takeItem(r)
+            self.zi_geo.pop(self.files[r], None)
             del self.files[r]
         self._refresh_orient()
 
     def on_clear(self):
+        self.zi_geo.clear()
         self.files.clear()
         self.file_list.clear()
         self._refresh_orient()
@@ -1113,7 +1152,8 @@ class HarmonicsTab(QWidget):
                 self.log(f"[{i}/{len(self.files)}] {path.name}")
                 try:
                     o = self.orient.get(path)
-                    sp = replace(s, orientation=o if o and not o.is_empty() else None)
+                    sp = replace(s, orientation=o if o and not o.is_empty() else None,
+                                 device_geometry=self.zi_geo.get(path))
                     for res in hh.process_path(path, sp, self.log):
                         if isinstance(res, hh.FileResult):
                             self.sweeps[str(res.path)] = res
