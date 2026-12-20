@@ -97,8 +97,10 @@ def sniff(path: Path, cands: list[str]) -> str | None:
         return "noise"
     if "relaxation" in cands and re.search(r"relax", name):
         return "relaxation"
-    if "fsweep" in cands and re.search(r"f.?sweep|f.?scan|freq", name):
+    if "fsweep" in cands and re.search(r"f.?sweep|f.?scan|freq|(^|_)rf(_|$)", name):
         return "fsweep"
+    if "rt" in cands and re.search(r"(^|_)r_?t(_|$)|r_?vs_?t\b|rvst", name):
+        return "rt"
     if "afm" in cands and re.search(r"afm|topo", name) and ext != ".csv":
         return "afm"
     return None
