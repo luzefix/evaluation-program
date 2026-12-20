@@ -48,9 +48,18 @@ def image_stats(res: afm.Corrected, dx, dy) -> dict:
 def analyse_image(z, dx, dy, a: dict) -> dict:
     """Histogram / level fit (whole image or region) and profile staircase fit."""
     out = {"profile": None, "prof_steps": None}
-    za, region = z, False
+    out["flat"] = None
+    zv = zh = z                              # zv: profile / image view, zh: histogram
+    if a.get("flat") or a.get("flat_hist"):
+        # display / step-analysis aid only: the corrected image itself stays untouched
+        out["flat"] = afm.flatten_terraces(z, a.get("mask"))
+        if a.get("flat"):
+            zv = out["flat"].z
+        if a.get("flat_hist"):
+            zh = out["flat"].z
+    za, region = zh, False
     if a["roi"] is not None:
-        sub = afm.crop(z, dx, dy, a["roi"])
+        sub = afm.crop(zh, dx, dy, a["roi"])
         if sub.size >= 16:
             za, region = (afm.level_terraces(sub) if a["relevel"] else sub), True
     out["region"] = region
@@ -59,7 +68,7 @@ def analyse_image(z, dx, dy, a: dict) -> dict:
     out["levelfit"] = afm.fit_levels(hist, a["ref"]) if len(hist.levels) else None
     if a["line"] is not None:
         p0, p1 = a["line"]
-        s, h = afm.line_profile(z, dx, dy, p0, p1, width=a["width"])
+        s, h = afm.line_profile(zv, dx, dy, p0, p1, width=a["width"])
         out["profile"] = (s, h, p0, p1)
         try:
             out["prof_steps"] = afm.profile_steps(s, h, a["minstep"], a["edge"], reference_step=a["ref"])
@@ -84,6 +93,9 @@ class AFMTab(QWidget):
         self.roi = None             # (x0, x1, y0, y1) in nm
         self.prof_line = None       # (p0, p1) in nm: profile requested by the user
         self.stats = None           # image_stats() of self.result
+        self.flat = None            # afm.FlatTerraces (display aid, never used for Sq / PSD / miscut)
+        self.flat_view = False      # image & profile show the flattened data
+        self.flat_hist = False      # histogram / level fit from the flattened data
         self.region = False         # histogram of a region (True) or the whole image
         self.results = []
         self._key = None            # cache key of self.result
@@ -178,6 +190,13 @@ class AFMTab(QWidget):
         self.sp_bins = ispin(300, 20, 5000)
         self.sp_prom = spin(5.0, 0.5, 90, 1, 1, " %")
         self.chk_relevel = QCheckBox("Re-level terraces inside region")
+        self.chk_flat = QCheckBox("Flatten terraces (slope 0 on every terrace) – image && profile")
+        self.chk_flat.setToolTip("Display / step-analysis aid: a plane is fitted to every terrace and its "
+                                 "tilt is subtracted (terrace heights and step heights are kept). "
+                                 "The corrected image, roughness, PSD and miscut stay on the original data.")
+        self.chk_flat_hist = QCheckBox("Height histogram / level fit from flattened terraces")
+        self.chk_flat_hist.setToolTip("Sharper level peaks if the terraces are tilted or bowed. "
+                                      "Level and step values are then marked '(flattened)'.")
         self.sp_minstep = spin(0.195, 0.001, 100, 3, 0.05, " nm")
         self.btn_auto = QPushButton("Profile ⟂ steps (auto)")
         self.btn_auto.setToolTip("Line through the centre perpendicular to the step edges "
@@ -187,6 +206,8 @@ class AFMTab(QWidget):
         for w in (self.sp_ref, self.sp_bins, self.sp_prom):
             w.valueChanged.connect(self.analyse)
         self.chk_relevel.toggled.connect(self.analyse)
+        self.chk_flat.toggled.connect(self.analyse)
+        self.chk_flat_hist.toggled.connect(self.analyse)
         for w in (self.sp_minstep, self.sp_edge):
             w.valueChanged.connect(self._width_changed)
         lay.addWidget(group("3  Steps and terraces", [
@@ -200,7 +221,12 @@ class AFMTab(QWidget):
             ("Min. step / edge exclusion", hbox(self.sp_minstep, self.sp_edge)),
             ("Reference step (unit cell)", self.sp_ref),
             ("Histogram bins", self.sp_bins), ("Level detection: prominence", self.sp_prom),
-            self.chk_relevel]))
+            self.chk_relevel,
+            self.chk_flat, self.chk_flat_hist,
+            info_label("Terrace flattening removes the real tilt and bow of the terraces (miscut "
+                       "remainder, sample bending). It is a display / step-height aid only: "
+                       "roughness (Sq …), PSD and miscut are always computed from the unflattened "
+                       "corrected image, and flattened values are marked in the results.")]))
 
         self.cb_kind = combo(["pits", "islands"])
         self.sp_thr = spin(1.0, 0.001, 1e4, 3, 0.1, " nm")
@@ -449,10 +475,12 @@ class AFMTab(QWidget):
         data, dx, dy = ch.data, ch.dx, ch.dy
         a = {"roi": self.roi, "relevel": self.chk_relevel.isChecked(), "bins": self.sp_bins.value(),
              "prom": self.sp_prom.value() / 100, "ref": self.sp_ref.value(), "line": self.prof_line,
-             "width": self.sp_width.value(), "minstep": self.sp_minstep.value(), "edge": self.sp_edge.value()}
+             "width": self.sp_width.value(), "minstep": self.sp_minstep.value(), "edge": self.sp_edge.value(),
+             "flat": self.chk_flat.isChecked(), "flat_hist": self.chk_flat_hist.isChecked()}
 
         def evaluate():                      # background thread: no widget access
             res = res0 if res0 is not None else afm.correct(data, corr, dx, dy)
+            a["mask"] = res.mask if res.mask.any() else None
             st = st0 if st0 is not None else image_stats(res, dx, dy)
             return key, res, st, analyse_image(res.z, dx, dy, a), res0 is None
 
@@ -470,6 +498,9 @@ class AFMTab(QWidget):
         self._key, self.result, self.stats = key, res, st
         self.lbl_log.setText("\n".join(res.log))
         self.hist, self.levelfit, self.region = an["hist"], an["levelfit"], an["region"]
+        self.flat = an["flat"]
+        self.flat_view = self.flat is not None and self.chk_flat.isChecked()
+        self.flat_hist = self.flat is not None and self.chk_flat_hist.isChecked()
         self.profile, self.prof_steps = an["profile"], an["prof_steps"]
         if an.get("prof_steps_error"):
             self.log(f"  ✗ step fit along the profile failed: {an['prof_steps_error']}")
@@ -495,6 +526,17 @@ class AFMTab(QWidget):
             rows.append(("Correlation length (fast axis)", st["corr_len"], "", "nm", "ACF = 1/e"))
         ref = self.sp_ref.value()
         where = "region" if self.region else "whole image"
+        fl = self.flat
+        if fl is not None:
+            tilt = ""
+            if u == "nm" and fl.n_terraces:
+                t = np.degrees(np.arctan(fl.tilt_rms / min(ch.dx, ch.dy)))
+                tilt = f"; rms tilt removed {t:.4f}°"
+            rows.append(("Terrace flattening (display aid)", fl.n_terraces, "", "",
+                         f"terraces fitted; {fl.n_skipped} too small/narrow, left unchanged{tilt}. "
+                         "Sq, PSD, miscut: unflattened data"))
+        if self.flat_hist:
+            where += ", flattened terraces"
         lf = self.levelfit
         if lf is not None:
             for i, (c, e, w) in enumerate(zip(lf.centers, lf.errors, lf.widths)):
@@ -518,15 +560,16 @@ class AFMTab(QWidget):
                 rows.append(("Terrace width (mean slope)", sd.terrace_nm, "", "nm",
                              f"reference step / mean slope; miscut {sd.miscut_deg:.3f}°"))
             ps = self.prof_steps
+            fl_note = " (flattened)" if self.flat_view else ""
             if ps is not None and len(ps.heights):
                 for k, (e_, hgt, err) in enumerate(zip(ps.edges, ps.heights, ps.errors)):
                     rows.append((f"Profile step {k + 1} at {e_:.0f} nm", hgt, err, u,
-                                 f"= {hgt / ref:.2f} × reference"))
+                                 f"= {hgt / ref:.2f} × reference" + fl_note))
                 hs = np.abs(ps.heights)
                 n = len(hs)
                 sem = hs.std(ddof=1) / np.sqrt(n) if n > 1 else float(ps.errors[0])
                 rows.append(("Mean |step| (profile)", hs.mean(), sem, u,
-                             f"{n} steps, ± = std/√N; = {hs.mean() / ref:.3f} × reference"))
+                             f"{n} steps, ± = std/√N; = {hs.mean() / ref:.3f} × reference" + fl_note))
                 if len(ps.terraces):
                     tw = ps.terraces.mean()
                     tw_e = ps.terraces.std(ddof=1) / np.sqrt(len(ps.terraces)) if len(ps.terraces) > 1 else np.nan
@@ -535,7 +578,7 @@ class AFMTab(QWidget):
                         ang = np.degrees(np.arctan(hs.mean() / tw))
                         rows.append(("Miscut angle", ang, "", "deg", "atan(step / terrace width)"))
                 rows.append(("Profile fit: residual RMS", ps.residual_rms, "", u,
-                             f"residual slope {ps.slope * 1e3:.3g} {u}/µm"))
+                             f"residual slope {ps.slope * 1e3:.3g} {u}/µm" + fl_note))
             else:
                 rows.append(("Profile peak-to-valley", float(np.ptp(h_)), "", u, "no steps found"))
         if self.features is not None:
@@ -694,8 +737,12 @@ class AFMTab(QWidget):
         for name in list(self._dirty):
             self._refresh(name, force=True)
 
+    def _view_z(self):
+        """Image shown: the flattened terraces (display aid) or the corrected image."""
+        return self.flat.z if self.flat_view and self.flat is not None else self.result.z
+
     def _clim(self):
-        return np.nanpercentile(self.result.z, [self.sp_lo.value(), self.sp_hi.value()])
+        return np.nanpercentile(self._view_z(), [self.sp_lo.value(), self.sp_hi.value()])
 
     def _restyle_image(self, *_):
         """Colour map / contrast: only the colour scaling of the existing image changes."""
@@ -709,7 +756,7 @@ class AFMTab(QWidget):
         self.plot.draw()
 
     def _draw_image(self):
-        ch, z = self.channel, self.result.z
+        ch, z = self.channel, self._view_z()
         fig = self.plot.figure
         self.ax_img.clear()
         self._line = None
@@ -722,7 +769,7 @@ class AFMTab(QWidget):
             self.cbar = fig.colorbar(im, ax=self.ax_img, shrink=0.9)
         else:
             self.cbar.update_normal(im)
-        self.cbar.set_label(f"{ch.name} ({ch.unit})")
+        self.cbar.set_label(f"{ch.name} ({ch.unit})" + (" – terraces flattened" if self.flat_view else ""))
         if self.chk_showmask.isChecked() and self.result.mask.any():
             ov = np.ma.masked_where(~self.result.mask, np.ones_like(z))
             self.ax_img.imshow(ov, cmap="cool", alpha=0.35, extent=ext, interpolation="nearest")
@@ -731,7 +778,9 @@ class AFMTab(QWidget):
                                 extent=ext, origin="upper")
         self.ax_img.set_xlabel("x (µm)")
         self.ax_img.set_ylabel("y (µm)")
-        self.ax_img.set_title(f"{self.file.path.stem}\n{ch.label}", fontsize=8)
+        self.ax_img.set_title(f"{self.file.path.stem}\n{ch.label}"
+                              + ("\nTERRACES FLATTENED (display aid, not for roughness / miscut)"
+                                 if self.flat_view else ""), fontsize=8)
         self.ax_prof.clear()
         if self.roi is not None:
             x0, x1, y0, y1 = (v / 1e3 for v in self.roi)
@@ -758,7 +807,7 @@ class AFMTab(QWidget):
                                           color="tab:red", xytext=(3, 3), textcoords="offset points")
                 self.ax_prof.legend(loc="best", fontsize=7)
             self.ax_prof.set_xlabel("distance (nm)")
-            self.ax_prof.set_ylabel(f"height ({ch.unit})")
+            self.ax_prof.set_ylabel(f"height ({ch.unit})" + (" (flattened)" if self.flat_view else ""))
         else:
             self.ax_prof.text(0.5, 0.5, "drag a line in the image", ha="center", va="center",
                               transform=self.ax_prof.transAxes, color="0.5")
@@ -782,7 +831,7 @@ class AFMTab(QWidget):
             for lv in levels:
                 a.axvline(lv, color="tab:red", lw=0.8)
                 a.text(lv, a.get_ylim()[1] * 0.95, f" {lv:.3f}", color="tab:red", va="top", fontsize=8)
-            a.set_xlabel(f"height ({ch.unit})")
+            a.set_xlabel(f"height ({ch.unit})" + (" – flattened terraces" if self.flat_hist else ""))
             a.set_ylabel("counts")
             ref = self.sp_ref.value()
             where = "region" if self.region else "whole image"
@@ -838,7 +887,8 @@ class AFMTab(QWidget):
             cols = [("Distance", "nm", "", s), ("Height", u, "", h)]
             if self.prof_steps is not None and len(self.prof_steps.heights):
                 cols.append(("Staircase fit", u, "", self.prof_steps.model))
-            write_origin(p, {"Content": "AFM profile", "Evaluated": now(), "File": self.file.path.name,
+            write_origin(p, {"Content": "AFM profile" + (" (terraces flattened)" if self.flat_view else ""),
+                             "Evaluated": now(), "File": self.file.path.name,
                              "Profile": f"({p0[0]:.1f}, {p0[1]:.1f}) -> ({p1[0]:.1f}, {p1[1]:.1f}) nm, "
                                         f"width {self.sp_width.value()} px"}, cols)
             self.db.attach(p, "profile csv")
@@ -856,6 +906,8 @@ class AFMTab(QWidget):
             curves.append(Curve("profile", self.profile[0], self.profile[1], "distance (nm)",
                                 f"height ({self.channel.unit})"))
         settings = {"channel": self.channel.label, "corrections": self._key[1],
+                    "terrace_flattening": ("profile+image " if self.flat_view else "")
+                                          + ("histogram" if self.flat_hist else "") or "off",
                     "width_nm": self.channel.width_nm, "height_nm": self.channel.height_nm}
         return Measurement(sample="", technique="AFM", raw_path=str(self.file.path), label=self.channel.label,
                            measured_at=file_date(self.file.path), settings=settings, results=res, curves=curves)
@@ -870,6 +922,9 @@ class AFMTab(QWidget):
             df = pd.DataFrame(self.results, columns=["Quantity", "Value", "Error", "Unit", "Note"])
             meta = {"Content": "AFM results", "Evaluated": now(), "File": self.file.path.name,
                     "Channel": self.channel.label, "Corrections": self._key[1]}
+            if self.flat_view or self.flat_hist:
+                meta["Terrace flattening"] = ("display aid: " + ("image/profile " if self.flat_view else "")
+                                              + ("histogram" if self.flat_hist else ""))
             if self.roi is not None:
                 meta["Histogram region (nm)"] = "x %.0f-%.0f, y %.0f-%.0f" % self.roi
             if self.profile is not None:

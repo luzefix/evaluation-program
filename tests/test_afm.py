@@ -171,3 +171,33 @@ def test_profile_steps_ignores_pits():
     ps = afm.profile_steps(s, h, edge_exclusion_nm=30)
     assert len(ps.heights) == 4
     assert np.allclose(ps.heights, 0.3905, atol=0.03)
+
+
+def test_flatten_terraces_gives_flat_terraces_and_keeps_steps():
+    """Every terrace tilted differently (bow): flattening gives slope 0 on each, the step
+    heights are kept and the input is not modified."""
+    n, step, tw = 256, 0.3905, 32                       # 8 terraces of 32 px, steps along y
+    y, x = np.mgrid[:n, :n].astype(float)
+    k = np.floor(x / tw)
+    rng = np.random.default_rng(1)
+    tilt = rng.uniform(-4e-3, 4e-3, 8)                  # nm/px, different on every terrace
+    z = -step * k + tilt[k.astype(int)] * (y - n / 2) + rng.normal(0, 0.01, (n, n))
+    z0 = z.copy()
+    r = afm.flatten_terraces(z)
+    np.testing.assert_array_equal(z, z0)                # original stays untouched
+    assert r.n_terraces >= 6
+    inner = (x % tw >= 6) & (x % tw < tw - 6)
+    for t in range(8):
+        sel = inner & (k == t)
+        slope = np.polyfit(y[sel], r.z[sel], 1)[0]
+        assert abs(slope) < 3e-4, (t, slope)
+    # terrace heights (= step heights) are preserved
+    means = np.array([r.z[inner & (k == t)].mean() for t in range(8)])
+    np.testing.assert_allclose(np.diff(means), -step, atol=0.02)
+
+
+def test_flatten_terraces_untilted_is_nearly_identity():
+    z, true = afm_terraces(row_sigma=0.0, scars=(), pits=0)
+    zl = afm.level_terraces(z)
+    r = afm.flatten_terraces(zl)
+    assert np.nanmedian(np.abs(r.z - zl)) < 0.05

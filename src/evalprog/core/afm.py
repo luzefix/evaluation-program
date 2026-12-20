@@ -412,6 +412,79 @@ def level_terraces(z, mask=None, iterations=4, smooth_px=2.0, edge_sigma=2.0, fi
     return z - np.nanmedian(z)
 
 
+@dataclass
+class FlatTerraces:
+    z: np.ndarray                   # flattened copy (the input is never modified)
+    labels: np.ndarray              # terrace number per pixel (0 = edge / not fitted)
+    slopes: np.ndarray              # (n, 2): removed slopes (dz/dx, dz/dy) in height unit per pixel
+    n_terraces: int
+    n_skipped: int                  # regions too small / too narrow for a plane fit
+    tilt_rms: float                 # rms of the removed slopes (height unit per pixel)
+
+
+def flatten_terraces(z, mask=None, min_px=50, min_width_px=4.0, smooth_px=2.0, edge_sigma=2.0) -> FlatTerraces:
+    """Terrace levelling (display / step-analysis aid): every terrace gets slope zero.
+
+    The terraces are the connected regions away from the step edges (``_terrace_pixels``).
+    A plane is fitted to each region by least squares and its *tilt* (slope about the
+    region centroid) is subtracted, so the mean height of every terrace – and with it
+    the step heights – is kept. Edge pixels and pixels in ``mask`` use the plane of the
+    nearest terrace, so the steps stay sharp. Regions with fewer than ``min_px`` pixels
+    or narrower than ``min_width_px`` (plane not determined) are left as they are.
+
+    This removes the *real* tilt of the terraces (miscut remainder, terrace bow, sample
+    bending): roughness, miscut and PSD must not be computed from the result. The
+    input is not modified."""
+    z = np.array(z, float)
+    ny, nx = z.shape
+    ok, _, _ = _terrace_pixels(z, mask, smooth_px, edge_sigma)
+    ok &= np.isfinite(z)
+    lab, n = ndimage.label(ok)
+    out = z.copy()
+    if n == 0:
+        return FlatTerraces(out, np.zeros(z.shape, int), np.zeros((0, 2)), 0, 0, 0.0)
+    idx = np.arange(1, n + 1)
+    y, x = np.mgrid[:ny, :nx].astype(float)
+    zz = np.where(ok, z, 0.0)
+
+    def s(v):
+        return np.asarray(ndimage.sum(v, lab, idx), float)
+    N = s(np.ones_like(z))
+    Nn = np.maximum(N, 1.0)
+    mx, my, mz = s(x) / Nn, s(y) / Nn, s(zz) / Nn
+    sxx = s(x * x) / Nn - mx ** 2
+    syy = s(y * y) / Nn - my ** 2
+    sxy = s(x * y) / Nn - mx * my
+    sxz = s(x * zz) / Nn - mx * mz
+    syz = s(y * zz) / Nn - my * mz
+    slopes = np.zeros((n, 2))
+    good = np.zeros(n, bool)
+    for k in range(n):
+        if N[k] < min_px:
+            continue
+        C = np.array([[sxx[k], sxy[k]], [sxy[k], syy[k]]])
+        ev = np.linalg.eigvalsh(C)
+        if ev[0] < min_width_px ** 2 / 12.0:      # variance of a strip of that width
+            continue
+        slopes[k] = np.linalg.solve(C, [sxz[k], syz[k]])
+        good[k] = True
+    glab = np.zeros(n + 1, int)
+    glab[1:][good] = np.arange(1, good.sum() + 1)
+    keep = np.zeros(n + 1, bool)
+    keep[1:] = good
+    if not good.any():
+        return FlatTerraces(out, np.zeros(z.shape, int), np.zeros((0, 2)), 0, int(n), 0.0)
+    # every pixel takes the plane of the nearest fitted terrace
+    _, (iy, ix) = ndimage.distance_transform_edt(~keep[lab], return_indices=True)
+    own = lab[iy, ix]                               # region index (1…n) of the nearest terrace
+    a, b = slopes[own - 1, 0], slopes[own - 1, 1]
+    out -= a * (x - mx[own - 1]) + b * (y - my[own - 1])
+    fl = np.where(keep[lab], glab[lab], 0)
+    sl = slopes[good]
+    return FlatTerraces(out, fl, sl, int(good.sum()), int(n - good.sum()),
+                        float(np.sqrt(np.mean(sl ** 2))) if len(sl) else 0.0)
+
+
 def _sparse_lstsq(A, b, dense_max=4000):
     """Minimum-norm least-squares solution of the sparse system A x = b.
 
