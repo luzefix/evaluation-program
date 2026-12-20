@@ -112,7 +112,10 @@ ALL_COLUMNS = [
     "ReZ 3rd Harm [V]", "ImZ 3rd Harm [V]",
     "Re I [A]", "Im I [A]",
 ]
-VOLTAGE_COLS = ALL_COLUMNS[5:11]
+# lock-in program files: 1st harmonic in the phase of the excitation current (R = ROT_R / I = Re(V/I));
+# Re/Im stay available unchanged
+ROT_R, ROT_Q = "In-phase (R) 1st Harm [V]", "Quadrature 1st Harm [V]"
+VOLTAGE_COLS = ALL_COLUMNS[5:11] + [ROT_R, ROT_Q]
 CURRENT_COLS = ALL_COLUMNS[11:13]
 RE1, RE3, IM3 = "ReZ 1st Harm [V]", "ReZ 3rd Harm [V]", "ImZ 3rd Harm [V]"
 HARMONIC_ORDER = {"1st": 1, "2nd": 2, "3rd": 3}
@@ -210,9 +213,6 @@ class Settings:
     # lock-in program files: chosen conversion per lock-in {serial: "xx" (MR) | "xy" (Hall) | "skip"};
     # lock-ins not listed use the role from the file, else ``geometry``
     device_geometry: "dict | None" = None
-    # lock-in program files, Hall (xy) lock-ins: rotate the voltage into the phase of the current,
-    # so that R = Re(V/I) is one signal (Re) and Im is the quadrature part
-    rotate_hall: bool = True
 
 
 def rho_factor_from(s: Settings):
@@ -1343,7 +1343,7 @@ def process_path(path: Path, s: Settings, log=print) -> list:
                 sd = replace(s, geometry=choice)
             elif role in ("xx", "xy"):
                 sd = replace(s, geometry=role)
-            _rotate_hall_segments(path, d, dsegs, sd, log)
+            _add_rotated_columns(path, d, dsegs)
             vpath = path.with_name(f"{path.stem}_{d}{'_' + role if role else ''}{path.suffix}")
             log(f"  — lock-in {d}{' (' + role + ')' if role else ''} → {vpath.stem}")
             try:
@@ -1359,25 +1359,20 @@ def process_path(path: Path, s: Settings, log=print) -> list:
     return _process_segments(path, segs, s, log)
 
 
-def _rotate_hall_segments(path: Path, serial: str, dsegs: list, s: Settings, log=print):
-    """Hall (xy) lock-in of a lock-in program file: voltage into the phase of the current
-    (in place, see ``zi_lockin.rotate_to_current``)."""
+def _add_rotated_columns(path: Path, serial: str, dsegs: list):
+    """Lock-in program file: add the 1st-harmonic voltage in the phase of the current (R = Re(V/I))
+    and its quadrature part as extra signals (``ROT_R``, ``ROT_Q``); Re/Im stay unchanged."""
     from . import zi_lockin
-    if not s.rotate_hall or s.geometry != "xy":
-        return
     meta = zi_lockin.read_meta(path)
     dev = next((d for d in zi_lockin.devices(path, meta) if d["serial"] == serial), None)
-    if dev is None:
+    if dev is None or not dev["voltage"]:
         return
-    pairs = [(ALL_COLUMNS[5 + 2 * i], ALL_COLUMNS[6 + 2 * i]) for i in range(min(3, len(dev["voltage"])))]
-    harm = [zi_lockin.demod_harmonic(meta, serial, k, i + 1) for i, k in enumerate(dev["voltage"][:3])]
-    n = 0
+    n = zi_lockin.demod_harmonic(meta, serial, dev["voltage"][0], 1)
     for g in dsegs:
-        if all(c in g["df"].columns for c in CURRENT_COLS):
-            g["df"] = zi_lockin.rotate_to_current(g["df"], pairs, CURRENT_COLS, harm)
-            n += 1
-    if n:
-        log(f"  {serial}: voltage rotated into the current phase (Re = in-phase, R = Re/|I|)")
+        df = g["df"]
+        if all(c in df.columns for c in CURRENT_COLS):
+            rot = zi_lockin.rotate_to_current(df, [(ALL_COLUMNS[5], ALL_COLUMNS[6])], CURRENT_COLS, [n])
+            df[ROT_R], df[ROT_Q] = rot[ALL_COLUMNS[5]], rot[ALL_COLUMNS[6]]
 
 
 _VIRTUAL = re.compile(r"_(DEV\d+(?:_[A-Za-z]+)?|part\d+)$")
@@ -1417,7 +1412,7 @@ def _attach_steps(path: Path, results: list, s: Settings, log=print):
         dsegs = [g for g in segs if g.get("device") == dev]
         if not dsegs:
             continue
-        _rotate_hall_segments(path, dev, dsegs, replace(s2, geometry=r.geometry), lambda m: None)
+        _add_rotated_columns(path, dev, dsegs)
         try:
             r.steps = _process_segments(r.path, dsegs[-1:], s2, lambda m: None)[0]
             log(f"  steps: {len(r.steps.down_raw)} down / {len(r.steps.up_raw)} up")

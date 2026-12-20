@@ -135,11 +135,6 @@ class HarmonicsTab(QWidget):
         self.cb_method = combo(hh.METHODS.values())
         self.sp_minpts = ispin(20, 3, 100000)
         self.cb_restart = combo(hh.RESTART_MODES.values())
-        self.chk_rot = QCheckBox("Hall (lock-in program): R = Re(V/I)")
-        self.chk_rot.setChecked(True)
-        self.chk_rot.setToolTip("Hall lock-ins of a lock-in program file: the voltage is rotated into the phase of "
-                                "the excitation current, so Re (÷ |I|) is the resistance R and Im the quadrature "
-                                "part, instead of two components that depend on the lock-in phase.")
         self.chk_delay = QCheckBox("Correct filter delay")
         self.chk_delay.setChecked(True)
         self.chk_delay.setToolTip("Lock-in program files, continuous ramps: H and T are shifted by the "
@@ -161,7 +156,7 @@ class HarmonicsTab(QWidget):
         lay.addWidget(group("3  Evaluation", [
             ("Output", self.cb_out), ("Field step", self.sp_step), ("Method", self.cb_method),
             ("Min. points / sweep", self.sp_minpts), ("Restart in same file", self.cb_restart),
-            self.chk_delay, self.chk_rot, hbox(self.chk_plots, "DPI", self.sp_dpi, b_fonts)]))
+            self.chk_delay, hbox(self.chk_plots, "DPI", self.sp_dpi, b_fonts)]))
         lay.addWidget(self.btn_run)
         lay.addWidget(self.progress)
         lay.addWidget(b_out)
@@ -448,7 +443,7 @@ class HarmonicsTab(QWidget):
         self.list_hall = QListWidget()
         self.list_hall.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.list_hall.setMaximumHeight(110)
-        self.cb_hall_sig = combo(hh.VOLTAGE_COLS, hh.RE1)
+        self.cb_hall_sig = combo(hh.VOLTAGE_COLS, hh.ROT_R)
         self.cb_hall_model = combo(hh.HALL_MODELS.values())
         self.sp_hall_bmin = spin(5.0, 0, 100, 2, 0.5, " T")
         self.cb_hall_q = combo(hh.HALL_QUANT.values(), hh.HALL_QUANT["rho"])
@@ -878,7 +873,7 @@ class HarmonicsTab(QWidget):
             field_step=self.sp_step.value(), method=_pick(hh.METHODS, self.cb_method.currentText(), "interp"),
             min_points=self.sp_minpts.value(),
             restart=_pick(hh.RESTART_MODES, self.cb_restart.currentText(), "last"),
-            correct_delay=self.chk_delay.isChecked(), rotate_hall=self.chk_rot.isChecked(), make_plots=self.chk_plots.isChecked(), dpi=self.sp_dpi.value())
+            correct_delay=self.chk_delay.isChecked(), make_plots=self.chk_plots.isChecked(), dpi=self.sp_dpi.value())
         if s.mode == "rho" and hh.rho_factor_from(s) is None:
             raise ValueError("For output in ρ enter t (and L and w for the longitudinal geometry).")
         return s
@@ -1352,6 +1347,9 @@ class HarmonicsTab(QWidget):
             show_error(self, "Hall", ValueError("Mark at least one measurement in the list."))
             return
         col = self.cb_hall_sig.currentText()
+        if col == hh.ROT_R and any(f"{col}_antisym" not in r.vloop.columns for r in sel):
+            col = hh.RE1            # files without an in-phase signal (not from the lock-in program)
+            self.log("Hall: no in-phase (R) signal in some files – using Re 1st harmonic.")
         model = _pick(hh.HALL_MODELS, self.cb_hall_model.currentText(), "sat")
         quantity = _pick(hh.HALL_QUANT, self.cb_hall_q.currentText(), "rho")
         bmin = self.sp_hall_bmin.value()
