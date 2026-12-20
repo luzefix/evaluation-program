@@ -166,6 +166,30 @@ def devices(path, meta: dict | None = None) -> list:
     return out
 
 
+def rotate_to_current(df: pd.DataFrame, voltage_pairs: list, current_cols: list, harmonics: list) -> pd.DataFrame:
+    """Rotate the complex lock-in voltages into the phase of the excitation current, so that
+    ``x`` = in-phase part and R = x / |I| = Re(V/I) (the quadrature goes to ``y``). A harmonic
+    n of the voltage turns with n times the phase of the current. ``voltage_pairs``: [(x_col, y_col)],
+    ``harmonics``: n of each pair. Returns a copy; rows without current phase become NaN."""
+    out = df.copy()
+    phi = np.arctan2(df[current_cols[1]].to_numpy(float), df[current_cols[0]].to_numpy(float))
+    for (cx, cy), n in zip(voltage_pairs, harmonics):
+        if cx not in df.columns or cy not in df.columns:
+            continue
+        z = (df[cx].to_numpy(float) + 1j * df[cy].to_numpy(float)) * np.exp(-1j * n * phi)
+        out[cx], out[cy] = z.real, z.imag
+    return out
+
+
+def demod_harmonic(meta: dict, serial: str, k: int, default: int) -> int:
+    """Harmonic of demodulator k of a lock-in from the file's settings (else ``default``)."""
+    try:
+        v = int((meta.get("lockin_settings") or {})[serial][k]["harmonic"])
+        return v if v >= 1 else default
+    except Exception:
+        return default
+
+
 def quickscan(path) -> dict:
     """Quick overview of a lock-in program file for the load dialog (reads only a few columns).
     Returns {'devices': [{serial, label, role, geometry ('xx'/'xy'), frequency, demods: [{key,

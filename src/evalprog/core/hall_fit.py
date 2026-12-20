@@ -329,9 +329,9 @@ def rebuild_stage(H, y, st: dict, bounds: dict | None = None) -> "HallFit":
 
 
 # ============================================================ data from evalprog
-def branch_data(res: "hh.FileResult", col: str, branch: str, quantity: str):
+def branch_data(res: "hh.FileResult", col: str, branch: str, quantity: str, nhe: bool = False):
     """Antisymmetrised Hall signal of one branch of an evaluated sweep, sorted by field.
-    Returns (H in T, y, unit). ``quantity``: 'V', 'R' or 'rho' (µΩ cm, as everywhere in evalprog)."""
+    Returns (H in T, y, unit). ``nhe``: subtract the normal Hall fit of the Hall tab. ``quantity``: 'V', 'R' or 'rho' (µΩ cm, as everywhere in evalprog)."""
     v = res.vloop
     key = f"{col}_antisym"
     if key not in v.columns:
@@ -341,7 +341,15 @@ def branch_data(res: "hh.FileResult", col: str, branch: str, quantity: str):
         raise ValueError(f"No {branch} branch in {res.path.name}.")
     sc, unit = hh.unit_scale(res, quantity)
     H = part[hh.FIELD_COL].to_numpy(float) / hh.OE_PER_T
-    y = part[key].to_numpy(float) * sc
+    y_v = part[key].to_numpy(float)
+    if nhe:     # normal Hall effect of the Hall tab ('Hall' sub-tab fit) subtracted
+        h = res.hall.get(col)
+        if not h:
+            raise ValueError("no normal Hall fit for this signal yet (sub-tab 'Hall': fit and subtract the "
+                             "normal Hall effect first).")
+        B_oe = part[hh.FIELD_COL].to_numpy(float)
+        y_v = y_v - h["slope_V_per_Oe"] * B_oe - h.get("A_V", 0.0) * np.sign(B_oe)
+    y = y_v * sc
     o = np.argsort(H, kind="stable")
     H, y = H[o], y[o]
     ok = np.isfinite(H) & np.isfinite(y)
@@ -394,14 +402,14 @@ def plot_fit(fig, H, y, fit: HallFit | None, unit: str, title: str = "", others:
 
 # ============================================================ export
 def export_fits(res: "hh.FileResult", col: str, branch: str, H, y, unit: str, stages: list,
-                selected: int | None = None, dpi: int = 200) -> list:
+                selected: int | None = None, dpi: int = 200, nhe: bool = False) -> list:
     """CSV of data, fits and residuals of all stages, a comparison table and a figure.
     Written next to the measurement (``output/``). Returns the written paths."""
     if not stages:
         raise ValueError("No fit yet.")
     sel = stages[selected if selected is not None else -1]
     name = hh.short_name(col)
-    stem = f"{res.path.stem}_hallfit_{hh.safe_name(name)}_{branch}"
+    stem = f"{res.path.stem}_hallfit_{hh.safe_name(name)}_{branch}{'_noNHE' if nhe else ''}"
     u = unit.replace("Ω", "Ohm")
     d = hh.out_dir(res.path)
     meta = {**res.meta,
@@ -418,6 +426,7 @@ def export_fits(res: "hh.FileResult", col: str, branch: str, H, y, unit: str, st
     for i, c in enumerate(channels(sel.p, H, sel.n), 1):
         cols.append((f"channel {i} (selected stage)", u, "", c))
     cols.append(("ordinary Hall R0·H (selected stage)", u, "", sel.p[0] * H))
+    cols.append(("data without R0·H (selected stage)", u, "", y - sel.p[0] * H))
     p1 = d / f"{stem}.csv"
     hh.write_origin(p1, meta, cols)
 

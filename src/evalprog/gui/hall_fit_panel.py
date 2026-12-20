@@ -25,6 +25,8 @@ TABLE_COLS = ["stage", "n ch", "excluded [T]", "N", "RMS", "AIC", "BIC", "AICc",
 
 
 class HallFitPanel(QWidget):
+    NHE_MODES = ["with normal Hall (R0·H fitted)", "normal Hall subtracted (Hall tab)"]
+
     def __init__(self, tab, parent=None):
         super().__init__(parent)
         self.tab = tab
@@ -38,7 +40,10 @@ class HallFitPanel(QWidget):
         self.cb_sig = combo(hh.VOLTAGE_COLS, hh.RE1)
         self.cb_branch = combo(["up", "down"])
         self.cb_q = combo(hh.HALL_QUANT.values(), hh.HALL_QUANT["rho"])
-        for w in (self.cb_sweep, self.cb_sig, self.cb_branch, self.cb_q):
+        self.cb_nhe = combo(self.NHE_MODES, self.NHE_MODES[0])
+        self.cb_nhe.setToolTip("Antisymmetrised signal as it is (R0·H is fitted), or with the normal Hall "
+                               "effect of the 'Hall' sub-tab already subtracted (R0 then stays ≈ 0).")
+        for w in (self.cb_sweep, self.cb_sig, self.cb_branch, self.cb_q, self.cb_nhe):
             w.currentIndexChanged.connect(self._on_data)
 
         self.sp_n = ispin(1, 1, 5)
@@ -83,7 +88,7 @@ class HallFitPanel(QWidget):
 
         v = QVBoxLayout(self)
         v.addWidget(hbox("Sweep", self.cb_sweep, "Signal", self.cb_sig, "Branch", self.cb_branch,
-                         "Quantity", self.cb_q))
+                         "Quantity", self.cb_q, "Data", self.cb_nhe))
         v.addWidget(hbox("Channels", self.sp_n, "Excluded", self.ed_win, self.btn_pick, b_clrwin))
         v.addWidget(hbox("tight", self.sp_tight, "Bounds", self.ed_bounds, "Starts", self.sp_starts,
                          "Seed", self.sp_seed))
@@ -120,7 +125,8 @@ class HallFitPanel(QWidget):
 
     def _key(self, res):
         return (str(res.path), self.cb_sig.currentText(), self.cb_branch.currentText(),
-                next(k for k, v in hh.HALL_QUANT.items() if v == self.cb_q.currentText()))
+                next(k for k, v in hh.HALL_QUANT.items() if v == self.cb_q.currentText()),
+                self.cb_nhe.currentIndex() == 1)
 
     def _current(self, create=True):
         """Run dict of the selected sweep / signal / branch / quantity (data loaded on demand)."""
@@ -130,7 +136,7 @@ class HallFitPanel(QWidget):
         key = self._key(res)
         run = self.runs.get(key)
         if run is None and create:
-            H, y, unit = hf.branch_data(res, key[1], key[2], key[3])
+            H, y, unit = hf.branch_data(res, key[1], key[2], key[3], key[4])
             if res.geometry != "xy":
                 self.tab.log(f"Hall fit: note: {res.path.name} was evaluated with longitudinal geometry "
                              f"(evaluate as Hall for ρxy).")
@@ -266,7 +272,8 @@ class HallFitPanel(QWidget):
                 raise ValueError("Fit at least one stage first.")
             sel = self.table.selected_row()
             paths = hf.export_fits(res, self.cb_sig.currentText(), self.cb_branch.currentText(), run["H"],
-                                   run["y"], run["unit"], run["stages"], sel, self.tab.sp_dpi.value())
+                                   run["y"], run["unit"], run["stages"], sel, self.tab.sp_dpi.value(),
+                                   nhe=self.cb_nhe.currentIndex() == 1)
         except (ValueError, OSError) as e:
             show_error(self, "Hall fit", e)
             return
@@ -277,12 +284,12 @@ class HallFitPanel(QWidget):
     def db_results(self, res) -> list:
         """Parameters of the last stage of every Hall fit of this sweep."""
         out = []
-        for (path, col, branch, q), run in self.runs.items():
+        for (path, col, branch, q, nhe), run in self.runs.items():
             if path != str(res.path) or not run["stages"]:
                 continue
             f = run["stages"][-1]
             u = run["unit"]
-            label = f"Hall fit {hh.short_name(col)} {branch}"
+            label = f"Hall fit {hh.short_name(col)} {branch}" + (" noNHE" if nhe else "")
             units = [f"{u}/T"] + [x for _ in range(f.n) for x in (u, "T", "T")]
             for nm, v, e, un in zip(hf.param_names(f.n), f.p, f.err, units):
                 out.append(Result(nm, float(v), float(e) if np.isfinite(e) else None, un, label))
@@ -299,11 +306,11 @@ class HallFitPanel(QWidget):
         """Data, fit and residual ρxy^unc (THE) of the last stage of every Hall fit of this sweep:
         the curves can be shown again in the Database tab / comparison without refitting."""
         out = []
-        for (path, col, branch, q), run in self.runs.items():
+        for (path, col, branch, q, nhe), run in self.runs.items():
             if path != str(res.path) or not run["stages"]:
                 continue
             f, u, H, y = run["stages"][-1], run["unit"], run["H"], run["y"]
-            nm = f"Hall fit {hh.short_name(col)} {branch}"
+            nm = f"Hall fit {hh.short_name(col)} {branch}" + (" noNHE" if nhe else "")
             fit = hf.model(f.p, H, f.n)
             out.append(Curve(f"{nm} data", H, y, "µ0H (T)", f"ρxy antisym ({u})", single=True))
             out.append(Curve(f"{nm} fit ({f.n} ch)", H, fit, "µ0H (T)", f"fit ({u})", single=True))
@@ -313,9 +320,9 @@ class HallFitPanel(QWidget):
     def state(self, res) -> list:
         """Fit stages of this sweep for the database (reopened with :meth:`restore`)."""
         out = []
-        for (path, col, branch, q), run in self.runs.items():
+        for (path, col, branch, q, nhe), run in self.runs.items():
             if path == str(res.path) and run["stages"]:
-                out.append({"signal": col, "branch": branch, "quantity": q,
+                out.append({"signal": col, "branch": branch, "quantity": q, "nhe": nhe,
                             "bounds": self.ed_bounds.text(),
                             "stages": [hf.stage_state(f) for f in run["stages"]]})
         return out
@@ -326,13 +333,13 @@ class HallFitPanel(QWidget):
         n = 0
         for st in states or []:
             try:
-                H, y, unit = hf.branch_data(res, st["signal"], st["branch"], st["quantity"])
+                H, y, unit = hf.branch_data(res, st["signal"], st["branch"], st["quantity"], bool(st.get("nhe")))
                 bounds = hf.parse_bounds(st.get("bounds") or "")
                 stages = [hf.rebuild_stage(H, y, x, bounds) for x in st.get("stages") or []]
             except (ValueError, KeyError, TypeError) as e:
                 self.tab.log(f"Hall fit: stored fit of {res.path.name} could not be rebuilt: {e}")
                 continue
-            self.runs[(str(res.path), st["signal"], st["branch"], st["quantity"])] = {
+            self.runs[(str(res.path), st["signal"], st["branch"], st["quantity"], bool(st.get("nhe")))] = {
                 "H": H, "y": y, "unit": unit, "stages": stages}
             n += len(stages)
             if stages:
@@ -342,6 +349,7 @@ class HallFitPanel(QWidget):
                 self.cb_sweep.setCurrentText(res.label)
                 self.cb_sig.setCurrentText(st["signal"])
                 self.cb_branch.setCurrentText(st["branch"])
+                self.cb_nhe.setCurrentIndex(1 if st.get("nhe") else 0)
                 self.cb_q.setCurrentText(hh.HALL_QUANT.get(st["quantity"], self.cb_q.currentText()))
         if n:
             self._on_data()
