@@ -297,14 +297,22 @@ def parse_header_line(line: str) -> dict:
     1.000,_Harm_,317.000,_Hz_,0.30000000,_V_,j= ,4102844.639,_Orders=_,,0.000,°,A=,8.0,I=,0.00003282,R=,9140.000
     """
     info: dict = {"raw": line.strip()}
-    for key, val in re.findall(rf"([A-Za-z_]+)=\s*_?\s*,\s*({_NUM})", line):
+    for key, val in re.findall(rf"([A-Za-z_]+)\s*=\s*_?\s*,\s*({_NUM})", line):
         info[key.strip("_")] = float(val)
+    if "Zeitkonstante" in info:                    # old LabVIEW program: lock-in time constant
+        info["tau_s"] = info["Zeitkonstante"]
+    m = re.match(rf"\s*({_NUM})\s*,\s*_Harm_", line)
+    if m:
+        info["harm"] = float(m.group(1))
     m = re.search(rf"({_NUM})\s*,\s*_Hz_", line)
     if m:
         info["f_Hz"] = float(m.group(1))
     m = re.search(rf"({_NUM})\s*,\s*_V_", line)
     if m:
         info["U_V"] = float(m.group(1))
+    m = re.search(rf"({_NUM})\s*,\s*°", line)
+    if m:
+        info["angle"] = float(m.group(1))
     return info
 
 
@@ -321,11 +329,38 @@ def is_text_line(line: str) -> bool:
     return bool(_TEXT_RE.search(re.sub(r"(?i)\bnan\b", "", line)))
 
 
-def parse_data_lines(lines: list) -> pd.DataFrame:
+def legacy_columns(cline: str | None, harm: int = 1):
+    """Column names of an old LabVIEW file from its column-name line, e.g.
+    ``Feld [Oe],ReZ [V],ImZ [V],Tempertur [K]`` (no time stamp, one harmonic per file, given by
+    the ``Harm`` of the header line). None if the line is not of that kind."""
+    if not cline or not re.match(r"\s*Feld\b", cline, re.I):
+        return None
+    key = {1: "1st", 2: "2nd", 3: "3rd"}.get(harm, "1st")
+    known = {"feld": FIELD_COL, "rez": f"ReZ {key} Harm [V]", "imz": f"ImZ {key} Harm [V]",
+             "temp": TEMP_COL, "winkel": ANGLE_COL, "angle": ANGLE_COL, "zeit": TIME_COL, "time": TIME_COL}
+    sep = "\t" if "\t" in cline else (";" if ";" in cline else ",")
+    names = []
+    for tok in cline.strip().strip(sep).split(sep):
+        tok = tok.strip().lower()
+        name = next((v for k, v in known.items() if tok.startswith(k)), None)
+        if name is None or name in names:
+            return None
+        names.append(name)
+    return names
+
+
+def parse_data_lines(lines: list, names: list | None = None) -> pd.DataFrame:
+    """``names``: column names of the file if known (old LabVIEW files); without a time column
+    the row number is used as time stamp."""
     sample = lines[0]
     sep = "\t" if "\t" in sample else (";" if ";" in sample else ",")
-    rows = [ln.strip().split(sep) for ln in lines]
+    rows = [ln.strip().strip(sep).split(sep) for ln in lines]
     ncol = Counter(len(r) for r in rows).most_common(1)[0][0]
+    if names and ncol == len(names):
+        df = pd.DataFrame([r for r in rows if len(r) == ncol], columns=names).apply(pd.to_numeric, errors="coerce")
+        if TIME_COL not in df.columns:
+            df.insert(0, TIME_COL, np.arange(len(df), dtype=float))
+        return df.dropna(subset=[TIME_COL, FIELD_COL]).reset_index(drop=True)
     if ncol < 3:
         raise ValueError(f"Only {ncol} column(s) found – wrong separator '{sep}'?")
     n = min(ncol, len(ALL_COLUMNS))
@@ -354,16 +389,21 @@ def read_segments(path: Path, delay: bool = False, log=print) -> list:
         lines = f.readlines()
 
     blocks = []
-    cur = {"hline": None, "lines": [], "start": None, "reason": "start of file"}
+    cur = {"hline": None, "cline": None, "lines": [], "start": None, "reason": "start of file"}
     for no, line in enumerate(lines, 1):
         if not line.strip():
             continue
         if is_text_line(line):
             if cur["lines"]:
                 blocks.append(cur)
-                cur = {"hline": None, "lines": [], "start": None, "reason": "header line repeated"}
+                cur = {"hline": None, "cline": None, "lines": [], "start": None, "reason": "header line repeated"}
             if "_Harm_" in line or "I=" in line:
                 cur["hline"] = line
+            elif re.match(r"\s*Feld\b", line, re.I):
+                cur["cline"] = line
+                if re.search(r"_(a?sym|asym)\b|ausgewertet", line, re.I):
+                    raise ValueError("This file is an already evaluated export (sym/antisym columns), not raw "
+                                     "data – load the raw file instead.")
             continue
         if cur["start"] is None:
             cur["start"] = no
@@ -376,9 +416,14 @@ def read_segments(path: Path, delay: bool = False, log=print) -> list:
     segs, hline = [], next((b["hline"] for b in blocks if b["hline"]), "")
     for b in blocks:
         hline = b["hline"] or hline
-        df = parse_data_lines(b["lines"])
+        hd = parse_header_line(hline)
+        names = legacy_columns(b["cline"], int(hd.get("harm") or 1))
+        df = parse_data_lines(b["lines"], names)
         if df.empty:
             continue
+        if names:       # old LabVIEW file: frequency and angle only in the header line
+            if ANGLE_COL not in df.columns and hd.get("angle") is not None:
+                df[ANGLE_COL] = hd["angle"]
         t = df[TIME_COL].to_numpy(float)
         dt = np.diff(t)
         cuts = list(np.flatnonzero(dt < 0) + 1)
@@ -1476,7 +1521,24 @@ def _process_segments(path: Path, segs: list, s: Settings, log=print) -> list:
     raise ValueError("No section can be evaluated.")
 
 
+def _fallback_current(header: dict, s: Settings, log) -> dict:
+    """Header without ``I=`` (old LabVIEW files): I = j·w·t from the current density of the header and
+    the sample cross-section, otherwise U / R if both are in the header. Without either, no current
+    is known (voltage only)."""
+    if header.get("I"):
+        return header
+    j = header.get("j")
+    if j and s.w_um > 0 and s.t_um > 0:
+        I = j * s.w_um * 1e-6 * s.t_um * 1e-6
+        log(f"  Current not in the header: I = j·w·t = {I:.4e} A")
+        return {**header, "I": I}
+    if header.get("U_V") and header.get("R"):
+        return {**header, "I": header["U_V"] / header["R"]}
+    return header
+
+
 def process_df(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=print, note=None):
+    header = _fallback_current(header, s, log)
     parts = []
     if "f_Hz" in header:
         parts.append(f"f = {header['f_Hz']:g} Hz")
