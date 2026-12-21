@@ -260,7 +260,7 @@ def fit_rt(T, y, model: str, t_min: float | None = None, t_max: float | None = N
             if np.ndim(lb):
                 p0 = list(np.clip(p0, np.asarray(lb) + 1e-12, np.asarray(ub) - 1e-12))
             p, cov = curve_fit(sp.func, Tf, yf, p0=p0, bounds=sp.bounds, method="trf",
-                               x_scale="jac", maxfev=20000)
+                               x_scale="jac", maxfev=1000)
         fit = sp.func(Tf, *p)
     resid = yf - fit
     rss = float(np.sum(resid ** 2))
@@ -357,6 +357,8 @@ def write_fit_curves(path, fits, n=500):
 
 
 # ------------------------------------------------------------------ interpolation / fit series
+MAX_INTERP_POINTS = 50000
+MAX_WINDOWS = 1000
 INTERP_METHODS = {"linear": "linear", "pchip": "PCHIP (monotone cubic)", "cubic": "cubic spline",
                   "smooth": "smoothed spline"}
 
@@ -381,6 +383,8 @@ def interpolate(T, y, step: float, method: str = "pchip", t_min: float | None = 
     hi = Tu[-1] if not t_max or t_max <= 0 else min(float(t_max), Tu[-1])
     if step <= 0 or hi <= lo:
         raise ValueError("invalid interpolation range / step")
+    if (hi - lo) / step > MAX_INTERP_POINTS:
+        raise ValueError(f"spacing {step:g} K gives more than {MAX_INTERP_POINTS} points – increase it")
     Tg = np.arange(lo, hi + 1e-9, step)
     if method == "linear":
         yg = np.interp(Tg, Tu, yu)
@@ -394,22 +398,31 @@ def interpolate(T, y, step: float, method: str = "pchip", t_min: float | None = 
     return Tg, yg
 
 
-def series_windows(t_start: float, t_stop: float, width: float, step: float, mode: str = "sliding"):
-    """Fit ranges for a series: 'sliding' = fixed width moved up by ``step``;
-    'growing' = T_min fixed at ``t_start``, T_max rises from t_start+width by ``step``."""
-    if width <= 0 or step <= 0 or t_stop <= t_start:
-        raise ValueError("invalid series: need width > 0, step > 0 and T_stop > T_start")
+def series_windows(t_start: float, t_stop: float, width: float, step: float, mode: str = "sliding",
+                   step_factor: float = 1.0, width_factor: float = 1.0, width_add: float = 0.0):
+    """Fit ranges for a series: 'sliding' = window of ``width`` moved up by ``step``;
+    'growing' = T_min fixed at ``t_start``, T_max rises from t_start+width by ``step``.
+
+    ``step_factor`` multiplies the step after every window (1 = constant, 1.15 = steps grow by 15 %
+    per window, e.g. for a roughly logarithmic spacing); ``width_factor`` does the same to the width
+    of sliding windows; ``width_add`` (K) adds a fixed amount to the width per window (window moves up
+    AND gets wider: width_k = width·width_factor^k + k·width_add), so that windows at high T stay as wide as the curve changes there."""
+    if width <= 0 or step <= 0 or t_stop <= t_start or step_factor <= 0 or width_factor <= 0:
+        raise ValueError("invalid series: need width > 0, step > 0, factors > 0 and T_stop > T_start")
     out = []
+    a, b = (t_start, t_start + width)
     k = 0
-    while True:
-        if mode == "growing":
-            a, b = t_start, t_start + width + k * step
-        else:
-            a, b = t_start + k * step, t_start + k * step + width
-        if b > t_stop + 1e-9:
-            break
+    while b <= t_stop + 1e-9:
+        if len(out) >= MAX_WINDOWS:
+            raise ValueError(f"more than {MAX_WINDOWS} windows – increase the step")
         out.append((a, b))
+        dt = step * step_factor ** k
         k += 1
+        if mode == "growing":
+            b += dt
+        else:
+            a += dt
+            b = a + max(width * width_factor ** k + k * width_add, 1e-9)
     return out
 
 

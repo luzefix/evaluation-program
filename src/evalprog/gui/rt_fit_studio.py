@@ -46,6 +46,7 @@ class RTFitStudio(QDialog):
         self.chk_ylim = QCheckBox("fixed y range")
         self.chk_ylim.toggled.connect(self.redraw)
         for w in (self.sp_vx0, self.sp_vx1, self.sp_vy0, self.sp_vy1):
+            w.setKeyboardTracking(False)
             w.valueChanged.connect(self.redraw)
         self.b_fitview = QPushButton("Zoom to data in T range")
         self.b_fitview.setToolTip("Sets T and y range to the part of the data inside the shown T range")
@@ -58,6 +59,7 @@ class RTFitStudio(QDialog):
         self.cb_method = combo(list(rf.INTERP_METHODS.values()), rf.INTERP_METHODS["pchip"])
         self.cb_method.currentIndexChanged.connect(self._on_changed)
         self.sp_istep = spin(0.1, 0.001, 100, 3, 0.05, " K")
+        self.sp_istep.setKeyboardTracking(False)      # no re-interpolation per typed digit
         self.sp_istep.valueChanged.connect(self._on_changed)
         self.cb_idraw = combo(["pins (points)", "line", "both"])
         self.cb_idraw.currentIndexChanged.connect(self.redraw)
@@ -77,6 +79,15 @@ class RTFitStudio(QDialog):
         self.sp_t1.setSpecialValueText("highest T")
         self.sp_width = spin(10.0, 0.01, 1000, 2, 1, " K")
         self.sp_step = spin(5.0, 0.01, 1000, 2, 1, " K")
+        self.sp_sfac = spin(1.0, 0.5, 3.0, 3, 0.05)
+        self.sp_sfac.setToolTip("Step of the next window = step of the previous one × this factor "
+                                "(1 = constant steps, 1.2 = steps grow 20 % per window)")
+        self.sp_wfac = spin(1.0, 0.5, 3.0, 3, 0.05)
+        self.sp_wfac.setToolTip("Sliding mode: width of the next window = previous width × this factor "
+                                "(1 = constant width)")
+        self.sp_wadd = spin(0.0, -100, 1000, 3, 0.5, " K")
+        self.sp_wadd.setToolTip("Sliding mode: the window moves up by the step AND becomes this much wider "
+                                "with every window (0 = constant width)")
         self.cb_mode = combo(["sliding window (fixed width)", "growing (T_min fixed, T_max rises)"])
         self.b_single = QPushButton("Single fit (T range = start … start + width)")
         self.b_single.clicked.connect(self.on_single)
@@ -91,6 +102,13 @@ class RTFitStudio(QDialog):
         self.cb_param2.currentIndexChanged.connect(self.redraw_param)
         self.cb_x = combo(["window centre", "T_max of window", "T_min of window"])
         self.cb_x.currentIndexChanged.connect(self.redraw_param)
+        self.sp_nref = spin(2.0, 0.05, 15, 2, 0.5)
+        self.sp_ntol = spin(0.2, 0.001, 15, 3, 0.05)
+        tip = ("Phase diagram: the database gets T_n = highest T up to which the fitted exponent n stays "
+               "within n_ref ± tolerance in all windows from the lowest T upwards (e.g. Fermi-liquid range "
+               "n = 2). It is plotted at the field of this measurement in the Phase diagram tab.")
+        self.sp_nref.setToolTip(tip)
+        self.sp_ntol.setToolTip(tip)
         self.chk_lab = QCheckBox("use this figure + series for database / lab book export")
         self.chk_lab.setChecked(True)
         self.chk_lab.setToolTip("When fits exist, 'Save to database' / elabFTW of the R(T) tab export this "
@@ -117,10 +135,13 @@ class RTFitStudio(QDialog):
         sl.addWidget(group("Fit", [
             ("Model", self.cb_model), ("n / order", hbox("n", self.sp_n, "order", self.sp_order)),
             ("Start T", self.sp_t0), ("Stop T", self.sp_t1), ("Window width", self.sp_width),
-            ("Step", self.sp_step), ("Mode", self.cb_mode), self.b_single, self.b_series, self.b_clear,
+            ("Step", self.sp_step), ("Step growth ×", self.sp_sfac),
+            ("Width growth × (sliding)", self.sp_wfac),
+            ("Width growth + (sliding)", self.sp_wadd), ("Mode", self.cb_mode), self.b_single, self.b_series, self.b_clear,
             self.chk_fits]))
         sl.addWidget(group("Parameter plot", [("Left axis", self.cb_param),
                                               ("Right axis", self.cb_param2), ("x axis", self.cb_x),
+                                              ("n_ref / ± (phase diagram)", hbox(self.sp_nref, self.sp_ntol)),
                                               self.chk_lab, self.b_export]))
         sl.addWidget(self.lbl)
         sl.addStretch(1)
@@ -232,10 +253,19 @@ class RTFitStudio(QDialog):
         self._refresh(select=len(self.series) - 1)
 
     def on_series(self):
+        from PySide6.QtGui import QGuiApplication
+        QGuiApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._do_series()
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+
+    def _do_series(self):
         try:
             T, y = self.fit_data()
             wins = rf.series_windows(self._start(), self._stop(), self.sp_width.value(), self.sp_step.value(),
-                                     "growing" if self.cb_mode.currentIndex() == 1 else "sliding")
+                                     "growing" if self.cb_mode.currentIndex() == 1 else "sliding",
+                                     self.sp_sfac.value(), self.sp_wfac.value(), self.sp_wadd.value())
             if not wins:
                 raise ValueError("no window fits between start and stop – reduce width or step")
             res, bad = rf.fit_series(T, y, self.model(), wins, self._n(), self.unit)
@@ -307,7 +337,10 @@ class RTFitStudio(QDialog):
             if self.chk_fits.isChecked():
                 sel = self.table.selected_row()
                 cm = __import__("matplotlib").cm.viridis
+                few = len(self.series) <= 150          # thousands of curves would freeze the GUI
                 for i, f in enumerate(self.series):
+                    if not few and i != sel:
+                        continue
                     Tf = np.linspace(f.t_min, f.t_max, 100)
                     col = cm(i / max(len(self.series) - 1, 1))
                     ax.plot(Tf, f.evaluate(Tf), color="tab:red" if i == sel else col,
@@ -390,6 +423,11 @@ class RTFitStudio(QDialog):
                       f"{self.sp_step.value():g} K, {self.cb_mode.currentText()}", None, "", "fit series"),
                Result("fitseries:T_range", f"{min(f.t_min for f in self.series):.4g}–"
                       f"{max(f.t_max for f in self.series):.4g} K", None, "", "fit series")]
+        if "n" in f0.names:
+            tn = self.t_n_limit()
+            if tn is not None:
+                out.append(Result("T_n", tn, None, "K",
+                                  f"n = {self.sp_nref.value():g} ± {self.sp_ntol.value():g}, fit series"))
         for nm in f0.names:
             x, v, e = self.param_series(nm)
             if v.size:
@@ -398,6 +436,17 @@ class RTFitStudio(QDialog):
                 out.append(Result(f"fitseries:{nm}_last", float(v[-1]), None, f0.units[f0.names.index(nm)],
                                   "fit series"))
         return out
+
+    def t_n_limit(self):
+        """Highest T_max such that n is within tolerance in all windows from the lowest T up to it;
+        None when already the lowest window deviates."""
+        ref, tol = self.sp_nref.value(), self.sp_ntol.value()
+        last = None
+        for f in sorted((f for f in self.series if "n" in f.names), key=self._xval):
+            if not abs(f.param("n") - ref) <= tol:
+                break
+            last = f.t_max
+        return last
 
     def db_curves(self, key):
         from evalprog.db.store import Curve

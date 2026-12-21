@@ -73,7 +73,7 @@ TECHNIQUES = {
         "params": [("I", "I|I_A", "A"), ("f", "f_Hz", "Hz"), ("B", "B|B_T", "T"), ("T", "T_range_K", "K"),
                    ("Kanal", "channel", "")],
         "results": ["Tc_onset", "Tc_mid", "Tc_zero", "dTc", "T_MI*", "T_Rmin*", "hysteresis", "RRR*",
-                    "rho(300 K)", "fit:*"],
+                    "rho(300 K)", "fit:*", "T_n", "fitseries:model", "fitseries:T_range", "fitseries:*"],
         "hide": ["fit:T_min", "fit:T_max", "fit:R2"],
     },
     "R(φ)": {                        # angle scan (rotator): AMR / planar Hall effect
@@ -217,7 +217,7 @@ KEY_RESULTS = {
     "TEM": ["thickness", "repeat_perp", "strain_perp"],
     "Ellipsometry": ["total thickness", "n", "k", "growth rate"],
     "EBSD": ["ECD mean", "ECD median", "grains"],
-    "R(T)": ["Tc_mid", "Tc_zero", "Tc_onset", "T_MI*", "T_feature1", "RRR*", "rho(300 K)"],
+    "R(T)": ["Tc_mid", "Tc_zero", "Tc_onset", "T_MI*", "T_feature1", "RRR*", "rho(300 K)", "T_n"],
     "R(H)": ["R_H", "n", "dRxy/dB", "MR", "Hc1", "Hc2"],
     "R(H) stepwise": ["R_H", "n", "dRxy/dB", "Hc1", "Hc2"],
     "R(φ)": ["AMR", "PHE amplitude", "φ2"],

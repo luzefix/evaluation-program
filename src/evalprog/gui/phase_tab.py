@@ -162,6 +162,8 @@ class PhaseDiagramTab(QWidget):
         """Hall-fit THE residuals of the (first) selected sample for the colour map."""
         try:
             self._maps = pdg.the_maps(current_db(), ids[0]) if len(ids) == 1 else {}
+            if len(ids) == 1:
+                self._maps.update(pdg.fit_maps(current_db(), ids[0]))
         except Exception as exc:  # noqa: BLE001
             self._maps = {}
             self.log(f"Phase diagram: THE residuals not readable: {exc}")
@@ -171,7 +173,7 @@ class PhaseDiagramTab(QWidget):
         self.cb_map.addItem("none")
         for k, v in self._maps.items():
             self.cb_map.addItem(k, k)
-            self.cb_map.setItemData(self.cb_map.count() - 1, f"{len(v)} temperature(s)", Qt.ToolTipRole)
+            self.cb_map.setItemData(self.cb_map.count() - 1, f"{len(v)} {'field(s)' if isinstance(v, pdg.FitMap) else 'temperature(s)'}", Qt.ToolTipRole)
         self.cb_map.setCurrentText(cur if cur in self._maps else "none")
         self.cb_map.setEnabled(bool(self._maps))
         self.cb_map.blockSignals(False)
@@ -225,8 +227,12 @@ class PhaseDiagramTab(QWidget):
             key = self.cb_map.currentData()
             if key and self._maps.get(key) and fig.axes:
                 ax = fig.axes[0]
-                pdg.draw_map(ax, self._maps[key], swap)
-                ax.set_title(f"{samples[0] if samples else ''}   colour: {key} residual ρxy^unc (THE)")
+                if isinstance(self._maps[key], pdg.FitMap):
+                    pdg.draw_fit_map(ax, self._maps[key], swap)
+                    ax.set_title(f"{samples[0] if samples else ''}   colour: {key} (R(T) fit series)")
+                else:
+                    pdg.draw_map(ax, self._maps[key], swap)
+                    ax.set_title(f"{samples[0] if samples else ''}   colour: {key} residual ρxy^unc (THE)")
             return
         # several samples: colour = sample, marker = series
         fig.clear()
