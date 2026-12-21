@@ -120,6 +120,35 @@ def mark_groups(panel: QWidget):
     for g in panel.findChildren(QGroupBox):
         if g.property("kind") is None:
             g.setProperty("kind", _group_kind(g.title()))
+        make_foldable(g)
+
+
+def make_foldable(g):
+    """Title of a plain group box becomes a check box that folds its content away (every analysis
+    tab gets it through :func:`mark_groups`). Check-able and nested groups are left alone."""
+    from PySide6.QtWidgets import QGroupBox
+    if g.isCheckable() or g.property("foldable") is not None or g.layout() is None:
+        return
+    if isinstance(g.parentWidget(), QGroupBox) or isinstance(g.parentWidget().parentWidget(), QGroupBox):
+        return
+    g.setProperty("foldable", True)
+    hidden = []
+
+    def fold(on):
+        g.setMaximumHeight(16777215 if on else g.fontMetrics().height() + 18)
+        if on:
+            for w in hidden:
+                w.setVisible(True)
+            hidden.clear()
+        else:
+            for w in g.findChildren(QWidget, options=Qt.FindDirectChildrenOnly):
+                if w.isVisibleTo(g):
+                    hidden.append(w)
+                    w.setVisible(False)
+    g.setCheckable(True)
+    g.setChecked(True)
+    g.setToolTip(g.toolTip() or "Click the check box to fold this block away")
+    g.toggled.connect(fold)
 
 
 class _Mirror(QObject):
@@ -142,7 +171,7 @@ class _Mirror(QObject):
             self.btn.setEnabled(False)
 
 
-def analysis_layout(owner: QWidget, panel, tabs: QTabWidget, log: "LogPanel", sizes=(720, 160)):
+def analysis_layout(owner: QWidget, panel, tabs: QTabWidget, log: "LogPanel", sizes=(900, 45)):
     """The frame of every analysis tab::
 
         top bar        evaluation buttons (copies of the ▶ / fit buttons of the panel)
@@ -157,8 +186,11 @@ def analysis_layout(owner: QWidget, panel, tabs: QTabWidget, log: "LogPanel", si
     right.addWidget(log)
     right.setSizes(list(sizes))
     right.setStretchFactor(0, 1)
+    right.setStretchFactor(1, 0)       # the log keeps its small height; the plots get the rest
 
     mark_groups(panel)
+    if panel.widget() is not None:           # wide enough for the controls: no clipped boxes, no side scroll bar
+        panel.setMinimumWidth(max(panel.minimumWidth(), panel.widget().minimumSizeHint().width() + 24))
     left = panel
     grp = None
     for name in ("files", "files_grp", "filegrp"):

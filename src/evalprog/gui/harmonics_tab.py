@@ -25,7 +25,7 @@ from .db_widgets import SaveToDB, file_date
 from .hall_fit_panel import HallFitPanel
 from .induction_panel import InductionPanel
 from .mr_fit_panel import MRFitPanel
-from .widgets import (PlotWidget, combo, group, hbox, info_label, ispin, open_files, scroll_panel,
+from .widgets import (PlotWidget, combo, fold_group, group, hbox, info_label, ispin, open_files, scroll_panel,
                       settings, show_error, spin)
 
 
@@ -108,7 +108,7 @@ class HarmonicsTab(QWidget):
         b_add.clicked.connect(self.on_add)
         b_rem.clicked.connect(self.on_remove)
         b_clr.clicked.connect(self.on_clear)
-        g = group("1  Measurement files", [self.file_list, hbox(b_add, b_rem, b_clr),
+        g = fold_group("1  Measurement files", [self.file_list, hbox(b_add, b_rem, b_clr),
                                            info_label("Field sweeps and R(T) curves are detected automatically.")])
         lay.addWidget(g)
 
@@ -126,7 +126,7 @@ class HarmonicsTab(QWidget):
         geo, cur = QButtonGroup(self), QButtonGroup(self)
         geo.addButton(self.rb_xx), geo.addButton(self.rb_xy)
         cur.addButton(self.rb_hdr), cur.addButton(self.rb_meas)
-        lay.addWidget(group("2  Sample && contacts", [
+        lay.addWidget(fold_group("2  Sample && contacts", [
             self.rb_xx, self.rb_xy, ("L (V contacts)", self.sp_L), ("w", self.sp_w), ("t", self.sp_t),
             info_label("optional – for ρ, j, R_H and n"), QLabel("Current:"), self.rb_hdr, self.rb_meas]))
 
@@ -153,13 +153,18 @@ class HarmonicsTab(QWidget):
         b_fonts.setToolTip("Font sizes of axis labels, tick labels, legends and titles in all plots "
                            "(also in saved figures)")
         b_fonts.clicked.connect(lambda: PlotFontsDialog.open_dialog(self.window()))
-        lay.addWidget(group("3  Evaluation", [
-            ("Output", self.cb_out), ("Field step", self.sp_step), ("Method", self.cb_method),
+        lay.addWidget(fold_group("3  Evaluation", [
+            ("Output", self.cb_out), ("Field step", self.sp_step), ("Method", self.cb_method)]))
+        lay.addWidget(fold_group("Advanced", [
             ("Min. points / sweep", self.sp_minpts), ("Restart in same file", self.cb_restart),
-            self.chk_delay, hbox(self.chk_plots, "DPI", self.sp_dpi, b_fonts)]))
-        lay.addWidget(self.btn_run)
-        lay.addWidget(self.progress)
-        lay.addWidget(b_out)
+            self.chk_delay, hbox(self.chk_plots, "DPI", self.sp_dpi, b_fonts)], open_=False))
+        left = QWidget()                      # run button stays visible below the scrolling controls
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.addWidget(panel, 1)
+        lv.addWidget(self.btn_run)
+        lv.addWidget(self.progress)
+        lv.addWidget(b_out)
         self.db = SaveToDB("R(H)", self.db_record, self, figure=self._current_figure, title=self.series_title,
                            kind=self._export_kind)
         from .presets import Presets
@@ -182,20 +187,80 @@ class HarmonicsTab(QWidget):
         self.tabs.addTab(self.induction, "Inductance")
         self.tabs.addTab(self._build_compare(), "Comparison")
         self.tabs.addTab(self._build_orientation(), "Orientation")
+        self._build_continue_menu()
         right.addWidget(self.tabs)
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
         right.addWidget(self.log_box)
-        right.setSizes([720, 160])
+        right.setSizes([800, 60])
 
         main = QVBoxLayout(self)
         main.setContentsMargins(8, 6, 8, 6)
         body = QHBoxLayout()
-        body.addWidget(panel)
+        body.addWidget(left)
         body.addWidget(right, 1)
         main.addLayout(body, 1)
         main.addWidget(self.db.to_bar())        # same 'Database & lab book' bar as the other tabs
         self._load_config()
+
+    # ---------------------------------------------------------- continue with the next method
+    def _build_continue_menu(self):
+        """Corner button 'Continue with …': carries the sweep of the current sub-tab to the next
+        method (Hall → Hall fit, MR, Inductance, …). The evaluated sweeps are shared by all
+        sub-tabs, so nothing is re-read from the raw file."""
+        from PySide6.QtWidgets import QMenu, QToolButton
+        self.btn_next = QToolButton()
+        self.btn_next.setText("Continue with ▾")
+        self.btn_next.setToolTip("Open the sweep of this page in the next evaluation method")
+        self.btn_next.setPopupMode(QToolButton.InstantPopup)
+        self._next_menu = QMenu(self.btn_next)
+        self.btn_next.setMenu(self._next_menu)
+        self._next_menu.aboutToShow.connect(self._fill_next_menu)
+        self.tabs.setCornerWidget(self.btn_next, Qt.TopRightCorner)
+
+    # page -> pages that make sense as the next step
+    def _next_targets(self):
+        return {id(self.hall_fit): [self.mr_fit, self.induction, "Comparison"],
+                id(self.mr_fit): [self.hall_fit, "Comparison"],
+                id(self.induction): [self.hall_fit, self.mr_fit, "Comparison"]}
+
+    def _fill_next_menu(self):
+        m = self._next_menu
+        m.clear()
+        cur = self.tabs.currentWidget()
+        targets = self._next_targets().get(id(cur))
+        if targets is None:      # Preview, Hall, Comparison, …: all evaluation methods
+            targets = [self.hall_fit, self.mr_fit, self.induction]
+        for t in targets:
+            w = t if not isinstance(t, str) else next(
+                (self.tabs.widget(i) for i in range(self.tabs.count()) if self.tabs.tabText(i) == t), None)
+            if w is None or w is cur:
+                continue
+            m.addAction(self.tabs.tabText(self.tabs.indexOf(w)), lambda w=w: self.continue_with(w))
+
+    def current_sweep_label(self) -> str | None:
+        """Sweep the current sub-tab works on (None if it has no single one)."""
+        cur = self.tabs.currentWidget()
+        for cb in (getattr(cur, "cb_sweep", None), getattr(cur, "cb_xx", None)):
+            if cb is not None and cb.currentText():
+                return cb.currentText()
+        if cur is self.tabs.widget(0) and self.cb_prev_file.currentText():
+            return self.cb_prev_file.currentText()
+        sel = self._selected(self.list_hall) if self.tabs.currentIndex() == self.tabs.indexOf(
+            self.list_hall.parentWidget()) else []
+        res = self.sweeps.get(sel[0]) if sel else None
+        return res.label if res else None
+
+    def continue_with(self, target):
+        """Show ``target`` with the current sweep preselected."""
+        label = self.current_sweep_label()
+        if label:
+            for cb in (getattr(target, "cb_sweep", None), getattr(target, "cb_xx", None),
+                       getattr(target, "cb_xy", None), getattr(target, "cb_hln", None)):
+                if cb is not None and cb.findText(label) >= 0:
+                    cb.setCurrentText(label)
+        self.tabs.setCurrentWidget(target)
+        self.log(f"→ {self.tabs.tabText(self.tabs.indexOf(target))}" + (f": sweep {label}" if label else ""))
 
     def _tab(self, controls, plot):
         w = QWidget()
@@ -1053,6 +1118,12 @@ class HarmonicsTab(QWidget):
             hall_state = self.hall_fit.state(r)
             if hall_state:
                 settings["_hall_fit"] = hall_state        # reopened by restore_saved()
+            mr_state = self.mr_fit.state(r)
+            if mr_state:
+                settings["_mr_fit"] = mr_state            # refitted by restore_saved()
+            ind_state = self.induction.state(r)
+            if ind_state:
+                settings["_induction"] = ind_state        # reopened by restore_saved()
             files = [("evaluated csv", r.csv_path)] if r.csv_path else []
             if (r.path.parent / "output").is_dir():
                 files.append(("output folder", r.path.parent / "output"))
@@ -1119,6 +1190,16 @@ class HarmonicsTab(QWidget):
                 m = current_db().measurement(int(row["id"]))
             except Exception:
                 continue
+            mst = (m.get("settings") or {}).get("_mr_fit")
+            mres = self.sweeps.get(str(m.get("raw_path") or ""))
+            if mst and mres is not None:
+                k = self.mr_fit.restore(mres, mst)
+                if k:
+                    self.log(f"MR / two-band: {k} stored fit(s) of {mres.path.name} redone.")
+            ist = (m.get("settings") or {}).get("_induction")
+            ires = self.sweeps.get(str(m.get("raw_path") or ""))
+            if ist and ires is not None and self.induction.restore(ires, ist):
+                self.log(f"Inductance: stored φ / C of {ires.path.name} restored.")
             st = (m.get("settings") or {}).get("_hall_fit")
             res = self.sweeps.get(str(m.get("raw_path") or ""))
             if st and res is not None:

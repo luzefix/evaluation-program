@@ -139,7 +139,8 @@ class RSMTab(QWidget):
         prev.addWidget(tab_page([hbox("Scale", self.cb_scale, "Smoothing", self.cb_smooth, "Colour map",
                                       self.cb_cmap, "min / max", self.sp_vmin, self.sp_vmax)], self.plot))
         prev.addWidget(self.table)
-        prev.setSizes([700, 180])
+        prev.setSizes([800, 110])
+        prev.setStretchFactor(0, 10)    # the plot gets the height, tables stay small
         self.tabs = QTabWidget()
         self.tabs.addTab(prev, "Map")
         self.cb_c_what = combo(["Qz profile (summed over Qx)", "Qx profile (summed over Qz)",

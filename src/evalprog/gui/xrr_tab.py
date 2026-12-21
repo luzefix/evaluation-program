@@ -237,7 +237,8 @@ class XRRTab(QWidget):
         split = QSplitter(Qt.Vertical)
         split.addWidget(self.plot)
         split.addWidget(self.table)
-        split.setSizes([600, 140])
+        split.setSizes([800, 100])
+        split.setStretchFactor(0, 10)    # the plot gets the height, tables stay small
         self.prof = PlotWidget()
         self.chk_c_norm = QCheckBox("normalise to the maximum")
         self.chk_c_norm.setChecked(True)

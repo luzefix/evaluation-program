@@ -137,7 +137,8 @@ class RockingTab(QWidget):
         prev.addWidget(tab_page([hbox(self.chk_log, self.chk_rel, "Δω unit", self.cb_unit, self.chk_norm,
                                       self.chk_comp)], self.plot))
         prev.addWidget(self.table)
-        prev.setSizes([650, 200])
+        prev.setSizes([800, 110])
+        prev.setStretchFactor(0, 10)    # the plot gets the height, tables stay small
 
         self.chk_c_rel = QCheckBox("x relative to ω0 (Δω)")
         self.chk_c_rel.setChecked(True)

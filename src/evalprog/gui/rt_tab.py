@@ -122,14 +122,10 @@ class RTTab(QWidget):
         self.plot.canvas.mpl_connect("button_press_event", self._on_click)
         self.table = ResultsTable(["Sample", "Curve", "Branch", "Type", "T1 (K)", "T2 (K)", "T3 (K)",
                                    "T4 (K)", "ΔT (K)", "RRR", "ρ(300 K)", "Details"])
-        prev = QSplitter(Qt.Vertical)
-        prev.addWidget(tab_page([hbox("Branch", self.cb_branch, "Quantity", self.cb_qty, self.chk_d2)], self.plot))
-        prev.addWidget(self.table)
+        prev = tab_page([hbox("Branch", self.cb_branch, "Quantity", self.cb_qty, self.chk_d2)], self.plot)
         # model fits over selectable T ranges (own module; results go into db_record)
         self.fit_panel = RTFitPanel(self)
         lay.insertWidget(lay.indexOf(self.grp_export), self.fit_panel.group)
-        prev.addWidget(self.fit_panel.table)
-        prev.setSizes([600, 150, 150])
 
         self.cb_cmp_branch = combo(["all", "cooling", "warming"])
         self.cb_cmp_qty = combo(QUANTITIES)
@@ -147,7 +143,9 @@ class RTTab(QWidget):
             w.currentIndexChanged.connect(self.cmp.replot)
         self.chk_cmp_der.toggled.connect(self.cmp.replot)
         self.tabs = QTabWidget()
-        self.tabs.addTab(prev, "Preview")
+        self.tabs.addTab(prev, "Preview")          # the plot alone gets the whole height
+        self.tabs.addTab(self.table, "Results")
+        self.tabs.addTab(self.fit_panel.table, "Fits")
         self.tabs.addTab(self.cmp, "Comparison")
         analysis_layout(self, panel, self.tabs, self.log_box)
         self.last = None

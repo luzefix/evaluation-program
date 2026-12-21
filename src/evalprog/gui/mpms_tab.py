@@ -157,7 +157,8 @@ class MPMSTab(QWidget):
                                  hbox("Field unit", self.cb_xunit, "Moment as", self.cb_qty, self.chk_err)],
                                 self.plot))
         prev.addWidget(self.table)
-        prev.setSizes([650, 200])
+        prev.setSizes([800, 110])
+        prev.setStretchFactor(0, 10)    # the plot gets the height, tables stay small
         self.chk_cmp_err = QCheckBox("error bars")
         self.cmp = ComparisonPanel(self._cmp_curves, self.log, self.export.dpi,
                                    params={"H": "field (of M(T))", "T": "temperature (of M(H))"},

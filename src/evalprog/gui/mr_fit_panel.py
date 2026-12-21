@@ -106,6 +106,7 @@ class MRFitPanel(QWidget):
         self.tab = tab
         self.last = None          # (kind, result, title, meta)
         self.runs: dict = {}      # (kind, path of the longitudinal sweep) -> (fit, title)
+        self.run_cfg: dict = {}   # same key -> settings of the fit (stored in the database)
         self._build()
 
     def _build(self):
@@ -213,6 +214,7 @@ class MRFitPanel(QWidget):
             self.tab.log(title + ": " + "; ".join(f"{q} = {v:.4g} ± {e:.2g} {u}" for q, v, e, u in fit.table()[:-1]))
             self.last = ("two_band", fit, title, rx)
             self.runs[("two_band", str(rx.path))] = (fit, title)
+            self.run_cfg[("two_band", str(rx.path))] = self._cfg("two_band", ry=ry.label)
         elif m == 1:
             rx = self.tab._sweep_by_label(self.cb_hln.currentText())
             if rx is None:
@@ -228,6 +230,7 @@ class MRFitPanel(QWidget):
                          f"l_φ = {fit.l_phi_nm:.4g} ± {fit.l_phi_err_nm:.2g} nm")
             self.last = ("hln", fit, title, rx)
             self.runs[("hln", str(rx.path))] = (fit, title)
+            self.run_cfg[("hln", str(rx.path))] = self._cfg("hln")
         else:
             curves, rows = [], []
             for r in self.tab._sorted_sweeps():
@@ -251,6 +254,39 @@ class MRFitPanel(QWidget):
             self.table.set_rows(rows)
             self.last = ("kohler", curves, "Kohler plot", None)
         self.plot.draw()
+
+    def _cfg(self, kind, **extra) -> dict:
+        return {"kind": kind, "signal": self.cb_sig.currentText(), "bmax": self.sp_bmax.value(),
+                "bands": self.cb_bands.currentText(), "rho0": self.chk_rho0.isChecked(),
+                "t_nm": self.sp_t.value(), "bg": self.chk_bg.isChecked(), **extra}
+
+    def state(self, res) -> list:
+        """Settings of the two-band / HLN fits of this sweep for the database (see :meth:`restore`)."""
+        return [dict(c) for (kind, path), c in self.run_cfg.items() if path == str(res.path)]
+
+    def restore(self, res, states: list) -> int:
+        """Run the stored fits of a sweep again with their settings (after 'Open' from the database)."""
+        n = 0
+        for c in states or []:
+            try:
+                self.cb_sig.setCurrentText(c["signal"])
+                self.sp_bmax.setValue(float(c.get("bmax", 0)))
+                self.cb_bands.setCurrentText(c.get("bands", self.cb_bands.currentText()))
+                self.chk_rho0.setChecked(bool(c.get("rho0")))
+                self.sp_t.setValue(float(c.get("t_nm", 0)))
+                self.chk_bg.setChecked(bool(c.get("bg", True)))
+                if c["kind"] == "two_band":
+                    self.cb_model.setCurrentIndex(0)
+                    self.cb_xx.setCurrentText(res.label)
+                    self.cb_xy.setCurrentText(c.get("ry", self.cb_xy.currentText()))
+                else:
+                    self.cb_model.setCurrentIndex(1)
+                    self.cb_hln.setCurrentText(res.label)
+                self._fit()
+                n += 1
+            except Exception as exc:  # noqa: BLE001
+                self.tab.log(f"MR fit: stored {c.get('kind')} fit of {res.path.name} could not be redone: {exc}")
+        return n
 
     def db_results(self, res) -> list:
         """Two-band / HLN parameters of the fits made for this (longitudinal) sweep."""

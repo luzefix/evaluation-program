@@ -149,6 +149,31 @@ def group(title, rows=None):
     return g
 
 
+def fold_group(title, rows=None, open_=True):
+    """Like :func:`group`, but the title is a check box that folds the content away."""
+    g = QGroupBox(title)
+    g.setCheckable(True)
+    outer = QVBoxLayout(g)
+    outer.setContentsMargins(6, 4, 6, 6)
+    inner = QWidget()
+    form = QFormLayout(inner)
+    form.setContentsMargins(0, 0, 0, 0)
+    form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+    for r in rows or []:
+        if isinstance(r, tuple):
+            form.addRow(r[0], r[1])
+        else:
+            form.addRow(r)
+    outer.addWidget(inner)
+    g.toggled.connect(inner.setVisible)
+    g.toggled.connect(lambda on: g.setMaximumHeight(16777215 if on else g.fontMetrics().height() + 18))
+    g.setChecked(open_)
+    inner.setVisible(open_)
+    if not open_:
+        g.setMaximumHeight(g.fontMetrics().height() + 18)
+    return g
+
+
 def hbox(*widgets):
     w = QWidget()
     lay = QHBoxLayout(w)

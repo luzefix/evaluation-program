@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QCheckBox, QPushButton, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QMessageBox, QPushButton, QSlider, QToolButton,
+                               QWidget)
 
 from evalprog.core import harmonics as hh
 from evalprog.core import induction as ind
 from evalprog.db.store import Result
 
-from .widgets import PlotWidget, combo, hbox, info_label, show_error, spin
+from .widgets import PlotWidget, combo, fold_group, hbox, scroll_panel, show_error, spin
 
 PHI_RES = 100          # slider steps per degree
 C_STEPS = 1000         # slider steps over 0 … C_max
@@ -85,18 +86,27 @@ class InductionPanel(QWidget):
         b_save.clicked.connect(self.on_save)
 
         self.plot = PlotWidget()
-        v = QVBoxLayout(self)
-        v.addWidget(hbox("Sweep", self.cb_sweep, "Component", self.cb_comp, "f", self.sp_f))
-        v.addWidget(hbox("φ", self.sl_phi, self.sp_phi))
-        v.addWidget(hbox("C parallel", self.sl_C, self.sp_C, "max", self.sp_cmax))
-        v.addWidget(hbox("Reference range", self.sp_ref_lo, "…", self.sp_ref_hi, b_ref, b_zero, b_save))
-        v.addWidget(hbox(self.chk_nhe, "Fit for |B| ≥", self.sp_nhe, "Model", self.cb_nhe_model, b_all))
-        v.addWidget(info_label(
-            "Z = (ReZ + i·ImZ 1st harmonic) / I;  Z_c = [1/Z − iωC]⁻¹·exp(−iφ);  R = Re Z_c,  L = Im Z_c / ω "
-            "(inductive = positive Im). The correction is applied to the raw up/down sweeps, then "
-            "symmetrised. One parallel C only: at a single frequency φ and C are not independent (both rotate "
-            "Z) – fix them with a frequency series."))
-        v.addWidget(self.plot, 1)
+        info = QToolButton()
+        info.setText("?")
+        tip = ("Z = (ReZ + i·ImZ 1st harmonic) / I;  Z_c = [1/Z − iωC]⁻¹·exp(−iφ);  R = Re Z_c,  "
+               "L = Im Z_c / ω (inductive = positive Im). The correction is applied to the raw up/down "
+               "sweeps, then symmetrised. One parallel C only: at a single frequency φ and C are not "
+               "independent (both rotate Z) – fix them with a frequency series.")
+        info.setToolTip(tip)
+        info.clicked.connect(lambda: QMessageBox.information(self, "Inductance", tip))
+        panel, lay = scroll_panel(330)
+        lay.addWidget(fold_group("Selection", [("Sweep", self.cb_sweep), ("Component", self.cb_comp),
+                                               ("f", self.sp_f)]))
+        lay.addWidget(fold_group("Correction", [
+            ("φ", hbox(self.sl_phi, self.sp_phi)), ("C parallel", hbox(self.sl_C, self.sp_C)),
+            ("C max", self.sp_cmax), ("Reference range", hbox(self.sp_ref_lo, "…", self.sp_ref_hi)),
+            hbox(b_ref, b_zero)]))
+        lay.addWidget(fold_group("Normal Hall effect (NHE)", [
+            self.chk_nhe, ("Fit for |B| ≥", self.sp_nhe), ("Model", self.cb_nhe_model)], open_=False))
+        lay.addWidget(fold_group("Actions", [hbox(b_all, b_save), hbox(info, "Formula / help")]))
+        h = QHBoxLayout(self)
+        h.addWidget(panel)
+        h.addWidget(self.plot, 1)
 
     def showEvent(self, ev):
         super().showEvent(ev)
@@ -234,6 +244,23 @@ class InductionPanel(QWidget):
             self.tab.log(f"  ✓ saved: {p.parent.name}/{p.name}")
 
     # ------------------------------------------------------------ database
+    def state(self, res) -> dict | None:
+        """φ, C, f and NHE settings of this sweep for the database (reopened by :meth:`restore`)."""
+        st = getattr(res, "induction", None)
+        return dict(st) if st else None
+
+    def restore(self, res, st: dict) -> int:
+        """Set the stored correction of a sweep again (after 'Open' from the database)."""
+        try:
+            res.induction = {"phi": float(st["phi"]), "C_F": float(st["C_F"]), "f": st.get("f"),
+                             "nhe_bmin": st.get("nhe_bmin"), "nhe_model": st.get("nhe_model", "lin")}
+        except (KeyError, TypeError, ValueError):
+            return 0
+        self.params[str(res.path)] = (res.induction["phi"], res.induction["C_F"], res.induction["f"] or 0.0)
+        if self.cb_sweep.currentText() == res.label:
+            self._on_sweep()
+        return 1
+
     def db_results(self, res) -> list:
         """φ, C and f of the last saved correction of this sweep."""
         p = self.params.get(str(res.path))

@@ -159,7 +159,8 @@ class XRDTab(QWidget):
         prev = QSplitter(Qt.Vertical)
         prev.addWidget(self.plot)
         prev.addWidget(tables)
-        prev.setSizes([650, 220])
+        prev.setSizes([800, 110])
+        prev.setStretchFactor(0, 10)    # the plot gets the height, tables stay small
 
         self.chk_c_corr = QCheckBox("corrected 2θ (own correction of each scan)")
         self.chk_c_corr.setChecked(True)

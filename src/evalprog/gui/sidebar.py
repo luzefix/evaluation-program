@@ -25,8 +25,8 @@ SECTIONS = [("", ["Start"])] + registry.sections()
 # sidebar entries that show one tab with only some of its sub-tabs; all entries of the same
 # tab share its files, sample data and results (it is one widget)
 VIEWS = {
-    "R(H)": ("R(H) / Harmonics", ["Preview", "R(T)", "R(φ)", "Hall", "Hall fit (AHE/THE)", "MR / two-band", "Comparison",
-                      "Orientation"]),
+    "R(H)": ("R(H) / Harmonics", ["Preview", "R(T)", "R(φ)", "Comparison", "Orientation"]),
+    "Hall & MR": ("R(H) / Harmonics", ["Hall", "Hall fit (AHE/THE)", "MR / two-band", "Preview", "Comparison"]),
     "Higher harmonics": ("R(H) / Harmonics", ["Preview", "R(φ)", "Heating (3f)", "Comparison"]),
     "Inductance": ("R(H) / Harmonics", ["Inductance", "Preview", "Comparison"]),
 }
@@ -42,7 +42,8 @@ DESCRIPTIONS = {
     "Start": "Pick up where you left off, or start a new evaluation",
     "R(T)": "Resistance against temperature: transitions, RRR and fits",
     "R(H) / Harmonics": "Field sweeps: harmonics, Hall, symmetrisation, comparison of temperatures",
-    "R(H)": "Field sweeps: magnetoresistance, Hall and Hall fits, R(T), comparison of temperatures",
+    "R(H)": "Field sweeps: preview, R(T), R(φ), comparison of temperatures; same files as the other views",
+    "Hall & MR": "Hall effect, AHE/THE fits, magnetoresistance and two-band / HLN fits; same files as R(H)",
     "Higher harmonics": "2f / 3f lock-in signals and heating (3f); same files as R(H)",
     "Inductance": "Phase rotation and parallel capacitance: R and (emergent) inductance L; same files as R(H)",
     "Noise": "Noise spectra from lock-in time traces",
@@ -109,6 +110,8 @@ def _glyph_paths(name: str):
                     for k in range(13)]
         pts.append((0.94, 0.5))
         return [pts]
+    if name == "Hall & MR":     # Hall step: antisymmetric S-curve
+        return [_curve(lambda x: 0.5 + 0.38 * math.tanh((x - 0.5) / 0.18), 60, 0.05, 0.95)]
     if name == "Higher harmonics":  # fundamental with its 2nd harmonic riding on it
         return [_curve(lambda x: 0.5 + 0.22 * math.sin(2 * math.pi * 1.5 * x)
                        + 0.16 * math.sin(2 * math.pi * 4.5 * x), 120, 0.05, 0.95)]

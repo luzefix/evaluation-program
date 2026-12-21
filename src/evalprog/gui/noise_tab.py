@@ -133,7 +133,8 @@ class NoiseTab(QWidget):
         spec = QSplitter(Qt.Vertical)
         spec.addWidget(self.plot)
         spec.addWidget(self.table)
-        spec.setSizes([700, 260])
+        spec.setSizes([800, 150])
+        spec.setStretchFactor(0, 10)    # the plot gets the height, tables stay small
         self.tabs.addTab(spec, "Spectra")
         self.plot_sg = PlotWidget()
         self.cb_sg = combo([])

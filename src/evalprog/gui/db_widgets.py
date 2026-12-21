@@ -578,6 +578,29 @@ class SaveToDB:
         old.hide()
         old.setParent(None)
         self.group = bar
+
+        # fold: collapsed = one row with the sample, the saved / not-saved badge and the save button
+        keep = {self.btn, self.badge, self.ed_sample, self.lbl_key}
+        keep_labels = {w for w in bar.findChildren(QLabel) if w.text() == fields[0][0]} if fields else set()
+        hide_when_folded = [w for w in bar.findChildren(QWidget, options=Qt.FindDirectChildrenOnly)
+                            if w not in keep and w not in keep_labels]
+
+        def fold(on):
+            for w in hide_when_folded:
+                w.setVisible(on)
+            self.lbl_key.setVisible(on)
+        from PySide6.QtWidgets import QToolButton
+        tb = QToolButton()
+        tb.setText("more ▾")
+        tb.setCheckable(True)
+        tb.setToolTip("Show all database / lab book options")
+
+        def toggled(on):
+            tb.setText("less ▴" if on else "more ▾")
+            fold(on)
+        tb.toggled.connect(toggled)
+        row2.addWidget(tb)
+        fold(False)
         return bar
 
     def _refresh_completer(self):

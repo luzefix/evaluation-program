@@ -87,7 +87,8 @@ class PhaseDiagramTab(QWidget):
         split = QSplitter(Qt.Vertical)
         split.addWidget(self.plot)
         split.addWidget(self.table)
-        split.setSizes([560, 160])
+        split.setSizes([800, 100])
+        split.setStretchFactor(0, 10)    # the plot gets the height, tables stay small
         self.tabs = QTabWidget()
         self.tabs.addTab(split, "Diagram")
         analysis_layout(self, panel, self.tabs, self.log_panel)
