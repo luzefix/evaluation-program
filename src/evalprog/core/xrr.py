@@ -403,6 +403,7 @@ def setup_defaults(setup: dict) -> dict:
 # ------------------------------------------------------------------ model
 THICKNESS_NODES = 21          # Gauss–Hermite points of the thickness distribution
 PARAMS = ("rho", "d", "sigma")
+PARAM_WORD = {"rho": "density", "d": "thickness", "sigma": "roughness"}
 PARAM_INFO = {"rho": ("ρ", "g/cm³"), "d": ("d", "Å"), "sigma": ("σ", "Å")}
 GLOBAL = ("I0", "bkg", "offset", "res")
 SIGMA_D = "sigma_d"          # optional, only when Model.use_sigma_d is set

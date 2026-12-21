@@ -13,7 +13,8 @@ from pathlib import Path
 import numpy as np
 from matplotlib.widgets import SpanSelector
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QHeaderView, QPushButton, QSplitter,
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QHeaderView, QPushButton, QSplitter,
                                QTableWidget, QTableWidgetItem, QTabWidget, QWidget)
 
 from evalprog.core import export as ex
@@ -116,21 +117,18 @@ class XRRTab(QWidget):
         lay.addWidget(self.files.group)
 
         # sample model
-        self.tbl_layers = QTableWidget(0, 2)
-        self.tbl_layers.setHorizontalHeaderLabels(["Layer", "Formula"])
+        self.tbl_layers = QTableWidget(0, 3)
+        self.tbl_layers.setHorizontalHeaderLabels(["Layer", "Material", "Formula"])
         self.tbl_layers.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tbl_layers.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.tbl_layers.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.tbl_layers.setMinimumHeight(90)
-        self.tbl_layers.setMaximumHeight(130)
+        self.tbl_layers.setMaximumHeight(170)
         self.tbl_layers.itemChanged.connect(self._on_layer_edit)
-        self.cb_preset = combo([])
-        self._fill_presets()
         b_savemat = QPushButton("Save layer as material")
         b_savemat.setToolTip(f"Adds formula and density of the selected layer to your own list "
                              f"({xrr.user_materials_path()})")
         b_savemat.clicked.connect(self.on_save_material)
-        self.cb_preset.setToolTip("Fill formula and density of the selected layer")
-        self.cb_preset.activated.connect(self._on_preset)
         b_add, b_del = QPushButton("Add film"), QPushButton("Remove")
         b_up, b_dn = QPushButton("▲"), QPushButton("▼")
         b_growth = QPushButton("Layers + start values from growth")
@@ -143,7 +141,7 @@ class XRRTab(QWidget):
         b_up.clicked.connect(lambda: self._move_layer(-1))
         b_dn.clicked.connect(lambda: self._move_layer(1))
         lay.addWidget(group("2  Sample (top → substrate)", [
-            self.tbl_layers, hbox(b_add, b_del, b_up, b_dn), hbox(self.cb_preset, b_savemat), b_growth,
+            self.tbl_layers, hbox(b_add, b_del, b_up, b_dn), b_savemat, b_growth,
             info_label("Last row = substrate. σ is the roughness of the top interface of a layer.")]))
 
         # parameters
@@ -153,7 +151,7 @@ class XRRTab(QWidget):
         hdr.setSectionResizeMode(QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(1, QHeaderView.Stretch)
         self.tbl_par.verticalHeader().setVisible(False)
-        self.tbl_par.setMinimumHeight(330)
+        self.tbl_par.setMinimumHeight(420)
         self.tbl_par.itemChanged.connect(self._on_par_edit)
         self.sp_sample = spin(5.0, 0, 100, 2, 1, " mm")
         self.sp_beam = spin(0.1, 0, 10, 3, 0.01, " mm")
@@ -363,9 +361,32 @@ class XRRTab(QWidget):
             r = self.tbl_layers.rowCount()
             self.tbl_layers.insertRow(r)
             self.tbl_layers.setItem(r, 0, QTableWidgetItem(L.name))
-            self.tbl_layers.setItem(r, 1, QTableWidgetItem(L.formula))
+            self.tbl_layers.setItem(r, 2, QTableWidgetItem(L.formula))
+            self.tbl_layers.setCellWidget(r, 1, self._material_combo(L))
         self.tbl_layers.blockSignals(False)
 
+    def _material_combo(self, L):
+        """Drop-down with all materials (presets + own) for one layer; picking one sets formula and density."""
+        cb = QComboBox()
+        own = xrr.load_user_materials()
+        mats = xrr.all_materials()
+        cur = next((k for k, (f, rho) in mats.items() if f == L.formula and abs(rho - L.rho) < 1e-3), None)
+        cb.addItem("(custom)", None)
+        for k in sorted(mats, key=str.lower):
+            cb.addItem(k + ("  (own)" if k in own else ""), k)
+        cb.setCurrentIndex(0 if cur is None else cb.findData(cur))
+        cb.setToolTip("Material of this layer: sets formula and density (still editable in the parameter table)")
+        cb.activated.connect(lambda _i, c=cb, lay=L: self._on_material(lay, c))
+        return cb
+
+    def _on_material(self, L, cb):
+        name = cb.currentData()
+        if name is None:
+            return
+        formula, rho = xrr.all_materials()[name]
+        L.formula, L.rho = formula, rho
+        self._fill_layers()
+        self._model_changed()
     def _unique(self, name, skip=None):
         names = {L.name for L in self.model.layers if L is not skip}
         base, k = (name.strip() or "layer").replace(".", "_"), 2
@@ -394,6 +415,7 @@ class XRRTab(QWidget):
             try:
                 xrr.parse_formula(it.text())
                 L.formula = it.text().strip()
+                self.tbl_layers.setCellWidget(r, 1, self._material_combo(L))
             except ValueError as exc:
                 self.log(f"Formula: {exc}")
                 self.tbl_layers.blockSignals(True)
@@ -404,20 +426,6 @@ class XRRTab(QWidget):
     def _sel_layer(self):
         r = self.tbl_layers.currentRow()
         return r if 0 <= r < len(self.model.layers) else None
-
-    def _on_preset(self, idx):
-        name = self.cb_preset.currentData()
-        self.cb_preset.setCurrentIndex(0)
-        r = self._sel_layer()
-        if idx == 0 or r is None:
-            if r is None:
-                self.log("Select a layer first.")
-            return
-        formula, rho = xrr.all_materials()[name]
-        L = self.model.layers[r]
-        L.formula, L.rho = formula, rho
-        self._fill_layers()
-        self._model_changed()
 
     def on_growth(self):
         from evalprog.core import growth
@@ -507,7 +515,7 @@ class XRRTab(QWidget):
         if "." in name:
             ln, p = name.rsplit(".", 1)
             sym, unit = xrr.PARAM_INFO[p]
-            return f"{ln}: {sym}" + (f" ({unit})" if unit else "")
+            return f"{ln}: {xrr.PARAM_WORD.get(p, '')} {sym}".replace("  ", " ") + (f" ({unit})" if unit else "")
         sym, unit = xrr.GLOBAL_INFO[name]
         return f"{sym} ({unit})"
 
@@ -523,7 +531,17 @@ class XRRTab(QWidget):
             it.setFlags(it.flags() & ~Qt.ItemIsEditable)
             it.setData(Qt.UserRole, name)
             self.tbl_par.setItem(r, 0, it)
-            self.tbl_par.setItem(r, 1, QTableWidgetItem(_fmt(v)))
+            vi = QTableWidgetItem(_fmt(v))
+            self.tbl_par.setItem(r, 1, vi)
+            if name.endswith((".d", ".sigma")):      # thickness and roughness stand out
+                f = it.font()
+                f.setBold(True)
+                f.setPointSize(f.pointSize() + 1)
+                shade = QBrush(QColor(255, 244, 214) if name.endswith(".d") else QColor(226, 238, 252))
+                for item in (it, vi):
+                    item.setFont(f)
+                    item.setBackground(shade)
+                    item.setForeground(QBrush(QColor(20, 20, 20)))
             chk = QTableWidgetItem()
             chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
             chk.setCheckState(Qt.Checked if name in self.free else Qt.Unchecked)
@@ -698,15 +716,6 @@ class XRRTab(QWidget):
         return {"weight": list(xrr.WEIGHTS)[self.cb_weight.currentIndex()], "edge": self.sp_w_edge.value(),
                 "factor": self.sp_w_fac.value(), "start": self.sp_w_from.value()}
 
-    def _fill_presets(self):
-        self.cb_preset.blockSignals(True)
-        self.cb_preset.clear()
-        own = xrr.load_user_materials()
-        self.cb_preset.addItem("Material …")
-        for k in sorted(xrr.all_materials(), key=str.lower):
-            self.cb_preset.addItem(k + ("  (own)" if k in own else ""), k)
-        self.cb_preset.blockSignals(False)
-
     def on_save_material(self):
         from PySide6.QtWidgets import QInputDialog
         r = self._sel_layer()
@@ -722,7 +731,7 @@ class XRRTab(QWidget):
         except Exception as exc:  # noqa: BLE001
             show_error(self, "Save material", exc)
             return
-        self._fill_presets()
+        self._fill_layers()
         self.log(f"Material '{name.strip()}' = {L.formula}, {L.rho:.4g} g/cm³ saved to {xrr.user_materials_path()}")
 
     def on_undo(self):
@@ -840,6 +849,7 @@ class XRRTab(QWidget):
                     (" (fixed)" if n not in self.free else "")
             for L in self.model.layers:
                 meta[f"{L.name} formula"] = L.formula
+            meta["Total film thickness [nm]"] = f"{sum(L.d for L in self.model.layers[:-1]) / 10:.6g}"
             tt = s.two_theta
             cols = [("2theta", "deg", "", tt), ("q", "1/A", "", xrr.q_of(tt, self.model.wavelength)),
                     ("I", "counts", "data", s.intensity), ("I model", "counts", "", self.model.intensity(tt))]
