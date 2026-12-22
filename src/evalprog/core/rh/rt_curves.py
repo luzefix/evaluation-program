@@ -212,19 +212,6 @@ def smooth_derivative(T: np.ndarray, y: np.ndarray, window: float, n: int = 400)
     return grid, val, der
 
 
-def rt_table(rt: RTCurve, quantity: str, window: float) -> dict:
-    if quantity == "rho":
-        if not rt.rho_factor:
-            raise ValueError("no sample dimensions – rho cannot be calculated")
-        y = rt.R * rt.rho_factor * RHO_OHM_M_TO_UOHM_CM
-        unit = "µΩ cm"
-    else:
-        y = rt.R
-        unit = "Ω"
-    grid, val, der = smooth_derivative(rt.T, y, window)
-    return {"T": rt.T, "y": y, "grid": grid, "val": val, "der": der, "unit": unit}
-
-
 def rt_local_fit(rt: RTCurve, T0: float, window: float):
     """Local polynomial fit around T0 -> R(T0), dR/dT(T0) and the points used."""
     T, R = rt.T, rt.R
@@ -241,21 +228,3 @@ def rt_local_fit(rt: RTCurve, T0: float, window: float):
     p = np.polyfit(x, R[mask], deg)
     return float(p[-1]), float(p[-2]), mask
 
-
-def export_rt(items: list, window: float, marks: list, dpi: int = 200) -> Path:
-    """Write smoothed R(T)/dR/dT CSVs for each curve and one figure. Returns the figure path."""
-    for rt, d in items:
-        sym = "rho" if d["unit"] == "µΩ cm" else "R"
-        u = "µOhm cm" if sym == "rho" else "Ohm"
-        meta = {**rt.meta, "Content": f"{sym}(T) smoothed and d{sym}/dT (local polynomial fit ±{window:g} K)"}
-        write_origin(out_dir(rt.path) / f"{rt.path.stem}_RT_{sym}_smoothed.csv", meta,
-                     [("T", "K", "", d["grid"]), (sym, u, rt.label, d["val"]),
-                      (f"d{sym}/dT", f"{u}/K", rt.label, d["der"])])
-    first = items[0][0].path
-    unit = items[0][1]["unit"]
-    if len(items) == 1:
-        path = img_dir(first) / f"{first.stem}_RT_{'rho' if unit == 'µΩ cm' else 'R'}.png"
-    else:
-        path = img_dir(first, "comparison") / f"RT_comparison_{stamp()}.png"
-    save_figure(path, dpi, plot_rt, items, marks)
-    return path

@@ -25,12 +25,6 @@ from .common import run_async
 from .widgets import PlotWidget, combo, group, hbox, info_label, ispin, scroll_panel, show_error, spin
 
 
-def _pm(v, e, fmt=".4f"):
-    if e is None or not np.isfinite(e):
-        return f"{v:{fmt}}"
-    return f"{v:{fmt}} ± {e:{fmt}}"
-
-
 class FringePanel(QWidget):
     def __init__(self, tab, parent=None):
         super().__init__(parent)

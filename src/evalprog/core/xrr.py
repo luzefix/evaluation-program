@@ -255,20 +255,6 @@ def sld_complex(formula: str, density: float, wavelength: float = CU_KA1) -> com
     return R_E * density / mass * N_A * 1e-24 * f
 
 
-def _sld_complex_uncached(formula: str, density: float, wavelength: float = CU_KA1) -> complex:
-    """X-ray SLD r_e Σ n_a (f1 − i f2) in Å⁻² for a formula and mass density in g/cm³.
-    Cu Kα1 / Kα2: Henke f1, f2; other wavelengths: f1 = Z, no absorption."""
-    comp = parse_formula(formula)
-    mass = sum(ELEMENTS[e][1] * n for e, n in comp.items())
-    n_fu = density / mass * N_A * 1e-24                     # formula units per Å³
-    if abs(wavelength - CU_KA1) < 2e-3 or abs(wavelength - CU_KA2) < 2e-3:
-        k = 0 if abs(wavelength - CU_KA1) <= abs(wavelength - CU_KA2) else 2
-        f = sum(n * (HENKE_CU[e][k] - 1j * HENKE_CU[e][k + 1]) for e, n in comp.items())
-    else:
-        f = sum(n * ELEMENTS[e][0] for e, n in comp.items())
-    return R_E * n_fu * f
-
-
 def sld(formula: str, density: float, wavelength: float = CU_KA1) -> float:
     """Real part of the X-ray SLD in Å⁻²."""
     return float(np.real(sld_complex(formula, density, wavelength)))

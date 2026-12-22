@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 
@@ -16,11 +15,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogBut
                                QSplitter, QTableView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from evalprog.db import elab
-from evalprog.db.overview import SAMPLE_BASE, default_columns, per_sample
+from evalprog.db.overview import default_columns, per_sample
 from evalprog.db.store import BASE_COLUMNS, SAMPLE_TYPES, TECHNIQUES, ConflictError, Database
 
 from . import column_picker
-from .db_widgets import BUS, archive_root, current_db, db_path, db_status
+from .db_widgets import BUS, archive_root, current_db, db_status
 from .widgets import PlotWidget, combo, fmt, group, hbox, info_label, scroll_panel, settings, show_error, spin
 
 PRECURSOR_COL = "precursors"
@@ -393,6 +392,15 @@ class SyncWorker(QObject):
             if db.readonly:
                 raise RuntimeError(db.readonly_reason)
             rep = elab.sync(db, force=self.force, log=None)
+            if rep.kept:
+                try:        # list of differing values next to the error log
+                    from datetime import datetime
+                    from evalprog.errlog import LOG_FILE
+                    with open(LOG_FILE.with_name("elab_sync_kept.log"), "a", encoding="utf-8") as fh:
+                        fh.write(f"{datetime.now():%Y-%m-%d %H:%M} elabFTW sync, hand-set values kept:\n"
+                                 + "\n".join("  " + x for x in rep.kept) + "\n")
+                except Exception:        # noqa: BLE001
+                    pass
             self.finished.emit(f"elabFTW sync: {rep}", True)
         except Exception as exc:
             self.finished.emit(f"elabFTW sync failed: {exc}", False)

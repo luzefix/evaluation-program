@@ -611,16 +611,22 @@ class SyncReport:
     created: list = field(default_factory=list)
     skipped: int = 0
     note: str = ""
+    kept: list = field(default_factory=list)       # hand-set values that differ from elabFTW (kept)
+    backup: str = ""
 
     def __str__(self):
         if self.note:
             return self.note
         return (f"{self.seen} entries checked, {len(self.created)} new sample(s), "
-                f"{len(self.updated)} updated, {self.skipped} unchanged/ignored")
+                f"{len(self.updated)} updated, {self.skipped} unchanged/ignored"
+                + (f", {len(self.kept)} hand-set value(s) kept" if self.kept else "")
+                + (f" (backup: {self.backup})" if self.backup else ""))
 
 
-def apply_entry(db: Database, entry: Entry, force: bool = False) -> str:
-    """Write one entry into the database. Returns 'created', 'updated' or 'unchanged'."""
+def apply_entry(db: Database, entry: Entry, force: bool = False, kept: list | None = None) -> str:
+    """Write one entry into the database. Returns 'created', 'updated' or 'unchanged'.
+    Parameters that were set by hand (any source other than elabFTW) are never overwritten or
+    deleted; where elabFTW has a different value it is appended to ``kept`` as a text line."""
     s = db.get_sample(entry.sample)
     if s and not force and s.get("elab_id") == entry.fields.get("elab_id") and \
             s.get("elab_modified") == entry.fields.get("elab_modified"):
@@ -637,7 +643,20 @@ def apply_entry(db: Database, entry: Entry, force: bool = False) -> str:
                 f.pop(k, None)
         db.update_sample(entry.sample, **f)
         status = "updated"
-    db.set_params(entry.sample, entry.params, source=SOURCE, units=entry.units, replace_source=True)
+    params, units = dict(entry.params), dict(entry.units or {})
+    if s is not None:
+        try:
+            mine = db.get_params(entry.sample)
+            hand = {r.key: r.value for r in mine.itertuples() if r.source != SOURCE}
+        except Exception:        # noqa: BLE001 – no protection is better than no sync
+            hand = {}
+        for k in [k for k in params if k in hand]:
+            v = params.pop(k)
+            units.pop(k, None)
+            if v is not None and str(v).strip() != "" and str(v).strip() != str(hand[k]).strip():
+                if kept is not None:
+                    kept.append(f"{entry.sample}: {k} = {hand[k]} (by hand) kept, elabFTW has {v}")
+    db.set_params(entry.sample, params, source=SOURCE, units=units, replace_source=True)
     return status
 
 
@@ -655,11 +674,19 @@ def sync(db: Database | None = None, cfg: dict | None = None, force: bool = Fals
             log(str(rep))
         return rep
     try:
+        from .shared import backup_local
+        try:
+            bk = backup_local(db.path)       # copy first; without it nothing is changed
+        except Exception as exc:
+            raise RuntimeError(f"sync cancelled: the backup of the database failed ({exc})") from exc
         rep = _sync(db, cfg, force)
+        rep.backup = str(bk) if bk else ""
     finally:
         release_sync(db)
     if log:
         log(str(rep))
+        for line in rep.kept:
+            log("  " + line)
     return rep
 
 
@@ -689,7 +716,7 @@ def _sync(db: Database, cfg: dict, force: bool) -> SyncReport:
             if entry is None:
                 rep.skipped += 1
                 continue
-            st = apply_entry(db, entry, force)
+            st = apply_entry(db, entry, force, rep.kept)
             if st == "created":
                 rep.created.append(entry.sample)
             elif st == "updated":

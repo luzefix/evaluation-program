@@ -16,7 +16,6 @@ Assumptions (stated because they cannot be checked from the file alone):
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 

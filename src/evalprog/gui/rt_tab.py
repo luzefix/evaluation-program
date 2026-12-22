@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QPushButton, QSplitter, QTabWidget, QWidget
+from PySide6.QtWidgets import QCheckBox, QPushButton, QTabWidget, QWidget
 
 from evalprog.core.rt import analysis as rta
 from evalprog.core.rt.io import load_rt

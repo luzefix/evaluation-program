@@ -23,7 +23,6 @@ Assumed layout (same container as the MPMS files)::
 
 from __future__ import annotations
 
-import io as _io
 import re
 from dataclasses import dataclass, field
 from pathlib import Path

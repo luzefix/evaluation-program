@@ -329,19 +329,6 @@ def plane_slopes(z, dx, dy, mask=None):
     return float(c[1]), float(c[2])
 
 
-def _inlier_mean(g, nsigma=3.0):
-    """Mean of the gradients after rejecting step edges and pits (> nσ from the
-    median). Unlike the plain median it is not biased by the one-sided step
-    pixels of a staircase."""
-    g = g[np.isfinite(g)]
-    if g.size == 0:
-        return np.nan
-    med = np.median(g)
-    sig = robust_sigma(g) or 1e-12
-    ok = np.abs(g - med) < nsigma * sig
-    return float(g[ok].mean()) if ok.any() else float(med)
-
-
 def _terrace_slopes(z, ok, min_px=50):
     """Common slope of all terraces: least squares z = a·x + b·y + c_k with an own
     offset c_k for every connected terrace region (``ok`` = pixels away from step
@@ -594,12 +581,6 @@ def _terrace_model_fit(z, ok, rows=True, order=1, min_px=50, max_points=300_000,
         XX, YY = np.meshgrid(X, Y)
         out -= sum(c * XX ** px * YY ** py for c, (px, py) in zip(sol[nk + nr:], powers))
     return out
-
-
-def _terrace_row_offsets(z, ok, min_px=50, max_points=300_000):
-    """Line offsets + linear x term referenced to the terraces (kept for
-    compatibility, see ``_terrace_model_fit``)."""
-    return _terrace_model_fit(z, ok, rows=True, order=1, min_px=min_px, max_points=max_points)
 
 
 ROW_METHODS = ("median", "median of differences", "mean", "linear", "quadratic")

@@ -363,11 +363,6 @@ def parse_header_line(line: str) -> dict:
     return info
 
 
-def read_instrument_header(path: Path) -> dict:
-    with open(path, "r", encoding="latin1") as f:
-        return parse_header_line(f.readline())
-
-
 _TEXT_RE = re.compile(r"[A-DF-Za-df-z_=°]")
 
 

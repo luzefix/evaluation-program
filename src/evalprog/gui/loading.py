@@ -83,10 +83,6 @@ def key_for_technique(technique: str) -> str | None:
     return next((k for k, i in IMPORTERS.items() if technique in i.techniques), None)
 
 
-def key_for_tab(window, tab) -> str | None:
-    return next((k for k, i in IMPORTERS.items() if window.__dict__.get(i.attr) is tab), None)
-
-
 def add_to_tab(tab, paths):
     """Adds ``paths`` to ``tab`` with the tab's own loader (all at once where the tab can)."""
     paths = [str(p) for p in paths]

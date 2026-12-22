@@ -198,10 +198,6 @@ def _num(v):
     return f if math.isfinite(f) else None
 
 
-def result_column(key: str, label: str = "") -> str:
-    return f"{key} [{label}]" if label else key
-
-
 @dataclass
 class Result:
     key: str

@@ -8,15 +8,14 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
-                               QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
-                               QSpinBox, QWidget)
+                               QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QWidget)
 
 from evalprog.core.export import save_canvas
 from evalprog.db import evaluated
 from evalprog.db.naming import guess_sample
 from evalprog.db.store import SAMPLE_TYPES, Database, Measurement, get_db
 
-from .widgets import combo, group, hbox, info_label, settings, show_error
+from .widgets import combo, group, info_label, settings, show_error
 
 
 class _Bus(QObject):
@@ -1326,11 +1325,6 @@ class SaveToDB:
 def os_getpid() -> int:
     import os
     return os.getpid()
-
-
-def re_safe(s: str) -> str:
-    import re
-    return re.sub(r"[^\w\-. ()]+", "_", s)[:80] or "figure"
 
 
 def file_date(path) -> str | None:

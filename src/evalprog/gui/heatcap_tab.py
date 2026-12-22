@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QPushButton, QSplitter, QTabWidget, QWidget
+from PySide6.QtWidgets import QCheckBox, QPushButton, QTabWidget, QWidget
 
 from evalprog.core.export import save_canvas, write_frame, write_origin
 from evalprog.core.heatcap import analysis as hca

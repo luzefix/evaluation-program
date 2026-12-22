@@ -22,8 +22,8 @@ from evalprog.core.tem import load_dm
 from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
-from .common import (ExportGroup, FileListGroup, LatestRunner, LogPanel, analysis_layout, evaluated_comparison,
-                     remember, tab_page)
+from .common import (ExportGroup, FileListGroup, LatestRunner, LogPanel, analysis_layout,
+                     evaluated_comparison, remember)
 from .db_widgets import SaveToDB, file_date
 from .tem_spectra import SpectroscopyPanel
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin, open_files,

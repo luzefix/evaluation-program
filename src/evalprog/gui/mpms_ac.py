@@ -25,10 +25,6 @@ MODE_ITEMS = {"χ(T) – one curve per frequency": "T",
 SHORT = {"T": "T", "f": "f", "H": "H_dc"}
 
 
-def _fmt_list(v, n=8):
-    return ", ".join(f"{x:g}" for x in v[:n]) + (" …" if len(v) > n else "")
-
-
 class ACPanel(QWidget):
     def __init__(self, tab):
         super().__init__()
