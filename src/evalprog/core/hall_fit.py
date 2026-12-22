@@ -405,6 +405,22 @@ def pair_slopes(res: "hh.FileResult", col: str, branch: str, phi_deg: float, fra
     return tuple(out)
 
 
+def sat_step(H, y, frac: float = 0.6):
+    """Step of the saturated branch: lines a·H + b through the points of |µ0H| ≥ frac·max on each side,
+    step = (b₊ − b₋)/2 (the A of R0·H + A·sgn(H)); also returns the two lines (a₊, b₊, a₋, b₋).
+    None if a side has too few points."""
+    H, y = np.asarray(H, float), np.asarray(y, float)
+    if H.size < 12:
+        return None
+    lim = frac * np.nanmax(np.abs(H))
+    out = []
+    for m in (H >= lim, H <= -lim):
+        if m.sum() < 4 or np.ptp(H[m]) <= 0:
+            return None
+        out.extend(np.polyfit(H[m], y[m], 1))
+    return (out[1] - out[3]) / 2, tuple(out)
+
+
 def auto_phase(res: "hh.FileResult", col: str, branch: str, frac: float = 0.6) -> float:
     """Rotation angle (deg) that makes the linear (ordinary Hall) slope of the range
     |µ0H| ≥ frac·max purely real: tan φ = slope(Im)/slope(Re), each fitted as a·H + b so that a

@@ -344,7 +344,7 @@ class HarmonicsTab(QWidget):
         self.ed_rt_legnote = QLineEdit()
         self.ed_rt_legnote.setPlaceholderText("note, shown as title of the legend")
         self.btn_rt_legtxt = QToolButton()
-        rt_fields = {k: ("field B" if k == "param" else v) for k, v in hh.LEGEND_FIELDS.items() if k != "T"}
+        rt_fields = {k: ("field B" if k == "param" else v) for k, v in hh.LEGEND_FIELDS.items() if k not in ("T", "phi")}
         rt_fields["param"] = "colour parameter"
         self.act_rt_leg, self.act_rt_leg_common = _legend_menu(self.btn_rt_legtxt, self._replot_rt, rt_fields)
         self.cb_rt_norm.currentIndexChanged.connect(self._sync_rt_norm)

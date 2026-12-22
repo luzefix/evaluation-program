@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 from matplotlib.widgets import SpanSelector
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QLabel, QLineEdit, QPushButton, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QLabel, QLineEdit, QPushButton, QSlider, QSplitter, QVBoxLayout, QWidget)
 
 from evalprog.core import hall_fit as hf
 from evalprog.core import harmonics as hh
@@ -45,15 +45,24 @@ class HallFitPanel(QWidget):
         self.cb_nhe = combo(self.NHE_MODES, self.NHE_MODES[0])
         self.cb_nhe.setToolTip("Antisymmetrised signal as it is (R0·H is fitted), or with the normal Hall "
                                "effect of the 'Hall' sub-tab already subtracted (R0 then stays ≈ 0).")
-        for w in (self.cb_sweep, self.cb_sig, self.cb_branch, self.cb_q, self.cb_nhe):
+        for w in (self.cb_branch, self.cb_q, self.cb_nhe):
             w.currentIndexChanged.connect(self._on_data)
+        self.cb_sig.currentIndexChanged.connect(self._on_signal)
+        self.cb_sweep.currentIndexChanged.connect(self._on_sweep)
 
         self.sp_phi = spin(0.0, -180, 180, 1, 1.0, " °")
         self.sp_phi.setKeyboardTracking(False)
         self.sp_phi.setToolTip("Rotate the complex signal before fitting: Z' = Z·e^(−iφ), i.e. Re' = Re·cosφ + Im·sinφ, "
                                "Im' = Im·cosφ − Re·sinφ (the signal chosen above is Re' or Im'). Needs a Re/Im or "
                                "in-phase/quadrature signal. 0 = no rotation. φ and φ+180° differ by the sign of the AHE.")
-        self.sp_phi.valueChanged.connect(self._on_data)
+        self.sp_phi.valueChanged.connect(self._phi_changed)
+        self.sl_phi = QSlider(Qt.Horizontal)
+        self.sl_phi.setRange(-1800, 1800)       # 0.1° steps
+        self.sl_phi.setMinimumWidth(320)
+        self.sl_phi.setToolTip("Drag: only the Re'/Im' preview is redrawn live; the fit plot follows on release.")
+        self.sl_phi.valueChanged.connect(self._slider_moved)
+        self.sl_phi.sliderReleased.connect(self._on_data)
+        self.prev = PlotWidget()
         b_auto = QPushButton("Auto φ")
         b_auto.setToolTip("φ at which the linear high-field slope (|µ0H| ≥ 60 % of max, free offset) of the "
                           "up/down branch is purely real. An assumption: an inductive part of the slope is "
@@ -102,14 +111,15 @@ class HallFitPanel(QWidget):
         self.table = ResultsTable(TABLE_COLS)
         self.table.itemSelectionChanged.connect(self.redraw)
         split = QSplitter(Qt.Vertical)
+        split.addWidget(self.prev)
         split.addWidget(self.plot)
         split.addWidget(self.table)
-        split.setSizes([560, 140])
+        split.setSizes([260, 400, 120])
 
         v = QVBoxLayout(self)
         v.addWidget(hbox("Sweep", self.cb_sweep, "Signal", self.cb_sig, "Branch", self.cb_branch,
                          "Quantity", self.cb_q, "Data", self.cb_nhe))
-        v.addWidget(hbox("Phase φ", self.sp_phi, b_auto, b_flip, b_zero, self.lb_phi))
+        v.addWidget(hbox("Phase φ", self.sp_phi, self.sl_phi, b_auto, b_flip, b_zero, self.lb_phi))
         v.addWidget(hbox("Channels", self.sp_n, "Excluded", self.ed_win, self.btn_pick, b_clrwin))
         v.addWidget(hbox("tight", self.sp_tight, "Bounds", self.ed_bounds, "Starts", self.sp_starts,
                          "Seed", self.sp_seed))
@@ -136,6 +146,7 @@ class HallFitPanel(QWidget):
         if t in labels:
             self.cb_sweep.setCurrentText(t)
         self.cb_sweep.blockSignals(False)
+        self._load_sweep_phi()
         keys = {str(r.path) for r in self.tab.sweeps.values()}
         for k in [k for k in self.runs if k[0] not in keys]:
             del self.runs[k]
@@ -168,8 +179,92 @@ class HallFitPanel(QWidget):
             run = self.runs[key] = {"H": H, "y": y, "unit": unit, "stages": []}
         return res, run
 
+    def _load_sweep_phi(self):
+        """Show the φ stored for the selected sweep (every sweep keeps its own; used by the comparison)."""
+        res = self._res()
+        phi = float((res.hall_phi or {}).get(hh.pair_key(self.cb_sig.currentText()), 0.0)) if res is not None else 0.0
+        self.sp_phi.blockSignals(True)
+        self.sp_phi.setValue(phi)
+        self.sp_phi.blockSignals(False)
+        self.sl_phi.blockSignals(True)
+        self.sl_phi.setValue(int(round(phi * 10)))
+        self.sl_phi.blockSignals(False)
+
+    def _on_sweep(self, *_):
+        self._load_sweep_phi()
+        self._on_data()
+
+    def _on_signal(self, *_):
+        self._load_sweep_phi()       # φ is stored per harmonic
+        self._on_data()
+
+    def _store_phi(self):
+        res = self._res()
+        k = hh.pair_key(self.cb_sig.currentText())
+        if res is not None and k:
+            res.hall_phi[k] = float(self.sp_phi.value())
+
+    def _phi_changed(self, *_):
+        self._store_phi()
+        self.sl_phi.blockSignals(True)
+        self.sl_phi.setValue(int(round(self.sp_phi.value() * 10)))
+        self.sl_phi.blockSignals(False)
+        self._on_data()
+
+    def _slider_moved(self, v):
+        self.sp_phi.blockSignals(True)
+        self.sp_phi.setValue(v / 10.0)
+        self.sp_phi.blockSignals(False)
+        self._store_phi()
+        if self.sl_phi.isSliderDown():
+            self._update_phi_info()
+            self.redraw_preview()            # live: no fit-plot redraw, no fit
+        else:
+            self._on_data()                  # keyboard / wheel step
+
+    def redraw_preview(self):
+        """Re' and Im' of the antisymmetrised signal at the current φ (both on one axis) with the
+        saturation lines: Im' step → 0 is the criterion for φ."""
+        fig = self.prev.figure
+        res = self._res()
+        sig = self.cb_sig.currentText()
+        pr = hf.signal_pair(res, sig) if res is not None else None
+        if pr is None:
+            with hh.MPL_LOCK:
+                fig.clear()
+            self.prev.draw()
+            return
+        q = next(k for k, v in hh.HALL_QUANT.items() if v == self.cb_q.currentText())
+        phi, br = self._phi(), self.cb_branch.currentText()
+        try:
+            d = [hf.branch_data(res, c, br, q, False, phi) for c in pr]
+        except ValueError:
+            return
+        txt = []
+        with hh.MPL_LOCK:
+            fig.clear()
+            ax = fig.subplots(1, 1)
+            for (H, y, unit), c, col, nm in zip(d, pr, ("C0", "C3"), ("Re'", "Im'")):
+                ax.plot(H, y, ".", ms=2.5, color=col, label=nm)
+                st = hf.sat_step(H, y)
+                if st is not None:
+                    A, (ap, bp, am, bm) = st
+                    lim = 0.6 * np.nanmax(np.abs(H))
+                    hp, hm = np.linspace(lim, np.nanmax(H), 2), np.linspace(np.nanmin(H), -lim, 2)
+                    ax.plot(hp, ap * hp + bp, "-", color=col, lw=0.8)
+                    ax.plot(hm, am * hm + bm, "-", color=col, lw=0.8)
+                    txt.append(f"{nm} step {A:.4g}")
+            ax.axhline(0, color="0.7", lw=0.6)
+            ax.set_xlabel("µ0H (T)")
+            ax.set_ylabel(f"antisym ({d[0][2]})")
+            ax.set_title(f"φ = {phi:g}°   " + ",  ".join(txt) + f" {d[0][2]}", fontsize=9)
+            ax.legend(loc="best", fontsize=8)
+            fig.tight_layout()
+        self.prev.draw()
+
     def _on_data(self, *_):
         self._update_phi_info()
+        self.redraw_preview()
         self._fill_table()
         self.redraw()
 
@@ -193,8 +288,12 @@ class HallFitPanel(QWidget):
         if sl is None:
             self.lb_phi.setText("")
             return
-        self.lb_phi.setText(f"high-field slope: Re' = {sl[0]:.3e}, Im' = {sl[1]:.3e} V/T "
-                            f"(Im'/Re' = {100 * sl[1] / sl[0]:+.1f} %)" if sl[0] else "")
+        txt = (f"high-field slope: Re' = {sl[0]:.3e}, Im' = {sl[1]:.3e} V/T "
+               f"(Im'/Re' = {100 * sl[1] / sl[0]:+.1f} %)" if sl[0] else "")
+        ind = (getattr(res, "induction", None) or {}).get("phi")
+        if ind is not None:      # same sign convention (Z·e^(−iφ)): show, do not adopt silently
+            txt += f"   |   Inductance tab: φ = {ind:g}° (Δ = {phi - ind:+.1f}°)"
+        self.lb_phi.setText(txt)
 
     def on_auto_phase(self):
         res = self._res()

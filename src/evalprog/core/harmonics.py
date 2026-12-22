@@ -55,7 +55,8 @@ from .plotstyle import (CMAP, COLORMAPS, DEFAULT_STYLE, LEGEND_POSITIONS, LINEST
                         param_norm, right_colors, style_of, style_right_axis)
 
 LEGEND_FIELDS = {"param": "colour/x parameter", "orientation": "orientation (H, j)", "T": "temperature",
-                 "I": "current", "f": "frequency", "angle": "angle", "file": "file name"}
+                 "I": "current", "f": "frequency", "angle": "angle", "file": "file name",
+                 "phi": "phase rotation φ"}
 
 
 def curve_label(c: dict, param: str, fields) -> str:
@@ -93,6 +94,8 @@ def curve_parts(c: dict, param: str, fields, params: dict | None = None) -> dict
             parts[f] = f"{res.angle:g}°"
         elif f == "file":
             parts[f] = res.path.stem
+        elif f == "phi" and c.get("phi_txt"):
+            parts[f] = c["phi_txt"]
     return parts
 
 # ============================================================
@@ -294,6 +297,7 @@ class FileResult:
     is_steps: bool = False               # this result itself consists of averaged steps
     orientation: "Orientation | None" = None
     induction: dict = field(default_factory=dict)   # phase / C / NHE settings of the Inductance tab
+    hall_phi: dict = field(default_factory=dict)   # Hall-fit phase rotation φ [deg] (Z·e^(−iφ)) per harmonic pair ("1st", "2nd", "3rd", "R/Q")
     resistive: bool = False   # old LabVIEW file: the "voltage" columns are already resistance (Ω), current unknown
 
     @property
@@ -864,7 +868,51 @@ def _ind_curve(res: FileResult, col: str, comp: str):
             "H" if q.startswith("L") else "Ω")
 
 
-def get_curve(res: FileResult, col: str, comp: str, quantity: str):
+def pair_cols(col: str):
+    """(Re-like, Im-like) signals of the complex pair ``col`` belongs to, or None."""
+    if col.startswith(("ReZ", "ImZ")):
+        return "ReZ" + col[3:], "ImZ" + col[3:]
+    if col in (ROT_R, ROT_Q):
+        return ROT_R, ROT_Q
+    return None
+
+
+def pair_key(col: str):
+    """Key of the Re/Im pair of ``col`` in ``FileResult.hall_phi`` (φ is set per harmonic: a phase
+    shift of the current enters the n-th harmonic with n·φ, the chain delay at n·f comes on top)."""
+    if col in (ROT_R, ROT_Q):
+        return "R/Q"
+    if col.startswith(("ReZ", "ImZ")):
+        return col[4:7]          # '1st', '2nd', '3rd'
+    return None
+
+
+def _comp_values(res: FileResult, col: str, comp: str, B):
+    """Volts of one signal for the component ``comp`` (raw / sym / antisym / hall)."""
+    v = res.vloop
+    if comp == "hall":
+        h = res.hall.get(col)
+        if not h:
+            raise ValueError("no normal Hall fit for this signal (Hall tab)")
+        return v[f"{col}_antisym"].to_numpy(float) - h["slope_V_per_Oe"] * B
+    key = f"{col}_{comp}"
+    if key not in v.columns:
+        raise ValueError("signal not present")
+    return v[key].to_numpy(float)
+
+
+def phi_text(res: FileResult, col: str, rotate: bool = True):
+    """Legend text of the phase rotation applied to a comparison curve of ``col`` (None: not applicable)."""
+    if col in IND_COLS:
+        p = res.induction
+        return f"φ = {p['phi']:g}° (Inductance)" if p else None
+    if pair_cols(col) is None or not rotate:
+        return None
+    phi = res.hall_phi.get(pair_key(col), 0.0)
+    return f"φ = {phi:g}° (Hall, {pair_key(col)})" if phi else "unrotated"
+
+
+def get_curve(res: FileResult, col: str, comp: str, quantity: str, rotate: bool = True):
     if col in IND_COLS:
         return _ind_curve(res, col, comp)
     v = res.vloop
@@ -874,16 +922,15 @@ def get_curve(res: FileResult, col: str, comp: str, quantity: str):
         if res.heating is None:
             raise ValueError("no heating analysis yet (Heating tab)")
         return B, br, res.heating["dT_2w [K]"].to_numpy(float), "K"
-    if comp == "hall":
-        h = res.hall.get(col)
-        if not h:
-            raise ValueError("no normal Hall fit for this signal (Hall tab)")
-        y = v[f"{col}_antisym"].to_numpy(float) - h["slope_V_per_Oe"] * B
+    pr = pair_cols(col)
+    phi = res.hall_phi.get(pair_key(col), 0.0) if pr is not None else 0.0
+    if rotate and phi and pr is not None:
+        # per-sweep phase rotation of the Hall fit: Z' = Z·e^(−iφ); commutes with sym/antisym
+        a, b = (_comp_values(res, c, comp, B) for c in pr)
+        c_, s_ = np.cos(np.radians(phi)), np.sin(np.radians(phi))
+        y = a * c_ + b * s_ if col == pr[0] else b * c_ - a * s_
     else:
-        key = f"{col}_{comp}"
-        if key not in v.columns:
-            raise ValueError("signal not present")
-        y = v[key].to_numpy(float)
+        y = _comp_values(res, col, comp, B)
     if col in PHI_COLS:
         return B, br, y, "°"
     sc, unit = unit_scale(res, quantity)
@@ -927,7 +974,7 @@ def build_comparison(results: list, col: str, comp: str, quantity: str, norm: st
             skipped.append(f"{res.path.name}: {e}")
             continue
         p = k + 1 if param == "idx" else param_value(res, param)
-        curves.append({"res": res, "B": B, BRANCH: br, "y": y, "p": p})
+        curves.append({"res": res, "B": B, BRANCH: br, "y": y, "p": p, "phi_txt": phi_text(res, col)})
         units.append(unit)
     unit = " / ".join(dict.fromkeys(units))
     return curves, unit, skipped
@@ -1069,6 +1116,8 @@ def export_comparison(lc: dict, dpi: int = 200) -> str:
         "Parameter": f"{pname} [{punit}]" if punit else pname,
         "Branches": branches,
         "Measurements": "; ".join(f"{c['res'].path.name} ({c['res'].tag})" for c in curves),
+        "Phase rotation": "; ".join(f"{c['res'].path.name}: {c['phi_txt']}" for c in curves
+                                    if c.get("phi_txt")) or None,
     }
     cols = []
     for c in curves:
@@ -1352,7 +1401,10 @@ def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: st
 
     norm, ps = param_norm([c["p"] for c in curves])
     use_cbar = norm is not None
-    labels, common = legend_labels(curves, param, st["legend_fields"], st["legend_common"])
+    lf = list(st["legend_fields"])
+    if "phi" not in lf and any(c.get("phi_txt") for c in curves):
+        lf.append("phi")              # a rotated curve must always be recognisable
+    labels, common = legend_labels(curves, param, lf, st["legend_common"])
     head = legend_head(st, common)     # legend title: note + common values
     for k, c in enumerate(curves):
         color = color_for(k, len(curves), cmap, norm, ps)
