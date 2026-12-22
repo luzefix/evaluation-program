@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 from matplotlib.widgets import SpanSelector
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QLineEdit, QPushButton, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QLabel, QLineEdit, QPushButton, QSplitter, QVBoxLayout, QWidget)
 
 from evalprog.core import hall_fit as hf
 from evalprog.core import harmonics as hh
@@ -47,6 +47,24 @@ class HallFitPanel(QWidget):
                                "effect of the 'Hall' sub-tab already subtracted (R0 then stays ≈ 0).")
         for w in (self.cb_sweep, self.cb_sig, self.cb_branch, self.cb_q, self.cb_nhe):
             w.currentIndexChanged.connect(self._on_data)
+
+        self.sp_phi = spin(0.0, -180, 180, 1, 1.0, " °")
+        self.sp_phi.setKeyboardTracking(False)
+        self.sp_phi.setToolTip("Rotate the complex signal before fitting: Z' = Z·e^(−iφ), i.e. Re' = Re·cosφ + Im·sinφ, "
+                               "Im' = Im·cosφ − Re·sinφ (the signal chosen above is Re' or Im'). Needs a Re/Im or "
+                               "in-phase/quadrature signal. 0 = no rotation. φ and φ+180° differ by the sign of the AHE.")
+        self.sp_phi.valueChanged.connect(self._on_data)
+        b_auto = QPushButton("Auto φ")
+        b_auto.setToolTip("φ at which the linear high-field slope (|µ0H| ≥ 60 % of max, free offset) of the "
+                          "up/down branch is purely real. An assumption: an inductive part of the slope is "
+                          "then counted as phase. Check the quadrature slope shown on the right.")
+        b_auto.clicked.connect(self.on_auto_phase)
+        b_flip = QPushButton("+180°")
+        b_flip.setToolTip("Turn φ by 180° (flips the sign of the whole signal, incl. the AHE).")
+        b_flip.clicked.connect(self.on_flip_phase)
+        b_zero = QPushButton("φ = 0")
+        b_zero.clicked.connect(lambda: self.sp_phi.setValue(0.0))
+        self.lb_phi = QLabel("")
 
         self.sp_n = ispin(1, 1, 5)
         self.ed_win = QLineEdit()
@@ -91,6 +109,7 @@ class HallFitPanel(QWidget):
         v = QVBoxLayout(self)
         v.addWidget(hbox("Sweep", self.cb_sweep, "Signal", self.cb_sig, "Branch", self.cb_branch,
                          "Quantity", self.cb_q, "Data", self.cb_nhe))
+        v.addWidget(hbox("Phase φ", self.sp_phi, b_auto, b_flip, b_zero, self.lb_phi))
         v.addWidget(hbox("Channels", self.sp_n, "Excluded", self.ed_win, self.btn_pick, b_clrwin))
         v.addWidget(hbox("tight", self.sp_tight, "Bounds", self.ed_bounds, "Starts", self.sp_starts,
                          "Seed", self.sp_seed))
@@ -128,7 +147,7 @@ class HallFitPanel(QWidget):
     def _key(self, res):
         return (str(res.path), self.cb_sig.currentText(), self.cb_branch.currentText(),
                 next(k for k, v in hh.HALL_QUANT.items() if v == self.cb_q.currentText()),
-                self.cb_nhe.currentIndex() == 1)
+                self.cb_nhe.currentIndex() == 1, round(self.sp_phi.value(), 3))
 
     def _current(self, create=True):
         """Run dict of the selected sweep / signal / branch / quantity (data loaded on demand)."""
@@ -142,7 +161,7 @@ class HallFitPanel(QWidget):
         key = self._key(res)
         run = self.runs.get(key)
         if run is None and create:
-            H, y, unit = hf.branch_data(res, key[1], key[2], key[3], key[4])
+            H, y, unit = hf.branch_data(res, key[1], key[2], key[3], key[4], key[5])
             if res.geometry != "xy":
                 self.tab.log(f"Hall fit: note: {res.path.name} was evaluated with longitudinal geometry "
                              f"(evaluate as Hall for ρxy).")
@@ -150,8 +169,49 @@ class HallFitPanel(QWidget):
         return res, run
 
     def _on_data(self, *_):
+        self._update_phi_info()
         self._fill_table()
         self.redraw()
+
+    def _phi(self):
+        return round(self.sp_phi.value(), 3)
+
+    def _update_phi_info(self):
+        """Quadrature check of the chosen φ: high-field slopes of Re' and Im' (V/T)."""
+        res = self._res()
+        if res is None:
+            self.lb_phi.setText("")
+            return
+        phi = self._phi()
+        if phi and hf.signal_pair(res, self.cb_sig.currentText()) is None:
+            self.lb_phi.setText("⚠ this signal has no Re/Im partner: φ is ignored")
+            return
+        try:
+            sl = hf.pair_slopes(res, self.cb_sig.currentText(), self.cb_branch.currentText(), phi)
+        except ValueError:
+            sl = None
+        if sl is None:
+            self.lb_phi.setText("")
+            return
+        self.lb_phi.setText(f"high-field slope: Re' = {sl[0]:.3e}, Im' = {sl[1]:.3e} V/T "
+                            f"(Im'/Re' = {100 * sl[1] / sl[0]:+.1f} %)" if sl[0] else "")
+
+    def on_auto_phase(self):
+        res = self._res()
+        if res is None:
+            return
+        try:
+            phi = hf.auto_phase(res, self.cb_sig.currentText(), self.cb_branch.currentText())
+        except ValueError as e:
+            show_error(self, "Hall fit", e)
+            return
+        self.tab.log(f"Hall fit {res.path.name}: automatic φ = {phi:.2f}° (high-field slope real; "
+                     f"φ + 180° = {phi + 180 if phi <= 0 else phi - 180:.2f}° flips the AHE sign)")
+        self.sp_phi.setValue(round(phi, 1))
+
+    def on_flip_phase(self):
+        p = self.sp_phi.value() + 180.0
+        self.sp_phi.setValue(p - 360.0 if p > 180 else p)
 
     def _selected_stage(self, run):
         if not run or not run["stages"]:
@@ -191,6 +251,8 @@ class HallFitPanel(QWidget):
             windows = []
         f = self._selected_stage(run)
         title = f"{res.path.stem}  {hh.short_name(self.cb_sig.currentText())}  {self.cb_branch.currentText()}"
+        if self._phi():
+            title += f"  (φ = {self._phi():g}°)"
         if f is not None:
             title += f"   stage {run['stages'].index(f) + 1}: {f.n} ch, RMS {f.rms:.3g} {run['unit']}"
         with hh.MPL_LOCK:
@@ -243,7 +305,8 @@ class HallFitPanel(QWidget):
     def _log_stage(self, res, run, f):
         u = run["unit"]
         i = len(run["stages"])
-        self.tab.log(f"Hall fit {res.path.name} ({hh.short_name(self.cb_sig.currentText())}, "
+        phi = f", φ = {self._phi():g}°" if self._phi() else ""
+        self.tab.log(f"Hall fit {res.path.name} ({hh.short_name(self.cb_sig.currentText())}{phi}, "
                      f"{self.cb_branch.currentText()}) stage {i}: {f.n} ch, excluded "
                      f"{hf.format_windows(f.exclude) or 'none'}, N = {f.N}: RMS = {f.rms:.3e} {u}, "
                      f"AIC = {f.AIC:.1f}, BIC = {f.BIC:.1f}")
@@ -279,7 +342,7 @@ class HallFitPanel(QWidget):
             sel = self.table.selected_row()
             paths = hf.export_fits(res, self.cb_sig.currentText(), self.cb_branch.currentText(), run["H"],
                                    run["y"], run["unit"], run["stages"], sel, self.tab.sp_dpi.value(),
-                                   nhe=self.cb_nhe.currentIndex() == 1)
+                                   nhe=self.cb_nhe.currentIndex() == 1, phi_deg=self._phi())
         except (ValueError, OSError) as e:
             show_error(self, "Hall fit", e)
             return
@@ -290,16 +353,18 @@ class HallFitPanel(QWidget):
     def db_results(self, res) -> list:
         """Parameters of the last stage of every Hall fit of this sweep."""
         out = []
-        for (path, col, branch, q, nhe), run in self.runs.items():
+        for (path, col, branch, q, nhe, phi), run in self.runs.items():
             if path != str(res.path) or not run["stages"]:
                 continue
             f = run["stages"][-1]
             u = run["unit"]
-            label = f"Hall fit {hh.short_name(col)} {branch}" + (" noNHE" if nhe else "")
+            label = f"Hall fit {hh.short_name(col)} {branch}" + (" noNHE" if nhe else "") + (f" phi{phi:g}" if phi else "")
             units = [f"{u}/T"] + [x for _ in range(f.n) for x in (u, "T", "T")]
             for nm, v, e, un in zip(hf.param_names(f.n), f.p, f.err, units):
                 out.append(Result(nm, float(v), float(e) if np.isfinite(e) else None, un, label))
             out.append(Result("excluded", hf.format_windows(f.exclude) or "none", None, "T", label))
+            if phi:
+                out.append(Result("phase rotation phi", float(phi), None, "deg", label))
             out.append(Result("RMS", f.rms, None, u, label))
             out.append(Result("BIC", f.BIC, None, "", label))
             # topological Hall hump of the residual: amplitude and its field range (phase diagram)
@@ -312,11 +377,11 @@ class HallFitPanel(QWidget):
         """Data, fit and residual ρxy^unc (THE) of the last stage of every Hall fit of this sweep:
         the curves can be shown again in the Database tab / comparison without refitting."""
         out = []
-        for (path, col, branch, q, nhe), run in self.runs.items():
+        for (path, col, branch, q, nhe, phi), run in self.runs.items():
             if path != str(res.path) or not run["stages"]:
                 continue
             f, u, H, y = run["stages"][-1], run["unit"], run["H"], run["y"]
-            nm = f"Hall fit {hh.short_name(col)} {branch}" + (" noNHE" if nhe else "")
+            nm = f"Hall fit {hh.short_name(col)} {branch}" + (" noNHE" if nhe else "") + (f" phi{phi:g}" if phi else "")
             fit = hf.model(f.p, H, f.n)
             out.append(Curve(f"{nm} data", H, y, "µ0H (T)", f"ρxy antisym ({u})", single=True))
             out.append(Curve(f"{nm} fit ({f.n} ch)", H, fit, "µ0H (T)", f"fit ({u})", single=True))
@@ -326,9 +391,9 @@ class HallFitPanel(QWidget):
     def state(self, res) -> list:
         """Fit stages of this sweep for the database (reopened with :meth:`restore`)."""
         out = []
-        for (path, col, branch, q, nhe), run in self.runs.items():
+        for (path, col, branch, q, nhe, phi), run in self.runs.items():
             if path == str(res.path) and run["stages"]:
-                out.append({"signal": col, "branch": branch, "quantity": q, "nhe": nhe,
+                out.append({"signal": col, "branch": branch, "quantity": q, "nhe": nhe, "phi": phi,
                             "bounds": self.ed_bounds.text(),
                             "stages": [hf.stage_state(f) for f in run["stages"]]})
         return out
@@ -339,13 +404,15 @@ class HallFitPanel(QWidget):
         n = 0
         for st in states or []:
             try:
-                H, y, unit = hf.branch_data(res, st["signal"], st["branch"], st["quantity"], bool(st.get("nhe")))
+                H, y, unit = hf.branch_data(res, st["signal"], st["branch"], st["quantity"], bool(st.get("nhe")),
+                                            float(st.get("phi") or 0.0))
                 bounds = hf.parse_bounds(st.get("bounds") or "")
                 stages = [hf.rebuild_stage(H, y, x, bounds) for x in st.get("stages") or []]
             except (ValueError, KeyError, TypeError) as e:
                 self.tab.log(f"Hall fit: stored fit of {res.path.name} could not be rebuilt: {e}")
                 continue
-            self.runs[(str(res.path), st["signal"], st["branch"], st["quantity"], bool(st.get("nhe")))] = {
+            self.runs[(str(res.path), st["signal"], st["branch"], st["quantity"], bool(st.get("nhe")),
+                       round(float(st.get("phi") or 0.0), 3))] = {
                 "H": H, "y": y, "unit": unit, "stages": stages}
             n += len(stages)
             if stages:
@@ -356,6 +423,7 @@ class HallFitPanel(QWidget):
                 self.cb_sig.setCurrentText(st["signal"])
                 self.cb_branch.setCurrentText(st["branch"])
                 self.cb_nhe.setCurrentIndex(1 if st.get("nhe") else 0)
+                self.sp_phi.setValue(float(st.get("phi") or 0.0))
                 self.cb_q.setCurrentText(hh.HALL_QUANT.get(st["quantity"], self.cb_q.currentText()))
         if n:
             self._on_data()

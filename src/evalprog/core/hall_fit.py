@@ -329,9 +329,41 @@ def rebuild_stage(H, y, st: dict, bounds: dict | None = None) -> "HallFit":
 
 
 # ============================================================ data from evalprog
-def branch_data(res: "hh.FileResult", col: str, branch: str, quantity: str, nhe: bool = False):
+def signal_pair(res: "hh.FileResult", col: str):
+    """(first, second) = (Re-like, Im-like) signal of the complex pair ``col`` belongs to
+    (ReZ/ImZ of one harmonic, or in-phase/quadrature), or None if there is no partner."""
+    cols = res.vloop.columns
+    if col.startswith(("ReZ", "ImZ")):
+        pr = ("ReZ" + col[3:], "ImZ" + col[3:])
+    elif col in (hh.ROT_R, hh.ROT_Q):
+        pr = (hh.ROT_R, hh.ROT_Q)
+    else:
+        return None
+    return pr if all(f"{c}_antisym" in cols for c in pr) else None
+
+
+def _anti_branch(res, part, col, nhe):
+    """Antisymmetrised signal of ``col`` on ``part`` in volts, optionally minus the normal Hall fit."""
+    y_v = part[f"{col}_antisym"].to_numpy(float)
+    if nhe:     # normal Hall effect of the Hall tab ('Hall' sub-tab fit) subtracted
+        h = res.hall.get(col)
+        if not h:
+            raise ValueError("no normal Hall fit for this signal yet (sub-tab 'Hall': fit and subtract the "
+                             "normal Hall effect first).")
+        B_oe = part[hh.FIELD_COL].to_numpy(float)
+        y_v = y_v - h["slope_V_per_Oe"] * B_oe - h.get("A_V", 0.0) * np.sign(B_oe)
+    return y_v
+
+
+def branch_data(res: "hh.FileResult", col: str, branch: str, quantity: str, nhe: bool = False,
+                phi_deg: float = 0.0):
     """Antisymmetrised Hall signal of one branch of an evaluated sweep, sorted by field.
-    Returns (H in T, y, unit). ``nhe``: subtract the normal Hall fit of the Hall tab. ``quantity``: 'V', 'R' or 'rho' (µΩ cm, as everywhere in evalprog)."""
+    Returns (H in T, y, unit). ``nhe``: subtract the normal Hall fit of the Hall tab. ``quantity``: 'V', 'R' or 'rho' (µΩ cm, as everywhere in evalprog).
+
+    ``phi_deg`` rotates the complex signal Z = first + i·second of the pair of ``col`` by
+    Z' = Z·e^(−iφ) before the fit (first' = first·cosφ + second·sinφ, second' = second·cosφ −
+    first·sinφ); ``col`` selects first' or second'. A field-independent φ commutes with the
+    antisymmetrisation; with ``nhe`` the Hall-tab fits of both signals are subtracted before the rotation."""
     v = res.vloop
     key = f"{col}_antisym"
     if key not in v.columns:
@@ -341,19 +373,58 @@ def branch_data(res: "hh.FileResult", col: str, branch: str, quantity: str, nhe:
         raise ValueError(f"No {branch} branch in {res.path.name}.")
     sc, unit = hh.unit_scale(res, quantity)
     H = part[hh.FIELD_COL].to_numpy(float) / hh.OE_PER_T
-    y_v = part[key].to_numpy(float)
-    if nhe:     # normal Hall effect of the Hall tab ('Hall' sub-tab fit) subtracted
-        h = res.hall.get(col)
-        if not h:
-            raise ValueError("no normal Hall fit for this signal yet (sub-tab 'Hall': fit and subtract the "
-                             "normal Hall effect first).")
-        B_oe = part[hh.FIELD_COL].to_numpy(float)
-        y_v = y_v - h["slope_V_per_Oe"] * B_oe - h.get("A_V", 0.0) * np.sign(B_oe)
+    if phi_deg:
+        pr = signal_pair(res, col)
+        if pr is None:
+            raise ValueError("Phase rotation needs a Re/Im (or in-phase/quadrature) signal with its partner.")
+        a, b = (_anti_branch(res, part, c, nhe) for c in pr)
+        c_, s_ = np.cos(np.radians(phi_deg)), np.sin(np.radians(phi_deg))
+        y_v = a * c_ + b * s_ if col == pr[0] else b * c_ - a * s_
+    else:
+        y_v = _anti_branch(res, part, col, nhe)
     y = y_v * sc
     o = np.argsort(H, kind="stable")
     H, y = H[o], y[o]
     ok = np.isfinite(H) & np.isfinite(y)
     return H[ok], y[ok], unit
+
+
+def pair_slopes(res: "hh.FileResult", col: str, branch: str, phi_deg: float, frac: float = 0.6):
+    """High-field slopes (V/T) of the rotated pair (first', second') — control of a chosen φ:
+    second' should be small against first' if the linear Hall term is real. None without partner."""
+    pr = signal_pair(res, col)
+    if pr is None:
+        return None
+    out = []
+    for c in pr:
+        H, y, _ = branch_data(res, c, branch, "V", False, phi_deg)
+        m = np.abs(H) >= frac * np.nanmax(np.abs(H))
+        if m.sum() < 6 or np.ptp(H[m]) <= 0:
+            return None
+        out.append(float(np.polyfit(H[m], y[m], 1)[0]))
+    return tuple(out)
+
+
+def auto_phase(res: "hh.FileResult", col: str, branch: str, frac: float = 0.6) -> float:
+    """Rotation angle (deg) that makes the linear (ordinary Hall) slope of the range
+    |µ0H| ≥ frac·max purely real: tan φ = slope(Im)/slope(Re), each fitted as a·H + b so that a
+    saturated AHE offset does not bias it. This is an assumption (the linear high-field slope is
+    real), not a measurement: an inductive part of it is attributed to the phase. Result in
+    (−180°, 180°]; the 180° ambiguity (AHE sign) is for the user to settle."""
+    pr = signal_pair(res, col)
+    if pr is None:
+        raise ValueError("Auto φ needs a Re/Im (or in-phase/quadrature) signal with its partner.")
+    H, re, _ = branch_data(res, pr[0], branch, "V")
+    H2, im, _ = branch_data(res, pr[1], branch, "V")
+    if len(H) != len(H2) or len(H) < 6:
+        raise ValueError("Too few points for an automatic phase.")
+    m = np.abs(H) >= frac * np.nanmax(np.abs(H))
+    if m.sum() < 6 or np.ptp(H[m]) <= 0:
+        raise ValueError("Too few points in the high-field range for an automatic phase.")
+    a_re = np.polyfit(H[m], re[m], 1)[0]
+    a_im = np.polyfit(H[m], im[m], 1)[0]
+    phi = float(np.degrees(np.arctan2(a_im, a_re)))
+    return phi
 
 
 # ============================================================ plotting
@@ -402,19 +473,22 @@ def plot_fit(fig, H, y, fit: HallFit | None, unit: str, title: str = "", others:
 
 # ============================================================ export
 def export_fits(res: "hh.FileResult", col: str, branch: str, H, y, unit: str, stages: list,
-                selected: int | None = None, dpi: int = 200, nhe: bool = False) -> list:
+                selected: int | None = None, dpi: int = 200, nhe: bool = False,
+                phi_deg: float = 0.0) -> list:
     """CSV of data, fits and residuals of all stages, a comparison table and a figure.
     Written next to the measurement (``output/``). Returns the written paths."""
     if not stages:
         raise ValueError("No fit yet.")
     sel = stages[selected if selected is not None else -1]
     name = hh.short_name(col)
-    stem = f"{res.path.stem}_hallfit_{hh.safe_name(name)}_{branch}{'_noNHE' if nhe else ''}"
+    rot = f"_rot{phi_deg:+.1f}deg" if phi_deg else ""
+    stem = f"{res.path.stem}_hallfit_{hh.safe_name(name)}{rot}_{branch}{'_noNHE' if nhe else ''}"
     u = unit.replace("Ω", "Ohm")
     d = hh.out_dir(res.path)
     meta = {**res.meta,
             "Content": f"Hall decomposition, {name} antisym, {branch} branch: "
                        f"y = R0·H + sum A_i·tanh((H − Hc_i)/w_i)",
+            "Phase rotation": f"Z' = Z*exp(-i*phi), phi = {phi_deg:g} deg" if phi_deg else "none",
             "Symmetrisation": "anti_up(B) = [S_up(B) − S_down(−B)]/2 (evalprog)",
             "Residual": "rho_xy^unc = data − fit over the whole range (extrapolated inside excluded windows)",
             "Comparable": "yes" if comparable(stages) else "no: stages with different fit ranges (N)"}
