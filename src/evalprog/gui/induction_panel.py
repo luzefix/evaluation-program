@@ -73,7 +73,7 @@ class InductionPanel(QWidget):
         self.chk_nhe.setToolTip("Linear slope R0·B of the antisymmetric part for |B| ≥ B_min, subtracted from "
                                 "raw and antisym of R, Im Z and L (sym unchanged).")
         self.sp_nhe = spin(3.0, 0.1, 100, 2, 0.5, " T")
-        self.cb_nhe_model = combo(["R0·B", "R0·B + A·sgn(B)"])
+        self.cb_nhe_model = combo(["R0·B", "R0·B + A·sgn(B)"], "R0·B + A·sgn(B)")
         for w in (self.chk_nhe,):
             w.toggled.connect(self._later)
         self.sp_nhe.valueChanged.connect(self._later)

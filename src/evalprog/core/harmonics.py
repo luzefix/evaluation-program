@@ -238,6 +238,8 @@ class Settings:
     mode: str = "voltage"           # output of the single files: "voltage" or "rho"
     geometry: str = "xx"            # "xx" (longitudinal) or "xy" (Hall)
     current_source: str = "header"  # "header" or "measured"
+    values: str = "auto"            # signal in the file: "auto" (old LabVIEW files: Ohm), "voltage" or "resistance"
+                                    # (already R = V / I in Ohm: not divided by the current again)
     L_um: float = 0.0
     w_um: float = 0.0
     t_um: float = 0.0
@@ -1626,6 +1628,8 @@ def _fallback_current(header: dict, s: Settings, log) -> dict:
 
 
 def process_df(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=print, note=None):
+    if s.values in ("voltage", "resistance"):
+        header = {**header, "resistance": s.values == "resistance"}
     header = _fallback_current(header, s, log)
     add_polar(df)
     if header.get("resistance"):

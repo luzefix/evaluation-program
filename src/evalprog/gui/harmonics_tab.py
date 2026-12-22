@@ -126,9 +126,15 @@ class HarmonicsTab(QWidget):
         geo, cur = QButtonGroup(self), QButtonGroup(self)
         geo.addButton(self.rb_xx), geo.addButton(self.rb_xy)
         cur.addButton(self.rb_hdr), cur.addButton(self.rb_meas)
+        self.cb_values = combo(["automatic (old LabVIEW files: Ω)", "voltage [V]",
+                                "resistance [Ω] – do not divide by I"])
+        self.cb_values.setToolTip("What the harmonic columns of the file contain. Old LabVIEW files already hold "
+                                  "the resistance R = V / I: choose 'resistance' so that nothing is divided by "
+                                  "the current again (the current of the header is still used where needed).")
         lay.addWidget(fold_group("2  Sample && contacts", [
             self.rb_xx, self.rb_xy, ("L (V contacts)", self.sp_L), ("w", self.sp_w), ("t", self.sp_t),
-            info_label("optional – for ρ, j, R_H and n"), QLabel("Current:"), self.rb_hdr, self.rb_meas]))
+            info_label("optional – for ρ, j, R_H and n"), QLabel("Current:"), self.rb_hdr, self.rb_meas,
+            ("Values in file", self.cb_values)]))
 
         self.cb_out = combo(["V", "ρ [µΩ cm]"])
         self.sp_step = spin(50, 0.001, 1e5, 3, 10, " Oe")
@@ -934,6 +940,7 @@ class HarmonicsTab(QWidget):
             mode="voltage" if self.cb_out.currentIndex() == 0 else "rho",
             geometry="xx" if self.rb_xx.isChecked() else "xy",
             current_source="header" if self.rb_hdr.isChecked() else "measured",
+            values=("auto", "voltage", "resistance")[self.cb_values.currentIndex()],
             L_um=self.sp_L.value(), w_um=self.sp_w.value(), t_um=self.sp_t.value(),
             field_step=self.sp_step.value(), method=_pick(hh.METHODS, self.cb_method.currentText(), "interp"),
             min_points=self.sp_minpts.value(),
@@ -1577,6 +1584,7 @@ class HarmonicsTab(QWidget):
         s.setValue("geometry", "xy" if self.rb_xy.isChecked() else "xx")
         s.setValue("current", "measured" if self.rb_meas.isChecked() else "header")
         s.setValue("output", self.cb_out.currentIndex())
+        s.setValue("values", self.cb_values.currentIndex())
         s.endGroup()
 
     def _load_config(self):
@@ -1593,6 +1601,8 @@ class HarmonicsTab(QWidget):
                 self.rb_meas.setChecked(True)
             if s.value("output") is not None:
                 self.cb_out.setCurrentIndex(int(s.value("output")))
+            if s.value("values") is not None:
+                self.cb_values.setCurrentIndex(int(s.value("values")))
         except (TypeError, ValueError):
             pass
         s.endGroup()
