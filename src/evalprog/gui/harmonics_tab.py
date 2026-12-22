@@ -508,7 +508,7 @@ class HarmonicsTab(QWidget):
         self.list_hall = QListWidget()
         self.list_hall.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.list_hall.setMaximumHeight(110)
-        self.cb_hall_sig = combo(hh.VOLTAGE_COLS, hh.ROT_R)
+        self.cb_hall_sig = combo([c for c in hh.VOLTAGE_COLS if c not in hh.MAG_COLS], hh.ROT_R)
         self.cb_hall_model = combo(hh.HALL_MODELS.values())
         self.sp_hall_bmin = spin(5.0, 0, 100, 2, 0.5, " T")
         self.cb_hall_q = combo(hh.HALL_QUANT.values(), hh.HALL_QUANT["rho"])
@@ -541,7 +541,7 @@ class HarmonicsTab(QWidget):
             v.addWidget(w)
         h.addLayout(v)
 
-        self.cb_cmp_sig = combo([*hh.VOLTAGE_COLS, *hh.IND_COLS], "ImZ 2nd Harm [V]")
+        self.cb_cmp_sig = combo([*hh.VOLTAGE_COLS, *hh.PHI_COLS, *hh.IND_COLS], "ImZ 2nd Harm [V]")
         self.cb_cmp_sig.currentIndexChanged.connect(self._on_cmp_signal)
         self.cb_cmp_comp = combo(hh.COMPONENTS.values(), hh.COMPONENTS["antisym"])
         self.cb_cmp_q = combo(hh.QUANTITIES.values())
@@ -581,7 +581,7 @@ class HarmonicsTab(QWidget):
         self.chk_right_plot = QCheckBox("Show right plot (values vs. parameter)")
         self.chk_right_plot.setChecked(True)
         self.chk_right_plot.setToolTip("Values vs. parameter (right plot); off: the left plot uses the whole width")
-        self.cb_cmp_sig2 = combo(["off", *hh.VOLTAGE_COLS, *hh.IND_COLS])
+        self.cb_cmp_sig2 = combo(["off", *hh.VOLTAGE_COLS, *hh.PHI_COLS, *hh.IND_COLS])
         self.cb_cmp_sig2.setToolTip("Second signal on a right y-axis of the left plot "
                                     "(same quantity and normalisation; component see next box)")
         self.cb_cmp_comp2 = combo(["as left"] + list(hh.COMPONENTS.values()), "as left")
@@ -1322,7 +1322,7 @@ class HarmonicsTab(QWidget):
                            show=("continuous", "steps", "both")[self.cb_data.currentIndex()],
                            errorbars=self.chk_err.isChecked())
             elif self.rb_sym.isChecked():
-                hh.plot_sym_antisym(fig, r.loop, col, r.unit, self._preview_title(r))
+                hh.plot_sym_antisym(fig, r.loop, col, hh.col_unit(r, col), self._preview_title(r))
             else:
                 hh.plot_raw(fig, r, col)
         self.plot_prev.draw()

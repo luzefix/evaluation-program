@@ -37,7 +37,7 @@ class HallFitPanel(QWidget):
     # ------------------------------------------------------------ UI
     def _build(self):
         self.cb_sweep = combo([])
-        self.cb_sig = combo(hh.VOLTAGE_COLS, hh.ROT_R)
+        self.cb_sig = combo([c for c in hh.VOLTAGE_COLS if c not in hh.MAG_COLS], hh.ROT_R)
         self.cb_sig.setToolTip("'In-phase (R)': lock-in program files, voltage in the phase of the current (R = Re(V/I)); "
                                "Re/Im are the raw lock-in components.")
         self.cb_branch = combo(["up", "down"])

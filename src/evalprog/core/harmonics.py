@@ -115,7 +115,10 @@ ALL_COLUMNS = [
 # lock-in program files: 1st harmonic in the phase of the excitation current (R = ROT_R / I = Re(V/I));
 # Re/Im stay available unchanged
 ROT_R, ROT_Q = "In-phase (R) 1st Harm [V]", "Quadrature 1st Harm [V]"
-VOLTAGE_COLS = ALL_COLUMNS[5:11] + [ROT_R, ROT_Q]
+# polar form of each harmonic: magnitude |Z| = sqrt(Re² + Im²) [V] (scales like a voltage) and phase Phi [deg]
+MAG_COLS = [f"|Z| {k} Harm [V]" for k in ("1st", "2nd", "3rd")]
+PHI_COLS = [f"Phi {k} Harm [deg]" for k in ("1st", "2nd", "3rd")]
+VOLTAGE_COLS = ALL_COLUMNS[5:11] + [ROT_R, ROT_Q] + MAG_COLS
 CURRENT_COLS = ALL_COLUMNS[11:13]
 RE1, RE3, IM3 = "ReZ 1st Harm [V]", "ReZ 3rd Harm [V]", "ImZ 3rd Harm [V]"
 HARMONIC_ORDER = {"1st": 1, "2nd": 2, "3rd": 3}
@@ -142,6 +145,43 @@ QUANTITIES_RT = {"V": "Voltage [V]", "R": "Resistance [Ω] (V / I)", "rho": "Res
 BRANCHES = ("both", "down", "up")
 
 _NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+
+
+def add_polar(df: pd.DataFrame) -> pd.DataFrame:
+    """Add |Z| and Phi (deg) of every harmonic that has both Re and Im columns (in place)."""
+    for k, mag, phi in zip(("1st", "2nd", "3rd"), MAG_COLS, PHI_COLS):
+        re_c, im_c = f"ReZ {k} Harm [V]", f"ImZ {k} Harm [V]"
+        if re_c in df.columns and im_c in df.columns:
+            x, y = df[re_c].to_numpy(float), df[im_c].to_numpy(float)
+            df[mag] = np.hypot(x, y)
+            df[phi] = np.degrees(np.arctan2(y, x))
+    return df
+
+
+def add_polar_loop(loop: pd.DataFrame, cols: list):
+    """|Z| and Phi of the raw, sym and antisym parts of a loop, formed from the Re and Im parts of
+    the same kind (never from a symmetrised |Z|: that is not the symmetric part of the signal).
+    Adds the columns to ``loop`` (in place); returns (names of |Z| columns, names of Phi columns)."""
+    mags, phis = [], []
+    for k, phi in zip(("1st", "2nd", "3rd"), PHI_COLS):
+        re_c = next((c for c in cols if c.startswith("ReZ") and k in c), None)
+        im_c = next((c for c in cols if c.startswith("ImZ") and k in c), None)
+        if re_c is None or im_c is None:
+            continue
+        unit = re.search(r"\[(.*?)\]", re_c).group(1)
+        mag = f"|Z| {k} Harm [{unit}]"
+        for comp in ("raw", "sym", "antisym"):
+            x, y = loop[f"{re_c}_{comp}"].to_numpy(float), loop[f"{im_c}_{comp}"].to_numpy(float)
+            loop[f"{mag}_{comp}"] = np.hypot(x, y)
+            loop[f"{phi}_{comp}"] = np.degrees(np.arctan2(y, x))
+        mags.append(mag)
+        phis.append(phi)
+    return mags, phis
+
+
+def col_unit(res, col: str) -> str:
+    """Unit of a signal column of a result (the phase is always in degrees)."""
+    return "°" if col in PHI_COLS else res.unit
 
 
 def fmt(v, spec: str) -> str:
@@ -842,6 +882,8 @@ def get_curve(res: FileResult, col: str, comp: str, quantity: str):
         if key not in v.columns:
             raise ValueError("signal not present")
         y = v[key].to_numpy(float)
+    if col in PHI_COLS:
+        return B, br, y, "°"
     sc, unit = unit_scale(res, quantity)
     return B, br, y * sc, unit
 
@@ -1179,7 +1221,7 @@ def plot_raw(fig: Figure, res: FileResult, col: str):
         ax.plot(part[FIELD_COL] / OE_PER_T, part[f"{col}_raw"], "-", lw=1.4, color=color,
                 label=f"{branch}: on grid")
     ax.set_xlabel("Magnetic field [T]")
-    ax.set_ylabel(f"{short_name(col)} [{res.unit}]")
+    ax.set_ylabel(f"{short_name(col)} [{col_unit(res, col)}]")
     ax.grid(True, alpha=0.3)
     ax.legend(fontsize=8)
     ax.set_title(f"{res.path.stem} – raw data", fontsize=10)
@@ -1585,6 +1627,7 @@ def _fallback_current(header: dict, s: Settings, log) -> dict:
 
 def process_df(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=print, note=None):
     header = _fallback_current(header, s, log)
+    add_polar(df)
     if header.get("resistance"):
         log("  Old LabVIEW file: values taken as resistances (Ω, assumed from their size), "
             "not divided by a current again; current unknown.")
@@ -1652,6 +1695,10 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
     volt_cols = [c for c in VOLTAGE_COLS if c in df.columns]
     if not volt_cols:
         raise ValueError("No harmonic columns found in the file.")
+    # |Z| and Phi are nonlinear in Re/Im: they are not symmetrised themselves but formed from the
+    # symmetrised Re and Im (see add_polar_loop); the raw data carry them directly
+    phi_cols = [c for c in PHI_COLS if c in df.columns]
+    volt_cols = [c for c in volt_cols if c not in MAG_COLS]
 
     resistive = bool(header.get("resistance"))
     try:
@@ -1679,6 +1726,7 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
         if factor is None:
             raise ValueError("Sample dimensions missing for rho.")
         df, cols = to_resistivity(df, 1.0 if resistive else current, factor)
+        cols = [c for c in cols if not c.startswith("|Z|")]
         unit = "µΩ cm"
         suffix = f"rho_{s.geometry}_uOhmcm"
     else:
@@ -1703,6 +1751,10 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
         log(f"  Field grid: ±{grid[-1]:.0f} Oe in {s.field_step:g} Oe steps ({len(grid)} points)")
     loop = make_loop(down, up, grid, s, cols, steps)
     vloop = loop if s.mode == "voltage" else make_loop(down, up, grid, s, volt_cols, steps)
+    mags, phis = add_polar_loop(loop, cols)
+    if vloop is not loop:
+        add_polar_loop(vloop, volt_cols)
+    cols = cols + mags + phis
 
     j, j_src = current_density(current, header, s)
     meta = base_meta(path, "Field sweep (loop)", header, s, current, j, j_src, f_Hz, angle)
@@ -1727,7 +1779,7 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
             plotdir = img_dir(path)
             for c in cols:
                 save_figure(plotdir / f"{path.stem}_{safe_name(c)}_sym_antisym.png", s.dpi,
-                            plot_sym_antisym, loop, c, unit, f"{path.stem}   ({tag})"
+                            plot_sym_antisym, loop, c, "°" if c in PHI_COLS else unit, f"{path.stem}   ({tag})"
                             + (f"\nfilter delay corrected: {meta['Filter delay corrected']}"
                                if meta.get("Filter delay corrected") else ""))
             log(f"  {len(cols)} plots saved in output/figures/{plotdir.name}/")
