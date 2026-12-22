@@ -49,7 +49,7 @@ METHODS: list[Method] = [
     # ---- Transport
     Method("rt", "R(T)", "Transport", "both", "rt_tab", "RTTab"),
     Method("harmonics", "R(H) / Harmonics", "Transport", "film", "harmonics_tab", "HarmonicsTab",
-           pages=("R(H)", "Hall & MR", "Higher harmonics", "Inductance")),
+           pages=("R(H)", "Hall & MR", "Higher harmonics")),
     Method("iv", "IV", "Transport", "both", "iv_tab", "IVTab"),
     Method("noise", "Noise", "Transport", "both", "noise_tab", "NoiseTab"),
     Method("relaxation", "Relaxation", "Transport", "both", "relaxation_tab", "RelaxationTab"),

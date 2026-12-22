@@ -1,9 +1,9 @@
-"""Sub-tab 'Hall fit (AHE/THE)' of the R(H) / Harmonics tab: multi-channel tanh fit of one
-branch of the antisymmetrised Hall loop, excluded window, sequential stages, residual
+"""Method 'Hall fit (AHE/THE)' of the page 'Hall, MR & Inductance': multi-channel tanh fit of
+one branch of the antisymmetrised Hall loop, excluded window, sequential stages, residual
 ρxy^unc (core: :mod:`evalprog.core.hall_fit`).
 
-Self-contained: the tab creates ``HallFitPanel(tab)``, adds it as a sub-tab, calls
-:meth:`refresh` from ``refresh_lists`` and asks :meth:`db_results` in ``db_record``.
+Sweep, signal and the phase φ come from the shared :class:`~evalprog.gui.phase_bar.PhaseBar`
+of the page; this panel shows Re'/Im' of the rotated signal and fits the chosen one.
 Data come from the evaluated sweeps of the tab (``tab.sweeps``), i.e. evalprog's own
 reading, up/down separation, field grid and antisymmetrisation.
 """
@@ -13,14 +13,14 @@ from __future__ import annotations
 import numpy as np
 from matplotlib.widgets import SpanSelector
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QLabel, QLineEdit, QPushButton, QSlider, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QLineEdit, QMessageBox, QPushButton, QSplitter, QToolButton, QVBoxLayout, QWidget
 
 from evalprog.core import hall_fit as hf
 from evalprog.core import harmonics as hh
 from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Result
 
-from .widgets import PlotWidget, ResultsTable, combo, hbox, info_label, ispin, show_error, spin
+from .widgets import PlotWidget, ResultsTable, combo, hbox, ispin, show_error, spin
 
 TABLE_COLS = ["stage", "n ch", "excluded [T]", "N", "RMS", "AIC", "BIC", "AICc", "cond", "warnings"]
 
@@ -28,19 +28,17 @@ TABLE_COLS = ["stage", "n ch", "excluded [T]", "N", "RMS", "AIC", "BIC", "AICc",
 class HallFitPanel(QWidget):
     NHE_MODES = ["with normal Hall (R0·H fitted)", "normal Hall subtracted (Hall tab)"]
 
-    def __init__(self, tab, parent=None):
+    def __init__(self, tab, bar, parent=None):
         super().__init__(parent)
         self.tab = tab
+        self.bar = bar
         self.runs: dict[tuple, dict] = {}     # (path, col, branch, quantity) -> {H, y, unit, stages}
         self._span = None
         self._build()
 
     # ------------------------------------------------------------ UI
     def _build(self):
-        self.cb_sweep = combo([])
-        self.cb_sig = combo([c for c in hh.VOLTAGE_COLS if c not in hh.MAG_COLS], hh.ROT_R)
-        self.cb_sig.setToolTip("'In-phase (R)': lock-in program files, voltage in the phase of the current (R = Re(V/I)); "
-                               "Re/Im are the raw lock-in components.")
+        self.cb_sweep, self.cb_sig = self.bar.cb_sweep, self.bar.cb_sig      # shared selection
         self.cb_branch = combo(["up", "down"])
         self.cb_q = combo(hh.HALL_QUANT.values(), hh.HALL_QUANT["rho"])
         self.cb_nhe = combo(self.NHE_MODES, self.NHE_MODES[0])
@@ -48,33 +46,7 @@ class HallFitPanel(QWidget):
                                "effect of the 'Hall' sub-tab already subtracted (R0 then stays ≈ 0).")
         for w in (self.cb_branch, self.cb_q, self.cb_nhe):
             w.currentIndexChanged.connect(self._on_data)
-        self.cb_sig.currentIndexChanged.connect(self._on_signal)
-        self.cb_sweep.currentIndexChanged.connect(self._on_sweep)
-
-        self.sp_phi = spin(0.0, -180, 180, 1, 1.0, " °")
-        self.sp_phi.setKeyboardTracking(False)
-        self.sp_phi.setToolTip("Rotate the complex signal before fitting: Z' = Z·e^(−iφ), i.e. Re' = Re·cosφ + Im·sinφ, "
-                               "Im' = Im·cosφ − Re·sinφ (the signal chosen above is Re' or Im'). Needs a Re/Im or "
-                               "in-phase/quadrature signal. 0 = no rotation. φ and φ+180° differ by the sign of the AHE.")
-        self.sp_phi.valueChanged.connect(self._phi_changed)
-        self.sl_phi = QSlider(Qt.Horizontal)
-        self.sl_phi.setRange(-1800, 1800)       # 0.1° steps
-        self.sl_phi.setMinimumWidth(320)
-        self.sl_phi.setToolTip("Drag: only the Re'/Im' preview is redrawn live; the fit plot follows on release.")
-        self.sl_phi.valueChanged.connect(self._slider_moved)
-        self.sl_phi.sliderReleased.connect(self._on_data)
         self.prev = PlotWidget()
-        b_auto = QPushButton("Auto φ")
-        b_auto.setToolTip("φ at which the linear high-field slope (|µ0H| ≥ 60 % of max, free offset) of the "
-                          "up/down branch is purely real. An assumption: an inductive part of the slope is "
-                          "then counted as phase. Check the quadrature slope shown on the right.")
-        b_auto.clicked.connect(self.on_auto_phase)
-        b_flip = QPushButton("+180°")
-        b_flip.setToolTip("Turn φ by 180° (flips the sign of the whole signal, incl. the AHE).")
-        b_flip.clicked.connect(self.on_flip_phase)
-        b_zero = QPushButton("φ = 0")
-        b_zero.clicked.connect(lambda: self.sp_phi.setValue(0.0))
-        self.lb_phi = QLabel("")
 
         self.sp_n = ispin(1, 1, 5)
         self.ed_win = QLineEdit()
@@ -111,43 +83,34 @@ class HallFitPanel(QWidget):
         self.plot = PlotWidget()
         self.table = ResultsTable(TABLE_COLS)
         self.table.itemSelectionChanged.connect(self.redraw)
+        plots = QSplitter(Qt.Horizontal)          # Re'/Im' preview next to the fit: both get the page height
+        plots.addWidget(self.prev)
+        plots.addWidget(self.plot)
         split = QSplitter(Qt.Vertical)
-        split.addWidget(self.prev)
-        split.addWidget(self.plot)
+        split.addWidget(plots)
         split.addWidget(self.table)
-        split.setSizes([260, 400, 120])
+        split.setSizes([520, 110])
+        info = QToolButton()
+        info.setText("?")
+        tip = ("y = R₀·H + Σ Aᵢ·tanh((H − Hcᵢ)/wᵢ) on one branch of the antisymmetrised signal "
+               "(evalprog: anti_up(B) = [S_up(B) − S_down(−B)]/2). Residual ρxy^unc = data − fit over the whole "
+               "range (inside excluded windows: deviation from the extrapolated tanh model). "
+               "2-3 channels are strongly correlated; without a window, sign-reversed or extra channels can "
+               "reproduce a THE hump. AIC/BIC: lower = better, only comparable at equal N.")
+        info.setToolTip(tip)
+        info.clicked.connect(lambda: QMessageBox.information(self, "Hall fit", tip))
 
         v = QVBoxLayout(self)
-        v.addWidget(hbox("Sweep", self.cb_sweep, "Signal", self.cb_sig, "Branch", self.cb_branch,
-                         "Quantity", self.cb_q, "Data", self.cb_nhe))
-        v.addWidget(hbox("Phase φ", self.sp_phi, self.sl_phi, b_auto, b_flip, b_zero, self.lb_phi))
+        v.addWidget(hbox("Branch", self.cb_branch, "Quantity", self.cb_q, "Data", self.cb_nhe))
         v.addWidget(hbox("Channels", self.sp_n, "Excluded", self.ed_win, self.btn_pick, b_clrwin))
         v.addWidget(hbox("tight", self.sp_tight, "Bounds", self.ed_bounds, "Starts", self.sp_starts,
                          "Seed", self.sp_seed))
-        v.addWidget(hbox(b_stage, b_seq, b_reset, b_save))
-        v.addWidget(info_label(
-            "y = R₀·H + Σ Aᵢ·tanh((H − Hcᵢ)/wᵢ) on one branch of the antisymmetrised signal "
-            "(evalprog: anti_up(B) = [S_up(B) − S_down(−B)]/2). Residual ρxy^unc = data − fit over the whole "
-            "range (inside excluded windows: deviation from the extrapolated tanh model). "
-            "2-3 channels are strongly correlated; without a window, sign-reversed or extra channels can "
-            "reproduce a THE hump. AIC/BIC: lower = better, only comparable at equal N."))
+        v.addWidget(hbox(b_stage, b_seq, b_reset, b_save, info))
         v.addWidget(split, 1)
 
     # ------------------------------------------------------------ state
     def refresh(self):
-        sw = self.tab._sorted_sweeps()
-        # Hall (xy) evaluations first: after 'Run' the fit starts on the Hall data, not on a
-        # longitudinal (MR) lock-in of the same file
-        sw = [r for r in sw if str(r.geometry).lower() == "xy"] + [r for r in sw if str(r.geometry).lower() != "xy"]
-        labels = [r.label for r in sw]
-        t = self.cb_sweep.currentText()
-        self.cb_sweep.blockSignals(True)
-        self.cb_sweep.clear()
-        self.cb_sweep.addItems(labels)
-        if t in labels:
-            self.cb_sweep.setCurrentText(t)
-        self.cb_sweep.blockSignals(False)
-        self._load_sweep_phi()
+        """Sweep list is kept by the page; drop fits of sweeps that are gone."""
         keys = {str(r.path) for r in self.tab.sweeps.values()}
         for k in [k for k in self.runs if k[0] not in keys]:
             del self.runs[k]
@@ -159,7 +122,7 @@ class HallFitPanel(QWidget):
     def _key(self, res):
         return (str(res.path), self.cb_sig.currentText(), self.cb_branch.currentText(),
                 next(k for k, v in hh.HALL_QUANT.items() if v == self.cb_q.currentText()),
-                self.cb_nhe.currentIndex() == 1, round(self.sp_phi.value(), 3))
+                self.cb_nhe.currentIndex() == 1, self._phi())
 
     def _current(self, create=True):
         """Run dict of the selected sweep / signal / branch / quantity (data loaded on demand)."""
@@ -180,48 +143,13 @@ class HallFitPanel(QWidget):
             run = self.runs[key] = {"H": H, "y": y, "unit": unit, "stages": []}
         return res, run
 
-    def _load_sweep_phi(self):
-        """Show the φ stored for the selected sweep (every sweep keeps its own; used by the comparison)."""
-        res = self._res()
-        phi = float((res.hall_phi or {}).get(hh.pair_key(self.cb_sig.currentText()), 0.0)) if res is not None else 0.0
-        self.sp_phi.blockSignals(True)
-        self.sp_phi.setValue(phi)
-        self.sp_phi.blockSignals(False)
-        self.sl_phi.blockSignals(True)
-        self.sl_phi.setValue(int(round(phi * 10)))
-        self.sl_phi.blockSignals(False)
-
-    def _on_sweep(self, *_):
-        self._load_sweep_phi()
-        self._on_data()
-
-    def _on_signal(self, *_):
-        self._load_sweep_phi()       # φ is stored per harmonic
-        self._on_data()
-
-    def _store_phi(self):
-        res = self._res()
-        k = hh.pair_key(self.cb_sig.currentText())
-        if res is not None and k:
-            res.hall_phi[k] = float(self.sp_phi.value())
-
-    def _phi_changed(self, *_):
-        self._store_phi()
-        self.sl_phi.blockSignals(True)
-        self.sl_phi.setValue(int(round(self.sp_phi.value() * 10)))
-        self.sl_phi.blockSignals(False)
-        self._on_data()
-
-    def _slider_moved(self, v):
-        self.sp_phi.blockSignals(True)
-        self.sp_phi.setValue(v / 10.0)
-        self.sp_phi.blockSignals(False)
-        self._store_phi()
-        if self.sl_phi.isSliderDown():
+    def on_phi(self, live: bool):
+        """φ of the phase bar changed: while dragging only the Re'/Im' preview follows."""
+        if live:
             self._update_phi_info()
-            self.redraw_preview()            # live: no fit-plot redraw, no fit
+            self.redraw_preview()
         else:
-            self._on_data()                  # keyboard / wheel step
+            self._on_data()
 
     def redraw_preview(self):
         """Re' and Im' of the antisymmetrised signal at the current φ (both on one axis) with the
@@ -270,31 +198,28 @@ class HallFitPanel(QWidget):
         self.redraw()
 
     def _phi(self):
-        return round(self.sp_phi.value(), 3)
+        return self.bar.value()
 
     def _update_phi_info(self):
         """Quadrature check of the chosen φ: high-field slopes of Re' and Im' (V/T)."""
         res = self._res()
         if res is None:
-            self.lb_phi.setText("")
+            self.bar.set_info("")
             return
         phi = self._phi()
         if phi and hf.signal_pair(res, self.cb_sig.currentText()) is None:
-            self.lb_phi.setText("⚠ this signal has no Re/Im partner: φ is ignored")
+            self.bar.set_info("⚠ this signal has no Re/Im partner: φ is ignored")
             return
         try:
             sl = hf.pair_slopes(res, self.cb_sig.currentText(), self.cb_branch.currentText(), phi)
         except ValueError:
             sl = None
         if sl is None:
-            self.lb_phi.setText("")
+            self.bar.set_info("")
             return
         txt = (f"high-field slope: Re' = {sl[0]:.3e}, Im' = {sl[1]:.3e} V/T "
                f"(Im'/Re' = {100 * sl[1] / sl[0]:+.1f} %)" if sl[0] else "")
-        ind = (getattr(res, "induction", None) or {}).get("phi")
-        if ind is not None:      # same sign convention (Z·e^(−iφ)): show, do not adopt silently
-            txt += f"   |   Inductance tab: φ = {ind:g}° (Δ = {phi - ind:+.1f}°)"
-        self.lb_phi.setText(txt)
+        self.bar.set_info(txt)
 
     def on_auto_phase(self):
         res = self._res()
@@ -307,11 +232,7 @@ class HallFitPanel(QWidget):
             return
         self.tab.log(f"Hall fit {res.path.name}: automatic φ = {phi:.2f}° (high-field slope real; "
                      f"φ + 180° = {phi + 180 if phi <= 0 else phi - 180:.2f}° flips the AHE sign)")
-        self.sp_phi.setValue(round(phi, 1))
-
-    def on_flip_phase(self):
-        p = self.sp_phi.value() + 180.0
-        self.sp_phi.setValue(p - 360.0 if p > 180 else p)
+        self.bar.set_value(round(phi, 1))
 
     def _selected_stage(self, run):
         if not run or not run["stages"]:
@@ -545,7 +466,7 @@ class HallFitPanel(QWidget):
                 self.cb_sig.setCurrentText(st["signal"])
                 self.cb_branch.setCurrentText(st["branch"])
                 self.cb_nhe.setCurrentIndex(1 if st.get("nhe") else 0)
-                self.sp_phi.setValue(float(st.get("phi") or 0.0))
+                self.bar.set_value(float(st.get("phi") or 0.0))
                 self.cb_q.setCurrentText(hh.HALL_QUANT.get(st["quantity"], self.cb_q.currentText()))
         if n:
             self._on_data()

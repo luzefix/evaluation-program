@@ -290,7 +290,7 @@ class MainWindow(QMainWindow):
             return None, None
         if w is self.peek("harmonics"):
             page = self.sidebar.current_name()
-            page = page if page in ("R(H)", "Hall & MR", "Higher harmonics", "Inductance") else "R(H)"
+            page = page if page in ("R(H)", "Hall & MR", "Higher harmonics") else "R(H)"
         elif self._in_xrd(w):
             page = "XRD"
         else:
@@ -458,6 +458,7 @@ class MainWindow(QMainWindow):
                 return
         except Exception:
             return
+        from .db_tab import start_sync
         self.statusBar().showMessage("elabFTW: checking for new entries …")
         start_sync(self, on_done=lambda msg, ok: self.statusBar().showMessage(msg, 0 if not ok else 30000))
 

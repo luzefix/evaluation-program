@@ -1,10 +1,9 @@
-"""Sub-tab 'MR / two-band' of the R(H) page: two-band (Drude) fit of ρxx and ρxy together,
+"""Method 'MR / two-band' of the page 'Hall, MR & Inductance': two-band (Drude) fit of ρxx and ρxy together,
 HLN fit of weak (anti-)localisation and the Kohler plot (core: :mod:`evalprog.core.mr_fit`).
 
-Self-contained like the Hall fit panel: the tab creates ``MRFitPanel(tab)``, adds it as a
-sub-tab and calls :meth:`refresh` from ``refresh_lists``. Data are the evaluated,
-symmetrised sweeps of the tab (``tab.sweeps``) converted to resistivity, so the sample
-geometry of group 2 must be set.
+Data are the evaluated, symmetrised sweeps of the tab (``tab.sweeps``) converted to resistivity, so
+the sample geometry of group 2 must be set. A phase φ set in the phase bar of the page for a
+sweep (per harmonic) is applied to the Re/Im signal before it enters the fit.
 """
 
 from __future__ import annotations
@@ -35,14 +34,13 @@ HELP = {
 
 
 def _rho_curve(res, col, comp):
-    """(B in T, ρ in Ω m) of one evaluated sweep: comp 'sym' or 'antisym', both branches."""
-    v = res.vloop
-    key = f"{col}_{comp}"
-    if key not in v.columns:
+    """(B in T, ρ in Ω m) of one evaluated sweep: comp 'sym' or 'antisym', both branches.
+    The phase rotation φ of the sweep (phase bar) is applied to Re/Im signals."""
+    if f"{col}_{comp}" not in res.vloop.columns:
         raise ValueError(f"Signal {col} not present in {res.path.name}.")
-    sc, _unit = hh.unit_scale(res, "rho")
-    B = v[hh.FIELD_COL].to_numpy(float) / hh.OE_PER_T
-    y = v[key].to_numpy(float) * sc * mf.UOHMCM_TO_OHMM
+    B_oe, _br, y, _unit = hh.get_curve(res, col, comp, "rho")
+    B = B_oe / hh.OE_PER_T
+    y = y * mf.UOHMCM_TO_OHMM
     ok = np.isfinite(B) & np.isfinite(y)
     return B[ok], y[ok]
 
@@ -117,6 +115,8 @@ class MRFitPanel(QWidget):
         self.cb_xx.currentIndexChanged.connect(self._pair_hall)
         self.cb_xy = combo([])
         self.cb_hln = combo([])
+        for cb in (self.cb_xx, self.cb_xy, self.cb_hln, self.cb_sig):
+            cb.currentIndexChanged.connect(self.show_phi)
         self.cb_bands = combo(BANDS, "holes + electrons")
         self.chk_rho0 = QCheckBox("fix ρxx(0)")
         self.sp_t = spin(0.0, 0, 1e6, 2, 1, " nm")
@@ -137,6 +137,7 @@ class MRFitPanel(QWidget):
         self.row_hln = hbox("ρxx sweep", self.cb_hln, "Thickness", self.sp_t, self.chk_bg)
         self.row_k = hbox(self.chk_log, info_label("all longitudinal sweeps"))
         self.help = info_label("")
+        self.lb_phi = info_label("")
         self.plot = PlotWidget()
         self.table = ResultsTable(["Quantity", "Value", "±", "Unit"])
         split = QSplitter(Qt.Vertical)
@@ -145,7 +146,7 @@ class MRFitPanel(QWidget):
         split.setSizes([560, 150])
         v = QVBoxLayout(self)
         v.addWidget(hbox("Model", self.cb_model, "Signal", self.cb_sig, "B max", self.sp_bmax, b_fit, b_save))
-        for w in (self.row_tb, self.row_hln, self.row_k, self.help):
+        for w in (self.row_tb, self.row_hln, self.row_k, self.help, self.lb_phi):
             v.addWidget(w)
         v.addWidget(split, 1)
         self._on_model()
@@ -157,6 +158,7 @@ class MRFitPanel(QWidget):
         self.row_hln.setVisible(m == 1)
         self.row_k.setVisible(m == 2)
         self.help.setText(HELP[self.cb_model.currentText()])
+        self.show_phi()
 
     def refresh(self):
         sweeps = self.tab._sorted_sweeps()
@@ -175,6 +177,23 @@ class MRFitPanel(QWidget):
         if t_um is not None and t_um.value() and not self.sp_t.value():
             self.sp_t.setValue(t_um.value() * 1e3)
         self._pair_hall()
+
+    def show_phi(self, *_):
+        """Which φ enters the fit (set per sweep and harmonic in the phase bar)."""
+        col = self.cb_sig.currentText()
+        key = hh.pair_key(col)
+        if key is None:
+            self.lb_phi.setText("")
+            return
+        m = self.cb_model.currentIndex()
+        labels = {0: [("ρxx", self.cb_xx), ("ρxy", self.cb_xy)], 1: [("ρxx", self.cb_hln)]}.get(m, [])
+        parts = []
+        for name, cb in labels:
+            r = self.tab._sweep_by_label(cb.currentText())
+            if r is not None:
+                parts.append(f"{name}: {r.hall_phi.get(key, 0.0):g}°")
+        self.lb_phi.setText(f"Phase φ ({key}) used for this signal – " + ", ".join(parts)
+                            + ". Change it in the phase bar (choose the sweep and signal there)." if parts else "")
 
     def _pair_hall(self, *_):
         """Choose the Hall sweep at the temperature closest to the ρxx sweep."""

@@ -39,6 +39,8 @@ def window(tmp_path_factory):
         mod.show_error = raiser
     from evalprog.gui import substrate_prompt
     substrate_prompt.ask_new_sample = lambda *a, **k: ""      # modal question, nobody answers in a test
+    db_widgets.ask_sample = lambda parent, technique, path="", guess="", stype="": (   # 'Which sample?' dialog
+        guess or "TestSample", stype or "film", False)
     app = QApplication.instance() or QApplication([])
     w = MainWindow()
     w.show()
@@ -107,7 +109,7 @@ def test_rt_tab(window, tmp_path):
     tab.cb_mode.setCurrentIndex(2)
     tab.cb_branch.setCurrentIndex(0)
     tab.on_analyse()
-    assert len(tab.results) == 3
+    assert len(tab.results) == 4                 # loading the file analyses the highlighted curve once
 
 
 def test_harmonics_tab(window, tmp_path):
@@ -173,8 +175,13 @@ def test_harmonics_tab(window, tmp_path):
     ind_ = tab.induction                         # Inductance sub-tab
     ind_.sp_C.setValue(1.0)
     assert ind_.sl_C.value() == 100
-    ind_.sl_phi.setValue(250)
-    assert ind_.sp_phi.value() == 2.5
+    bar = tab.hall_mr.bar                        # shared phase bar
+    bar.cb_sig.setCurrentText(hh_.RE1)
+    bar.cb_range.setCurrentText("±10°")
+    bar.sl.setValue(bar.sl.maximum() // 2 + 100)     # window ±10°: 100 ticks = 0.5°
+    assert abs(bar.value() - 0.5) < 1e-6 and abs(ind_.phi() - 0.5) < 1e-6
+    bar.set_value(2.5)
+    assert abs(tab.hall_mr.res().hall_phi["1st"] - 2.5) < 1e-6
     ind_.redraw()
     ind_.sp_ref_lo.setValue(5.0)
     ind_.sp_ref_hi.setValue(9.0)
@@ -378,6 +385,7 @@ def test_database(window, tmp_path):
     # exported files are referenced, automatic saving is armed after an evaluation
     csv = tmp_path / "CIO9_xrd_results.csv"
     csv.write_text("x")
+    tab.db.on_save()                       # the last fit is not saved yet: a path is only linked to a saved evaluation
     tab.db.attach(csv, "results csv")
     t = db.table()
     mid = int(t.loc[t["technique"] == "XRD", "id"].item())
@@ -430,9 +438,9 @@ def test_database(window, tmp_path):
     dlg.close()
     # one click: raw file back into its tab
     row = t[t["technique"] == "XRD"].to_dict("records")
-    n = len(window.xrd.entries)          # the XRD tab keeps a list of scans: the row adds one
+    n = len(window.xrd.entries)          # the XRD tab keeps a list of scans; a file that is already open is not loaded twice
     window.open_measurements(row)
-    assert len(window.xrd.entries) == n + 1 and window.xrd.scan is not None
+    assert len(window.xrd.entries) == n and window.xrd.scan is not None
     assert window.current_tab() is window.xrd
 
 

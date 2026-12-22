@@ -154,6 +154,13 @@ Files are classified automatically as field sweeps or R(T) curves.
 * **R(φ)**: angle scans (rotator, field and temperature constant) are detected automatically; Fourier fit y = c₀ + Σ Aₙ cos(n(φ − φₙ)) (n = 2: AMR/planar Hall effect, optionally 1 and 4), AMR = 2·A₂/c₀, binned curve, polar view, CSV/PNG export; saved to the database and lab book as technique R(φ).
 * **Heating (3f)**: ΔT₂ω = 2|V₃f|/(I|dR/dT|) with an automatically matched R(T) curve.
 * **Hall**: fit R₀·B (+ A·sgn B) for |B| ≥ B_min, subtract R₀·B, R_H and n.
+* **Hall, MR & Inductance** (sidebar *Hall & MR*): one page for the methods that work on the same
+  evaluated sweeps. Step 1 is the phase φ of the lock-in signal (Z' = Z·e^(−iφ)): choose sweep and
+  signal, turn φ with the big slider (*Range* ±180° … ±2° sets the window of the slider, so a drag over
+  the page width can be as fine as 0.001°; ◀ ▶, the arrow keys and the field change φ by *Step*).
+  φ is kept per sweep and harmonic; Re′ and Im′ are shown live. Step 2 is the method below – all use
+  that φ (Hall fit, MR / two-band / HLN / Kohler and Inductance, where φ of the 1st harmonic is the
+  same φ). Step 3: *Continue with* → Comparison.
 * **Hall fit (AHE/THE)**: one branch (up or down) of the antisymmetrised signal is fitted with
   y = R₀·H + Σ Aᵢ·tanh((H − Hcᵢ)/wᵢ) (1-5 anomalous Hall channels, multistart bounded least
   squares). Excluded field windows (typed as `lo, hi; lo, hi` in T or dragged in the plot) leave the
@@ -167,8 +174,8 @@ Files are classified automatically as field sweeps or R(T) curves.
   Data, fits, channels and residuals of all stages + comparison table → `output/`.
   (Port of the stand-alone `hall_tool.py`, using evalprog's own reading and symmetrisation.)
 * **Inductance**: Z = (ReZ + i·ImZ 1st harmonic)/I, corrected by a parallel capacitance C and a
-  phase φ: Z_c = [1/Z − iωC]⁻¹·exp(−iφ); R = Re Z_c, L = Im Z_c/ω. Sliders for φ and C, φ from a
-  purely resistive reference field range. The correction is applied to the raw up/down sweeps
+  phase φ: Z_c = [1/Z − iωC]⁻¹·exp(−iφ); R = Re Z_c, L = Im Z_c/ω. φ comes from the phase bar, C has its own slider; φ from a
+  purely resistive reference field range ('Auto φ' in the bar). The correction is applied to the raw up/down sweeps
   and then symmetrised (raw / sym / antisym shown). At one frequency φ and C are not independent.
   (Port of the stand-alone `induction_tool.py`.)
 * **Comparison**: any set of sweeps or an automatically selected series (only T, I, f or

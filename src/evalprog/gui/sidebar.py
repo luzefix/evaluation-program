@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QToolButton,
                                QVBoxLayout, QWidget)
@@ -26,9 +26,8 @@ SECTIONS = [("", ["Start"])] + registry.sections()
 # tab share its files, sample data and results (it is one widget)
 VIEWS = {
     "R(H)": ("R(H) / Harmonics", ["Preview", "R(T)", "R(φ)", "Comparison", "Orientation"]),
-    "Hall & MR": ("R(H) / Harmonics", ["Hall", "Hall fit (AHE/THE)", "MR / two-band", "Preview", "Comparison"]),
+    "Hall & MR": ("R(H) / Harmonics", ["Hall", "Hall, MR & Inductance", "Preview", "Comparison"]),
     "Higher harmonics": ("R(H) / Harmonics", ["Preview", "R(φ)", "Heating (3f)", "Comparison"]),
-    "Inductance": ("R(H) / Harmonics", ["Inductance", "Preview", "Comparison"]),
 }
 
 DESCRIPTIONS = {
@@ -43,9 +42,8 @@ DESCRIPTIONS = {
     "R(T)": "Resistance against temperature: transitions, RRR and fits",
     "R(H) / Harmonics": "Field sweeps: harmonics, Hall, symmetrisation, comparison of temperatures",
     "R(H)": "Field sweeps: preview, R(T), R(φ), comparison of temperatures; same files as the other views",
-    "Hall & MR": "Hall effect, AHE/THE fits, magnetoresistance and two-band / HLN fits; same files as R(H)",
+    "Hall & MR": "Phase φ, then Hall (AHE/THE) fit, magnetoresistance (two-band, HLN, Kohler) or inductance (L, C); same files as R(H)",
     "Higher harmonics": "2f / 3f lock-in signals and heating (3f); same files as R(H)",
-    "Inductance": "Phase rotation and parallel capacitance: R and (emergent) inductance L; same files as R(H)",
     "IV": "Current-voltage curves (Keithley 2611A + PPMS): Ic±, diode effect η, symmetry in I and H, γ",
     "Noise": "Noise spectra from lock-in time traces",
     "Relaxation": "Lock-in signal after a field or temperature step, with relaxation fits",
@@ -103,14 +101,6 @@ def _glyph_paths(name: str):
         return [[(0.12, 0.5), (0.5, 0.88), (0.88, 0.5)],
                 [(0.22, 0.6), (0.22, 0.1), (0.78, 0.1), (0.78, 0.6)],
                 [(0.42, 0.1), (0.42, 0.36), (0.58, 0.36), (0.58, 0.1)]]
-    if name == "Inductance":    # coil
-        pts = [(0.06, 0.5)]
-        for i in range(4):
-            c = 0.2 + 0.2 * i
-            pts += [(c - 0.1 * math.cos(math.pi * k / 12), 0.5 + 0.3 * math.sin(math.pi * k / 12))
-                    for k in range(13)]
-        pts.append((0.94, 0.5))
-        return [pts]
     if name == "Hall & MR":     # Hall step: antisymmetric S-curve
         return [_curve(lambda x: 0.5 + 0.38 * math.tanh((x - 0.5) / 0.18), 60, 0.05, 0.95)]
     if name == "Higher harmonics":  # fundamental with its 2nd harmonic riding on it
@@ -405,6 +395,7 @@ class Sidebar(QFrame):
 
     def select(self, name: str):
         """Show a page by its sidebar name (e.g. from a tile of the start page)."""
+        name = {"Inductance": "Hall & MR"}.get(name, name)      # page merged into 'Hall & MR'
         for r in range(self.list.count()):
             it = self.list.item(r)
             if it.data(self.ROLE_VIEW) == name:

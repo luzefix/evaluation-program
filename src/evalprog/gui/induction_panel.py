@@ -1,16 +1,16 @@
-"""Sub-tab 'Inductance' of the R(H) / Harmonics tab: phase rotation φ and parallel
-capacitance C for the lock-in impedance Z = V_1f / I, giving R = Re Z_c and the (emergent)
-inductance L = Im Z_c / ω (core: :mod:`evalprog.core.induction`).
+"""Method 'Inductance' of the page 'Hall, MR & Inductance': parallel capacitance C (and the shared
+phase φ of the 1st harmonic) for the lock-in impedance Z = V_1f / I, giving R = Re Z_c and the
+(emergent) inductance L = Im Z_c / ω (core: :mod:`evalprog.core.induction`).
 
-Self-contained: the tab creates ``InductionPanel(tab)``, adds it as a sub-tab, calls
-:meth:`refresh` from ``refresh_lists`` and asks :meth:`db_results` in ``db_record``.
+Sweep and φ come from the shared :class:`~evalprog.gui.phase_bar.PhaseBar` of the page
+(φ of the 1st harmonic = ``FileResult.hall_phi["1st"]``, the same φ the Hall fit uses).
 """
 
 from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QMessageBox, QPushButton, QSlider, QToolButton,
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider, QToolButton,
                                QWidget)
 
 from evalprog.core import harmonics as hh
@@ -20,14 +20,14 @@ from evalprog.db.store import Result
 
 from .widgets import PlotWidget, combo, fold_group, hbox, scroll_panel, show_error, spin
 
-PHI_RES = 100          # slider steps per degree
 C_STEPS = 1000         # slider steps over 0 … C_max
 
 
 class InductionPanel(QWidget):
-    def __init__(self, tab, parent=None):
+    def __init__(self, tab, bar, parent=None):
         super().__init__(parent)
         self.tab = tab
+        self.bar = bar
         self.applied: set = set()              # sweeps whose correction was set by hand / applied to all
         self._start = None                     # (sweep, settings) when the sweep was selected
         self.params: dict[str, tuple] = {}     # sweep path -> (phi_deg, C_F, f_Hz) of the last save
@@ -39,19 +39,15 @@ class InductionPanel(QWidget):
         self._build()
 
     def _build(self):
-        self.cb_sweep = combo([])
-        self.cb_sweep.currentIndexChanged.connect(self._on_sweep)
+        self.cb_sweep = self.bar.cb_sweep          # shared selection
         self.cb_comp = combo(ind.COMPONENTS.values())
         self.cb_comp.currentIndexChanged.connect(self._later)
         self.sp_f = spin(0, 0, 1e8, 3, 1, " Hz")
         self.sp_f.setSpecialValueText("from file")
         self.sp_f.valueChanged.connect(self._later)
 
-        self.sl_phi = QSlider(Qt.Horizontal)
-        self.sl_phi.setRange(-180 * PHI_RES, 180 * PHI_RES)
-        self.sp_phi = spin(0, -180, 180, 3, 0.1, " °")
-        self.sl_phi.valueChanged.connect(lambda v: self._sync(self.sp_phi, v / PHI_RES))
-        self.sp_phi.valueChanged.connect(lambda v: self._sync(self.sl_phi, int(round(v * PHI_RES))))
+        self.lb_phi = QLabel("")
+        self.lb_phi.setWordWrap(True)
 
         self.sp_cmax = spin(10, 0.001, 1e6, 3, 1, " nF")
         self.sp_cmax.valueChanged.connect(self._on_cmax)
@@ -66,12 +62,12 @@ class InductionPanel(QWidget):
         self.sp_ref_hi = spin(0, -100, 100, 3, 0.1, " T")
         for w in (self.sp_ref_lo, self.sp_ref_hi):
             w.valueChanged.connect(self._later)
-        b_ref = QPushButton("φ from reference")
+        b_ref = QPushButton("Set φ from reference")
         b_ref.setToolTip("φ such that the mean Im Z_c is 0 in the reference field range (assumed purely "
                          "resistive), with the current C.")
         b_ref.clicked.connect(self.on_ref)
-        b_zero = QPushButton("Reset φ, C")
-        b_zero.clicked.connect(lambda: (self.sp_phi.setValue(0), self.sp_C.setValue(0)))
+        b_zero = QPushButton("Reset C")
+        b_zero.clicked.connect(lambda: self.sp_C.setValue(0))
         self.chk_nhe = QCheckBox("Subtract normal Hall effect (NHE)")
         self.chk_nhe.setToolTip("Linear slope R0·B of the antisymmetric part for |B| ≥ B_min, subtracted from "
                                 "raw and antisym of R, Im Z and L (sym unchanged).")
@@ -98,10 +94,9 @@ class InductionPanel(QWidget):
         info.setToolTip(tip)
         info.clicked.connect(lambda: QMessageBox.information(self, "Inductance", tip))
         panel, lay = scroll_panel(330)
-        lay.addWidget(fold_group("Selection", [("Sweep", self.cb_sweep), ("Component", self.cb_comp),
-                                               ("f", self.sp_f)]))
+        lay.addWidget(fold_group("Selection", [("Component", self.cb_comp), ("f", self.sp_f)]))
         lay.addWidget(fold_group("Correction", [
-            ("φ", hbox(self.sl_phi, self.sp_phi)), ("C parallel", hbox(self.sl_C, self.sp_C)),
+            self.lb_phi, ("C parallel", hbox(self.sl_C, self.sp_C)),
             ("C max", self.sp_cmax), ("Reference range", hbox(self.sp_ref_lo, "…", self.sp_ref_hi)),
             hbox(b_ref, b_zero)]))
         lay.addWidget(fold_group("Normal Hall effect (NHE)", [
@@ -130,7 +125,19 @@ class InductionPanel(QWidget):
         self._timer.start()
 
     def phi(self) -> float:
-        return self.sp_phi.value()
+        """φ of the 1st harmonic of the selected sweep (set with the phase bar)."""
+        res = self._res()
+        return float(res.hall_phi.get("1st", 0.0)) if res is not None else 0.0
+
+    def on_phi(self, *_):
+        """The phase bar moved (also called when the sweep or signal changed)."""
+        res = self._res()
+        key = hh.pair_key(self.bar.cb_sig.currentText())
+        self.lb_phi.setText(f"φ (1st harmonic) = {self.phi():g}° – set with the phase bar above"
+                            + ("" if key == "1st" else f"   ⚠ the bar shows the {key or 'selected'} signal: "
+                               "choose a 1st-harmonic ReZ/ImZ signal to change this φ")
+                            if res is not None else "")
+        self._later()
 
     def C_F(self) -> float:
         return self.sp_C.value() * 1e-9
@@ -151,14 +158,6 @@ class InductionPanel(QWidget):
 
     # ------------------------------------------------------------ state
     def refresh(self):
-        labels = [r.label for r in self.tab._sorted_sweeps()]
-        t = self.cb_sweep.currentText()
-        self.cb_sweep.blockSignals(True)
-        self.cb_sweep.clear()
-        self.cb_sweep.addItems(labels)
-        if t in labels:
-            self.cb_sweep.setCurrentText(t)
-        self.cb_sweep.blockSignals(False)
         keys = {str(r.path) for r in self.tab.sweeps.values()}
         for k in [k for k in self.params if k not in keys]:
             del self.params[k]
@@ -170,16 +169,15 @@ class InductionPanel(QWidget):
     def _on_sweep(self, *_):
         res = self._res()
         if res is not None and str(res.path) in self.params:
-            phi, C, _f = self.params[str(res.path)]
+            _phi, C, _f = self.params[str(res.path)]
             if C * 1e9 > self.sp_cmax.value():
                 self.sp_cmax.setValue(C * 1e9)
-            self.sp_phi.setValue(phi)
             self.sp_C.setValue(C * 1e9)
         # settings left over from another sweep are no evaluation of this one until they are changed
         path = str(res.path) if res is not None else None
         if self._start is None or self._start[0] != path:
             self._start = (path, self._settings())
-        self._later()
+        self.on_phi()
 
     def _comp(self) -> str:
         return next(k for k, v in ind.COMPONENTS.items() if v == self.cb_comp.currentText())
@@ -228,13 +226,15 @@ class InductionPanel(QWidget):
         except ValueError as e:
             show_error(self, "Inductance", e)
             return
-        self.sp_phi.setValue(phi)
+        self.bar.set_value(phi)
         self.tab.log(f"Inductance {res.path.name}: φ from reference {ref[0]:g} … {ref[1]:g} T "
                      f"(C = {self.sp_C.value():.4g} nF): {phi:.3f}°")
 
     def on_all(self):
         n = 0
+        phi = self.phi()
         for r in self.tab.sweeps.values():
+            r.hall_phi["1st"] = phi              # one φ per sweep and harmonic: Hall fit and Inductance share it
             r.induction = self._settings()
             self.applied.add(str(r.path))
             n += 1
@@ -282,6 +282,13 @@ class InductionPanel(QWidget):
         except (KeyError, TypeError, ValueError):
             return 0
         self.params[str(res.path)] = (res.induction["phi"], res.induction["C_F"], res.induction["f"] or 0.0)
+        old = float(res.hall_phi.get("1st") or 0.0)
+        if not old:
+            res.hall_phi["1st"] = res.induction["phi"]        # one shared φ now
+        elif abs(old - res.induction["phi"]) > 1e-6:
+            self.tab.log(f"Inductance {res.path.name}: this entry was saved with a separate φ = "
+                         f"{res.induction['phi']:g}° (Hall fit φ = {old:g}°); φ is now shared – the Inductance "
+                         f"curves use φ = {old:g}° once you open them here.")
         if self.cb_sweep.currentText() == res.label:
             self._on_sweep()
         return 1
