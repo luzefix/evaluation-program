@@ -9,6 +9,9 @@ at the top of the file)::
 ``R_f`` / ``R_2f`` are the lock-in amplitudes at the modulation frequency f and 2f (already
 scaled with the sensitivity, ``*_SEN`` / ``*_factor`` are the lock-in settings), ``Theta_*`` the
 lock-in phases in degrees.
+
+PyraMAD can write comment lines (``# ...``: sample, precursors, recipe) before every column line; they
+are skipped here and read by :mod:`evalprog.core.ellipsometry.header`.
 """
 
 from __future__ import annotations
@@ -39,6 +42,8 @@ def _read_text(path: Path) -> str:
             continue
         if "Time[s]" in txt[:400]:
             return txt
+        if txt.lstrip("\ufeff").startswith("#") and "\nTime[s]" in txt:      # long comment header
+            return txt
     raise ValueError(f"{path.name}: not an ellipsometer log (no 'Time[s]' header)")
 
 
@@ -67,7 +72,7 @@ def load_log(path) -> EllipsometryLog:
     lines = [l for l in _read_text(path).replace("\r", "").split("\n") if l.strip()]
     header = next(i for i, l in enumerate(lines) if l.startswith("Time[s]"))
     cols = [c.strip() for c in lines[header].split("\t")]
-    rows = [l.split("\t") for l in lines[header + 1:] if not l.startswith("Time[s]")]
+    rows = [l.split("\t") for l in lines[header + 1:] if not l.startswith(("Time[s]", "#"))]
     n = len(cols)
     rows = [(r + [""] * n)[:n] for r in rows]
     df = pd.DataFrame(rows, columns=cols).rename(columns=RENAME)
@@ -78,7 +83,7 @@ def load_log(path) -> EllipsometryLog:
     df = df.dropna(subset=["t"]).reset_index(drop=True)
     df["T"] = df["T_pyro"].where(df["T_pyro"] > PYRO_FLOOR)
     df = add_derived(df)
-    meta = {"n_header_lines": sum(1 for l in lines[:10] if l.startswith("Time[s]")),
+    meta = {"n_header_lines": sum(1 for l in lines[:header + 10] if l.startswith("Time[s]")),
             "dt_median_s": float(np.median(np.diff(df["t"]))) if len(df) > 1 else np.nan}
     return EllipsometryLog(path, df, meta)
 

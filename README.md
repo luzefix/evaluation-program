@@ -351,6 +351,15 @@ allowed): DC intensity, 1f / 2f lock-in signals, pyrometer temperature, status. 
 film run and a calibration run (baseline); several runs can be compared against time or
 temperature, optionally relative to the start (Ψ − Ψ0, Δ − Δ0).
 
+**Growth data → lab book.** PyraMAD writes sample, precursors with masses, syringe assignment and the
+planned layer sequence as comment lines into the header of the file. The button imports them into the
+elabFTW entry of the sample, or into a new one from the template *MAD Sample*, so the deposition PC
+needs no network. Empty cells of the growth table are filled (filled ones only with *overwrite*), and a
+block *Synthese (PyraMAD)* below the table holds solutions, syringes and layer sequence; a second import
+replaces that block. A preview shows everything before it is written. The *Dep* cell gets the planned
+total volume of a layer, but stays empty for layers that alternate with others (superlattice). The
+sequence is the plan at the start of the ellipsometry, not a record of the deposition.
+
 ## EBSD
 
 * **Files**: orientation maps exported from the EBSD software: EDAX `.ang`, Oxford `.ctf` and

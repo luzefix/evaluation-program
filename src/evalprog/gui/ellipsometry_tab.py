@@ -38,7 +38,12 @@ class EllipsometryTab(QWidget):
         self.btn_cal = QPushButton("Load calibration (bare substrate) …")
         self.btn_cal.clicked.connect(self.on_cal)
         self.lbl = info_label("")
-        lay.addWidget(group("Files", [self.btn_film, self.btn_cal, self.lbl]))
+        self.btn_growth = QPushButton("Growth data → lab book …")
+        self.btn_growth.setToolTip("Sample, precursors with masses, syringes and layer sequence from the header of a "
+                                   "PyraMAD ellipsometry file into the elabFTW entry (with preview). Uses the "
+                                   "loaded film run if it has such a header, else asks for a file.")
+        self.btn_growth.clicked.connect(self.on_growth_import)
+        lay.addWidget(group("Files", [self.btn_film, self.btn_cal, self.lbl, self.btn_growth]))
 
         self.cb_x = combo(["time", "temperature"])
         self.cb_norm = combo(["raw (R / I)", "divided by baseline", "minus baseline"])
@@ -171,6 +176,24 @@ class EllipsometryTab(QWidget):
     def on_cal(self):
         for p in open_files(self, "Calibration run", FILTER, key="ellips_dir"):
             self.load_cal(p)
+
+    def on_growth_import(self):
+        """Growth header of the loaded film run (or of a chosen file) -> lab book."""
+        from evalprog.core.ellipsometry.header import load_headers
+        from .db_widgets import current_db
+        from .growth_import_dialog import open_for
+        path = self.film.path if self.film is not None else None
+        if path is not None:
+            try:
+                load_headers(path)
+            except (ValueError, OSError):       # no growth header in the loaded run
+                path = None
+        if path is None:
+            chosen = open_files(self, "Ellipsometry file with growth header", FILTER, key="ellips_dir")
+            if not chosen:
+                return
+            path = chosen[0]
+        open_for(self, current_db(), path)
 
     def _add_run(self, log):
         self.runs = [r for r in self.runs if str(r.path) != str(log.path)] + [log]
