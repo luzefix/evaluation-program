@@ -252,6 +252,7 @@ class FileResult:
     is_steps: bool = False               # this result itself consists of averaged steps
     orientation: "Orientation | None" = None
     induction: dict = field(default_factory=dict)   # phase / C / NHE settings of the Inductance tab
+    resistive: bool = False   # old LabVIEW file: the "voltage" columns are already resistance (Ω), current unknown
 
     @property
     def tag(self) -> str:
@@ -332,21 +333,48 @@ def is_text_line(line: str) -> bool:
 def legacy_columns(cline: str | None, harm: int = 1):
     """Column names of an old LabVIEW file from its column-name line, e.g.
     ``Feld [Oe],ReZ [V],ImZ [V],Tempertur [K]`` (no time stamp, one harmonic per file, given by
-    the ``Harm`` of the header line). None if the line is not of that kind."""
+    the ``Harm`` of the header line) or ``Feld, ReZ, ImZ, Frequenz, Spannung, ...`` (evaluated export,
+    values in Ohm). Unknown columns are kept under their own name. None if the line is not of that kind."""
     if not cline or not re.match(r"\s*Feld\b", cline, re.I):
         return None
     key = {1: "1st", 2: "2nd", 3: "3rd"}.get(harm, "1st")
     known = {"feld": FIELD_COL, "rez": f"ReZ {key} Harm [V]", "imz": f"ImZ {key} Harm [V]",
-             "temp": TEMP_COL, "winkel": ANGLE_COL, "angle": ANGLE_COL, "zeit": TIME_COL, "time": TIME_COL}
+             "winkel": ANGLE_COL, "angle": ANGLE_COL, "zeit": TIME_COL, "time": TIME_COL,
+             "frequenz": FREQ_COL, "frequency": FREQ_COL}
     sep = "\t" if "\t" in cline else (";" if ";" in cline else ",")
     names = []
     for tok in cline.strip().strip(sep).split(sep):
-        tok = tok.strip().lower()
-        name = next((v for k, v in known.items() if tok.startswith(k)), None)
-        if name is None or name in names:
-            return None
+        raw = tok.strip()
+        base = re.sub(r"\s*\[.*?\]", "", raw).strip().lower()
+        name = TEMP_COL if base.startswith("temp") else known.get(base, raw)
+        while name in names:
+            name += "'"
         names.append(name)
     return names
+
+
+def _legacy_meta(b: dict) -> dict:
+    """Extra information of an old LabVIEW block: field unit from the unit line and values of the
+    comment line of an evaluated export (``,90000.00Hz _j=25.0e6_0.00°_2.0K,...``)."""
+    info: dict = {}
+    for x in b.get("xlines", []):
+        first = x.split(",")[0].strip()
+        if re.fullmatch(r"T|mT|Oe|G", first) and "field_unit" not in info:
+            info["field_unit"] = first
+            continue
+        tok = x.strip().split(",")
+        if len(tok) >= 16 and re.match(r"[A-Za-z]", tok[0]) and "I_A" not in info:
+            try:        # settings line: offsets once in Ohm (12, 13) and once in V (14, 15) -> I = U / R
+                r_re, r_im, u_re, u_im = (float(tok[k]) for k in (12, 13, 14, 15))
+                i_re, i_im = u_re / r_re, u_im / r_im
+                if i_re > 0 and abs(i_re - i_im) <= 0.02 * i_re:
+                    info["I_A"] = i_re
+            except (ValueError, ZeroDivisionError):
+                pass
+        m = re.search(rf"Hz\s*_j=\s*({_NUM})_({_NUM})\D*_({_NUM})K", x)
+        if m and "j" not in info:
+            info["j"], info["angle"], info["T_K"] = (float(m.group(k)) for k in (1, 2, 3))
+    return info
 
 
 def parse_data_lines(lines: list, names: list | None = None) -> pd.DataFrame:
@@ -389,14 +417,15 @@ def read_segments(path: Path, delay: bool = False, log=print) -> list:
         lines = f.readlines()
 
     blocks = []
-    cur = {"hline": None, "cline": None, "lines": [], "start": None, "reason": "start of file"}
+    cur = {"hline": None, "cline": None, "xlines": [], "lines": [], "start": None, "reason": "start of file"}
     for no, line in enumerate(lines, 1):
         if not line.strip():
             continue
         if is_text_line(line):
             if cur["lines"]:
                 blocks.append(cur)
-                cur = {"hline": None, "cline": None, "lines": [], "start": None, "reason": "header line repeated"}
+                cur = {"hline": None, "cline": None, "xlines": [], "lines": [], "start": None,
+                       "reason": "header line repeated"}
             if "_Harm_" in line or "I=" in line:
                 cur["hline"] = line
             elif re.match(r"\s*Feld\b", line, re.I):
@@ -404,6 +433,8 @@ def read_segments(path: Path, delay: bool = False, log=print) -> list:
                 if re.search(r"_(a?sym|asym)\b|ausgewertet", line, re.I):
                     raise ValueError("This file is an already evaluated export (sym/antisym columns), not raw "
                                      "data – load the raw file instead.")
+            elif cur["cline"]:          # unit line / comment line after the column names
+                cur["xlines"].append(line)
             continue
         if cur["start"] is None:
             cur["start"] = no
@@ -421,9 +452,18 @@ def read_segments(path: Path, delay: bool = False, log=print) -> list:
         df = parse_data_lines(b["lines"], names)
         if df.empty:
             continue
-        if names:       # old LabVIEW file: frequency and angle only in the header line
+        if names:       # old LabVIEW file: values are resistances [Ohm], no current in the header
+            lm = _legacy_meta(b)
+            hd = {**hd, **{k: v for k, v in lm.items() if k in ("j", "angle") and hd.get(k) is None}}
             if ANGLE_COL not in df.columns and hd.get("angle") is not None:
                 df[ANGLE_COL] = hd["angle"]
+            if TEMP_COL not in df.columns and lm.get("T_K") is not None:
+                df[TEMP_COL] = lm["T_K"]
+            df[FIELD_COL] *= {"T": OE_PER_T, "mT": 10.0}.get(lm.get("field_unit"), 1.0)
+            hd["resistance"] = True   # values are already R = V / I in Ohm (assumed)
+            if lm.get("I_A"):         # current from the offsets of the settings line (Ohm and V)
+                hd["I"] = lm["I_A"]
+                hd["I_derived"] = True
         t = df[TIME_COL].to_numpy(float)
         dt = np.diff(t)
         cuts = list(np.flatnonzero(dt < 0) + 1)
@@ -437,7 +477,7 @@ def read_segments(path: Path, delay: bool = False, log=print) -> list:
             pdt = np.diff(part[TIME_COL].to_numpy(float))
             big = pdt[pdt > gap]
             segs.append({
-                "header": parse_header_line(hline), "df": part,
+                "header": hd, "df": part,
                 "start": b["start"] + bounds[k] if k else b["start"],
                 "reason": b["reason"] if k == 0 else "time stamp jumps back",
                 "gap_note": f"{big.size} time gap(s) up to {big.max():.0f} s" if big.size else None,
@@ -744,6 +784,12 @@ def symmetrize_steps(down: pd.DataFrame, up: pd.DataFrame, cols: list) -> pd.Dat
 # ============================================================
 def unit_scale(res: FileResult, quantity: str):
     """Factor from volt to the requested quantity."""
+    if res.resistive:       # columns are already resistance: no division by a current
+        if quantity == "rho":
+            if not res.rho_factor:
+                raise ValueError("no sample dimensions – rho cannot be calculated")
+            return res.rho_factor * RHO_OHM_M_TO_UOHM_CM, "µΩ cm"
+        return 1.0, "Ω"
     if quantity == "V":
         return 1.0, "V"
     if not res.current_A:
@@ -1525,7 +1571,7 @@ def _fallback_current(header: dict, s: Settings, log) -> dict:
     """Header without ``I=`` (old LabVIEW files): I = j·w·t from the current density of the header and
     the sample cross-section, otherwise U / R if both are in the header. Without either, no current
     is known (voltage only)."""
-    if header.get("I"):
+    if header.get("I") or header.get("resistance"):
         return header
     j = header.get("j")
     if j and s.w_um > 0 and s.t_um > 0:
@@ -1539,6 +1585,9 @@ def _fallback_current(header: dict, s: Settings, log) -> dict:
 
 def process_df(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=print, note=None):
     header = _fallback_current(header, s, log)
+    if header.get("resistance"):
+        log("  Old LabVIEW file: values taken as resistances (Ω, assumed from their size), "
+            "not divided by a current again; current unknown.")
     parts = []
     if "f_Hz" in header:
         parts.append(f"f = {header['f_Hz']:g} Hz")
@@ -1561,15 +1610,18 @@ def process_df(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=prin
 def process_rt(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=print, note=None) -> RTCurve:
     if RE1 not in df.columns:
         raise ValueError("R(T) file contains no ReZ 1f column.")
-    I, _, _ = determine_current(df, header, s.current_source)
+    resistive = bool(header.get("resistance"))
+    I = 1.0 if resistive else determine_current(df, header, s.current_source)[0]
     f_Hz, angle = frequency_of(header, df), column_mean(df, ANGLE_COL)
-    rt = make_rt(path, df[TEMP_COL], df[RE1] / I, f"measurement file, R = ReZ1f / I (I = {I:.4e} A)",
-                 B_oe=column_mean(df, FIELD_COL), angle=angle, current_A=I,
+    rt = make_rt(path, df[TEMP_COL], df[RE1] / I,
+                 "measurement file, values already resistance (assumed Ω)" if resistive
+                 else f"measurement file, R = ReZ1f / I (I = {I:.4e} A)",
+                 B_oe=column_mean(df, FIELD_COL), angle=angle, current_A=header.get("I") if resistive else I,
                  rho_factor=rho_factor_from(s), f_Hz=f_Hz,
                  signals={c: df[c].to_numpy(float) for c in VOLTAGE_COLS if c in df.columns},
                  orientation=getattr(s, "orientation", None))
-    j, j_src = current_density(I, header, s)
-    meta = base_meta(path, "R(T) curve", header, s, I, j, j_src, f_Hz, angle)
+    j, j_src = current_density(header.get("I") if resistive else I, header, s)
+    meta = base_meta(path, "R(T) curve", header, s, header.get("I") if resistive else I, j, j_src, f_Hz, angle)
     meta["Temperature [K]"] = f"{rt.T.min():.3f} … {rt.T.max():.3f}"
     meta["Magnetic field [T]"] = f"{(rt.B_oe or 0) / OE_PER_T:.4g} (mean)"
     meta["Resistance"] = "R = ReZ 1st Harm / I"
@@ -1601,16 +1653,23 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
     if not volt_cols:
         raise ValueError("No harmonic columns found in the file.")
 
+    resistive = bool(header.get("resistance"))
     try:
-        current, I_hdr, I_meas = determine_current(df, header, s.current_source)
-        log(f"  Current: {current:.4e} A ({'header' if s.current_source == 'header' else 'measured'})")
+        if resistive:
+            if not header.get("I"):
+                raise ValueError("Values are already resistance (old LabVIEW file), current unknown.")
+            current, I_hdr, I_meas = header["I"], header["I"], None
+            log(f"  Current: {current:.4e} A (from the offsets in the settings line; values are already Ω)")
+        else:
+            current, I_hdr, I_meas = determine_current(df, header, s.current_source)
+            log(f"  Current: {current:.4e} A ({'header' if s.current_source == 'header' else 'measured'})")
         if I_hdr and I_meas:
             dev = abs(I_meas - I_hdr) / I_hdr
             if dev > 0.05:
                 log(f"  WARNING: measured current ({I_meas:.4e} A) deviates by {dev:.0%} from the header "
                     f"(RMS vs. amplitude?)")
     except ValueError as e:
-        if s.mode == "rho":
+        if s.mode == "rho" and not resistive:
             raise
         current = None
         log(f"  WARNING: {e} R, rho, heating and current scaling are not possible for this file.")
@@ -1619,13 +1678,13 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
     if s.mode == "rho":
         if factor is None:
             raise ValueError("Sample dimensions missing for rho.")
-        df, cols = to_resistivity(df, current, factor)
+        df, cols = to_resistivity(df, 1.0 if resistive else current, factor)
         unit = "µΩ cm"
         suffix = f"rho_{s.geometry}_uOhmcm"
     else:
         cols = volt_cols
-        unit = "V"
-        suffix = "V"
+        unit = "Ω" if resistive else "V"
+        suffix = "R" if resistive else "V"
 
     down, up, notes = split_loop(df, s.field_step, s.min_points)
     for n in notes:
@@ -1679,7 +1738,7 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
         down_raw=down[keep].copy(), up_raw=up[keep].copy(), csv_path=csv_path,
         current_A=current, T_K=T_K, f_Hz=f_Hz, angle=angle, field_step=s.field_step,
         geometry=s.geometry, rho_factor=factor, meta=meta, j_Am2=j, is_steps=steps,
-        orientation=s.orientation,
+        orientation=s.orientation, resistive=resistive,
     )
 
 
