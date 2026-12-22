@@ -13,6 +13,9 @@ from evalprog.core.ellipsometry import (Setup, Substrate, find_fringes, fit_to_r
                                         make_baseline, psi_delta, reference_correction)
 
 from .ellipsometry_layers import LayerModelPanel
+from evalprog.db.evaluated import step
+from evalprog.db.store import Curve
+
 from .common import ComparisonPanel, debounced, flush_debounced, pair
 from .widgets import (PlotWidget, combo, group, hbox, info_label, ispin, open_files, save_file,
                       scroll_panel, show_error, spin)
@@ -159,6 +162,8 @@ class EllipsometryTab(QWidget):
         self.views.addTab(self.cmp, "Comparison")
         self.layer_panel = LayerModelPanel(self)
         self.db = self.layer_panel.db           # same name as in every other tab (loading.py, open from DB)
+        self.db.host = self
+        self.cmp.connect_db(self.db, lambda path: (path, None))
         self.views.addTab(self.layer_panel, "Layer model")
         split = QSplitter(Qt.Horizontal)
         split.addWidget(panel)
@@ -206,6 +211,31 @@ class EllipsometryTab(QWidget):
             except Exception as e:  # noqa: BLE001
                 show_error(self, "Load run", e, path=p)
 
+    def _run_steps(self, relative: bool) -> list:
+        """How Ψ and Δ were made from the lock-in signals (settings on the left)."""
+        s = self.setup()
+        out = [step("Ψ/Δ from the lock-in signals", wavelength_nm=self.sp_wl.value(), angle_deg=self.sp_ang.value(),
+                    PEM_deg=self.sp_d0.value(), rms=self.chk_rms.isChecked(),
+                    phase_f_2f_deg=[self.sp_pf.value(), self.sp_p2.value()],
+                    gain=[self.sp_gain.value(), self.sp_gr.value()],
+                    polariser_analyser_error_deg=[self.sp_perr.value(), self.sp_aerr.value()],
+                    delta_offset_deg=self.sp_doff.value())] if s is not None else []
+        if relative:
+            out.append(step("relative to the start", first_points=self.sp_nref.value()))
+        return out
+
+    def run_curves(self, d) -> list:
+        """Ψ(t) and Δ(t) of a run with the settings on the left, for the database."""
+        t = d.df["t"].to_numpy(float)
+        psi, delta, _ = psi_delta(d.df, self.setup())
+        rel = self.chk_rel.isChecked()
+        if rel:
+            psi, delta = reference_correction(psi, delta, self.sp_nref.value())
+            delta = np.degrees(np.unwrap(np.radians(delta)))
+        yl = ("Ψ − Ψ0 (°)", "Δ − Δ0 (°)") if rel else ("Ψ (°)", "Δ (°)")
+        return [Curve(n, t, np.asarray(y, float), "t (s)", lab, single=True, kind=lab, steps=self._run_steps(rel))
+                for n, y, lab in (("Psi(t)", psi, yl[0]), ("Delta(t)", delta, yl[1]))]
+
     def _cmp_curves(self, keys, param, right_sig):
         """One quantity of several runs against time or temperature."""
         what = self.cb_c_what.currentText()
@@ -226,7 +256,9 @@ class EllipsometryTab(QWidget):
                 y = np.asarray({"Ψ": psi, "Δ": delta}.get(what, s2p), float)
             path = path or d.path
             curves.append({"x": x, "y": y, "p": None, "err": None, "fit": None,
-                           "parts": {"file": d.name}, "name": d.name})
+                           "parts": {"file": d.name}, "name": d.name,
+                           "steps": [] if what.startswith("I") else
+                           self._run_steps(rel and not what.startswith("q"))})
         if not curves:
             raise ValueError("No run marked.")
         ylab = {"Ψ": "Ψ − Ψ0 (°)" if rel else "Ψ (°)", "Δ": "Δ − Δ0 (°)" if rel else "Δ (°)",

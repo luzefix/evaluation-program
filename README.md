@@ -490,11 +490,24 @@ are preferred) and can be corrected before *Save to database*. Results, the raw-
 path, the settings and the curves (scan, R(T), profile) are stored in a local SQLite file
 (`~/.evaluation_program/evalprog.sqlite`, changeable in the Database tab).
 Samples have a type (thin film, bulk crystal, lamella, ...); film fields are optional.
-With *save automatically after each evaluation / export* (on by default) every fit or
-analysis is stored without clicking, re-evaluating a file replaces its entry, and every
+An evaluation is stored **only when *Save to database* is pressed**, never by moving a slider
+or changing a parameter. *Save automatically after each evaluation / export* can be switched on
+per method (off by default). Re-evaluating and saving a file replaces its entry, and every
 file exported from a tab (CSV, corrected scan, figures, R(H) output) is recorded with
 its path. The R(H) tab stores one entry per field sweep (sym/antisym of all signals,
 Hall and heating results).
+
+Each saved evaluation holds its results, the evaluated curves and the **analysis steps** with
+their parameters (background, normal Hall subtraction, geometry, fits, ...). In the lists and
+drop-down menus of every method a measurement is marked: green check = saved, orange pencil =
+changed since it was saved, grey ring = saved by an older version without analysis steps. The
+tool tip lists the steps.
+
+**Comparison → *Use evaluated data (saved in the database)*** shows exactly the saved evaluated
+curves, nothing is evaluated again, so the files need not be loaded. Loaded files without a saved
+evaluation are listed as *not saved yet*. If the compared curves went through different steps, a
+warning names the difference. Heat capacity, IV, TEM and EBSD have a Comparison of saved
+evaluations only.
 
 The **Database** tab lists one row per measurement with every result and synthesis
 parameter (`syn: ...`) as a column: sort by clicking a header, filter by technique,

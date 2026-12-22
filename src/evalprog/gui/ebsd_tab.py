@@ -19,9 +19,11 @@ from evalprog.core.ebsd import analysis as A
 from evalprog.core.ebsd import ipf as I
 from evalprog.core.ebsd import load_ebsd
 from evalprog.core.export import now, save_canvas, write_frame
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
-from .common import ExportGroup, FileListGroup, LatestRunner, LogPanel, analysis_layout, remember
+from .common import (ExportGroup, FileListGroup, LatestRunner, LogPanel, analysis_layout, evaluated_comparison,
+                     remember)
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin, open_files,
                       scroll_panel, show_error, spin)
@@ -151,6 +153,8 @@ class EBSDTab(QWidget):
         self.plot_q = PlotWidget(figsize=(8, 5))
         self.ax_q = self.plot_q.figure.add_subplot(111)
         self.tabs.addTab(self.plot_q, "Quality")
+        self.cmp = evaluated_comparison(self.log, self.export.dpi, "ebsd_comparison")
+        self.tabs.addTab(self.cmp, "Comparison")
         self.tabs.currentChanged.connect(lambda *_: self._draw_visible())
 
         top = QSplitter(Qt.Vertical)
@@ -159,6 +163,7 @@ class EBSDTab(QWidget):
         top.addWidget(self.table)
         top.setSizes([700, 240])
         analysis_layout(self, panel, top, self.log_box)
+        self.db.marks.add(self.list, lambda r, _k, _t: (self.maps[r].path, None) if r < len(self.maps) else None)
         remember("ebsd", {"ci": self.sp_ci, "mad": self.sp_mad, "thr": self.sp_thr, "min": self.sp_min,
                           "edge": self.chk_edge, "bmin": self.sp_bmin, "pfs": self.sp_pfs, "map": self.cb_map})
 
@@ -557,7 +562,7 @@ class EBSDTab(QWidget):
 
     def _current_figure(self):
         w = self.tabs.currentWidget()
-        return w.figure if isinstance(w, PlotWidget) else self.plot.figure
+        return w.figure if isinstance(w, PlotWidget) or w is self.cmp else self.plot.figure
 
     def db_record(self) -> Measurement:
         if self.result is None:
@@ -569,15 +574,18 @@ class EBSDTab(QWidget):
                 res.append(Result(k, v, None, u))
             elif np.isfinite(v):
                 res.append(Result(k, float(v), None, u))
-        curves = []
-        ok = r.grains["counted"]
-        if ok.any():
+        curves, st = [], r.settings
+        steps = [step("point selection", min_CI=st.min_ci, max_MAD_deg=st.max_mad, phase=r.stats["phase"][0]),
+                 step("grains", threshold_deg=st.threshold, min_points=st.min_points, exclude_edge=st.exclude_edge)]
+        if r.grains["counted"].any():
             edges, h = A.size_histogram(r)
             curves.append(Curve("grain size distribution", 0.5 * (edges[1:] + edges[:-1]), h, "ECD (µm)",
-                                "number of grains", single=True))
+                                "number of grains", single=True, kind="grain size distribution", main=True,
+                                steps=steps))
         c, meas, rnd = r.mis_hist
-        curves.append(Curve("misorientation distribution", c, meas, "angle (°)", "density (1/°)", single=True))
-        st = r.settings
+        curves.append(Curve("misorientation distribution", c, meas, "angle (°)", "density (1/°)", single=True,
+                            kind="misorientation distribution",
+                            steps=steps + [step("boundaries", min_angle_deg=st.boundary_min)]))
         settings = {"format": m.fmt, "step_um": m.step, "threshold_deg": st.threshold, "min_points": st.min_points,
                     "exclude_edge": st.exclude_edge, "min_ci": st.min_ci, "max_mad": st.max_mad,
                     "phase": r.stats["phase"][0], "laue": r.laue}

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QCheckBox, QProgressBar, QPushButton, QSplitter, Q
 
 from evalprog.core import noise as nz
 from evalprog.core.export import EXPORT_SIZE, save_canvas
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
 from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced,
@@ -154,8 +155,21 @@ class NoiseTab(QWidget):
             w.toggled.connect(self.cmp.replot)
         self.tabs.addTab(self.cmp, "Comparison")
         analysis_layout(self, panel, self.tabs, self.log_box)
+        self.db.marks.add(self.list, lambda r, _k, _t: (self.files[r].path, None) if r < len(self.files) else None)
         remember("noise", {"seg": self.sp_seg, "detrend": self.cb_detrend, "bins": self.sp_bins,
                            "white": self.chk_white, "line": self.sp_line})
+
+    def _cmp_file(self, i):
+        return (self.spectra[i].path, None) if 0 <= i < len(self.spectra) else None
+
+    def _data_steps(self) -> list:
+        """How the spectra were made from the time series (settings of group 3)."""
+        out = [step("power spectrum", segment_s=self.sp_seg.value(), detrend=self.cb_detrend.currentText())]
+        if self.chk_filter.isChecked():
+            out.append(step("lock-in filter correction"))
+        if self.chk_norm.isChecked():
+            out.append(step("normalised to the mean signal"))
+        return out + [step("log binning", bins=self.sp_bins.value())]
 
     def _cmp_curves(self, keys, param, right_sig):
         if not self.spectra:
@@ -172,7 +186,8 @@ class NoiseTab(QWidget):
             ft = self.fits.get(i, {}) if self.chk_c_fit.isChecked() else {}
             curves.append({"x": fb, "y": Sb, "err": eb if self.chk_c_err.isChecked() else None, "p": None,
                            "parts": parts, "name": f"{sp.label} [{sp.channel} {sp.signal}]",
-                           "fit": (ft["f_fit"], ft["S_fit"]) if ft.get("ok") else None})
+                           "fit": (ft["f_fit"], ft["S_fit"]) if ft.get("ok") else None,
+                           "steps": self._data_steps()})
             if np.isfinite(sp.bandwidth):
                 marks.append(sp.bandwidth)
         if not curves:
@@ -447,16 +462,24 @@ class NoiseTab(QWidget):
                 res.append(Result("rms", float(np.sqrt(value)) if value > 0 else float("nan"), None,
                                   "" if norm else "V", name if multi else ""))
         curves = []
-        for sp in self.spectra:
+        yl = "S (1/Hz)" if norm else "S (V²/Hz)"
+        for i, sp in enumerate(self.spectra):
             fb, Sb, _eb, _ = nz.log_bin(*nz.view(sp, norm, filt), self.sp_bins.value())
-            curves.append(Curve(f"PSD {sp.label}", fb, Sb, "f (Hz)", "S (1/Hz)" if norm else "S (V²/Hz)"))
+            n = f"PSD {sp.label}" + (f" #{i + 1}" if any(c.name == f"PSD {sp.label}" for c in curves) else "")
+            curves.append(Curve(n, fb, Sb, "f (Hz)", yl, kind=yl, part=sp.label if multi else "", main=True,
+                                axes="loglog", steps=self._data_steps()))
+            ft = self.fits.get(i, {})
+            if ft.get("ok"):
+                curves.append(Curve(f"1/f fit {n}", ft["f_fit"], ft["S_fit"], "f (Hz)", yl, fit_of=n))
+        steps = [step("1/f^α fit and band power", f_min_Hz=f1, f_max_Hz=f2, white_floor=self.chk_white.isChecked())]
         sp0 = self.spectra[0]
         settings = {"channel": sp0.channel, "signal": sp0.signal, "segment_s": self.sp_seg.value(),
                     "detrend": self.cb_detrend.currentText(), "band_Hz": [f1, f2], "normalised": norm,
                     "filter_corrected": filt, "bins": self.sp_bins.value(), "white_floor": self.chk_white.isChecked(),
                     "files": [str(sp.path) for sp in self.spectra]}
         return Measurement(sample="", technique="Noise", raw_path=str(sp0.path), label=str(sp0.channel),
-                           measured_at=file_date(sp0.path), settings=settings, results=res, curves=curves)
+                           measured_at=file_date(sp0.path), settings=settings, results=res, curves=curves,
+                           steps=steps)
 
     def save(self) -> list:
         flush_debounced(self)

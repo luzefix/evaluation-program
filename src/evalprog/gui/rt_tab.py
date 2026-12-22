@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QCheckBox, QPushButton, QSplitter, QTabWidget, QWi
 from evalprog.core.rt import analysis as rta
 from evalprog.core.rt.io import load_rt
 
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import now, save_canvas, safe_name, write_frame, write_origin
@@ -148,6 +149,7 @@ class RTTab(QWidget):
         self.tabs.addTab(self.fit_panel.table, "Fits")
         self.tabs.addTab(self.cmp, "Comparison")
         analysis_layout(self, panel, self.tabs, self.log_box)
+        self.db.marks.add(self.list, lambda _r, k, _t: self._cmp_file(k) if k is not None else None)
         self.last = None
         remember("rt", {"geom": self.cb_geom, "t": self.sp_t, "L": self.sp_L, "w": self.sp_w, "f": self.sp_f,
                         "unit": self.cb_unit, "win": self.sp_win, "rrr": self.sp_rrr_hi})
@@ -163,6 +165,11 @@ class RTTab(QWidget):
         if it is None:
             return None
         return output_dir(self.datasets[it.data(Qt.UserRole)[0]].path)
+
+    def _cmp_file(self, key):
+        di, ci = key
+        d = self.datasets[di]
+        return (d.path, d.channels[ci].name) if d is not None and ci < len(d.channels) else None
 
     def _refresh_cmp(self):
         items, names = [], []
@@ -212,7 +219,8 @@ class RTTab(QWidget):
                     der = (g, d1)
                 except ValueError:
                     pass
-            curves.append({"x": T[o], "y": y[o], "p": p, "parts": parts, "name": label, "der": der})
+            curves.append({"x": T[o], "y": y[o], "p": p, "parts": parts, "name": label, "der": der,
+                           "steps": self._data_steps(d, d.channels[ci], q, br)})
             first = first or d.path
             if right_sig:
                 cj = next((j for j, ch in enumerate(d.channels) if ch.name == right_sig), None)
@@ -579,7 +587,8 @@ class RTTab(QWidget):
         if self.marker is not None:
             vals["T_manual"] = self.marker
         self.analysed[(di, ci)] = {"values": vals, "mode": MODES[mode], "branch": self.cb_branch.currentText(),
-                                   "rho_unit": self.cb_unit.currentText()}
+                                   "rho_unit": self.cb_unit.currentText(),
+                                   "steps": self._analysis_steps(mode, rrr_v, rho300)}
         self.lbl_res.setText(txt)
         self.log(f"Analysis {label} ({MODES[mode]}, {self.cb_branch.currentText()}): "
                  + txt.replace("<br>", "; "))
@@ -587,6 +596,50 @@ class RTTab(QWidget):
         self.table.set_rows(self.results)
         self.redraw()
         self.db.auto()
+
+    # --------------------------------------------------------------- analysis steps
+    def _rho_step(self) -> dict:
+        g = self.geometry()
+        geo = dict(type="van der Pauw", f=g.vdp_f) if g.kind == "vdp" else \
+            dict(type="Hall bar", L_um=g.length_um, w_um=g.width_um)
+        return step("resistivity", **geo, t_nm=g.thickness_nm)
+
+    @staticmethod
+    def _delay_steps(d) -> list:
+        fd = (d.meta or {}).get("filter_delay")
+        return [step("lock-in delay correction", settings=str(fd))] if fd else []
+
+    def _data_steps(self, d, ch, qty: int, branch: str) -> list:
+        """What :meth:`_curve` does to a channel for this quantity and branch."""
+        out = self._delay_steps(d)
+        if ch.kind == "R" and ch.unit == "Ohm" and self.geometry().kind != "none":
+            if qty == 1:
+                out.append(self._rho_step())
+            elif qty == 2:
+                g = self.geometry()
+                out.append(step("sheet resistance", factor=g.sheet_factor()))
+        if qty == 3:
+            out.append(step("normalised", T_K=self.sp_rrr_hi.value()))
+        if branch != "all":
+            out.append(step("branch", branch=branch))
+        return out
+
+    def _analysis_steps(self, mode: int, rrr_v: float, rho300: float) -> list:
+        """The evaluation of the highlighted curve with the settings used for it."""
+        p = dict(branch=self.cb_branch.currentText(), quantity=self.cb_qty.currentText(),
+                 derivative_window_K=self.sp_win.value(), T_min_K=self.sp_tmin.value() or None,
+                 T_max_K=self.sp_tmax.value() or None)
+        if mode == 0:
+            p.update(onset_percent=self.sp_on.value(), low_percent=self.sp_low.value(),
+                     zero_percent=self.sp_zero.value())
+        out = [step(MODES[mode], **p)]
+        if np.isfinite(rrr_v):
+            out.append(step("RRR", T_high_K=self.sp_rrr_hi.value()))
+        if np.isfinite(rho300):
+            out.append(self._rho_step())
+        if self.marker is not None:
+            out.append(step("manual marker", T_K=self.marker))
+        return out
 
     # --------------------------------------------------------------- export
     def _base(self):
@@ -654,16 +707,44 @@ class RTTab(QWidget):
             settings["f_Hz"] = float(hdr["f_Hz"])
         if d.field_oe is not None and np.isfinite(d.field_oe).any():
             settings["B_T"] = round(float(np.nanmean(d.field_oe)) / 1e4, 4)
-        curves = [Curve(f"{ch.kind} ({ch.unit})", d.temperature, ch.values, "T (K)", f"{ch.kind} ({ch.unit})")]
+        par = {"B": (self._field_T(d), "T")} if self._field_T(d) is not None else {}
+        if getattr(d, "current_A", None):
+            par["I"] = (d.current_A * 1e6, "µA")
+        data = f"{ch.kind} ({ch.unit})"
+        curves = [Curve(data, d.temperature, ch.values, "T (K)", data, kind=data, params=par,
+                        steps=self._delay_steps(d))]
         if ch.kind == "R" and ch.unit == "Ohm" and g.kind != "none":
             try:
                 curves.append(Curve(f"rho ({self.cb_unit.currentText()})", d.temperature,
                                     rta.resistivity(ch.values, g, self.cb_unit.currentText()), "T (K)",
-                                    f"ρ ({self.cb_unit.currentText()})"))
+                                    f"ρ ({self.cb_unit.currentText()})", kind=f"ρ ({self.cb_unit.currentText()})",
+                                    params=par, steps=self._delay_steps(d) + [self._rho_step()]))
             except ValueError:
                 pass
-        curves += self.fit_panel.db_curves((di, ci))
-        return Measurement(sample="", technique="R(T)", raw_path=str(d.path), label=ch.name,
+        # the curve as it was evaluated, if it is not one of the two above (one branch, R_sheet, normalised)
+        br, q = (a["branch"] if a else self.cb_branch.currentText()), self.cb_qty.currentIndex()
+        try:
+            c = self._curve(di, ci, br, q) if br != "all" or q > 1 else None
+        except (ValueError, ZeroDivisionError):      # geometry incomplete
+            c = None
+        if c is not None and c[0].size:
+            qn = QUANTITIES[q].split(" (")[0] if ch.kind == "R" else ch.kind
+            curves.append(Curve(f"evaluated {qn} {br} ({c[3]})", c[0], c[1], "T (K)", f"{qn} ({c[3]})",
+                                kind=f"{qn} ({c[3]})", params=par, steps=self._data_steps(d, ch, q, br)))
+        main = curves[-1]
+        main.main = True
+        fits = self.fit_panel.db_curves((di, ci))
+        for k in fits:
+            # a fit belongs to the curve with its unit (R or ρ)
+            unit = k.y_label.rsplit("(", 1)[-1].rstrip(")")
+            k.fit_of = next((c.name for c in [main] + curves if c.y_label.endswith(f"({unit})")), "")
+            k.kind = "" if k.fit_of else k.name
+        curves += fits
+        steps = list(a["steps"]) if a and a.get("steps") else []
+        for f in self.fit_panel.fits_for((di, ci)):
+            steps.append(step("fit", name=f.label, model=f.formula, T_min_K=f.t_min, T_max_K=f.t_max,
+                              quantity=f.meta.get("quantity"), branch=f.meta.get("branch")))
+        return Measurement(steps=steps, sample="", technique="R(T)", raw_path=str(d.path), label=ch.name,
                            measured_at=file_date(d.path), settings=settings, results=res, curves=curves)
 
     def on_save_results(self):

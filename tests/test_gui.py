@@ -400,6 +400,9 @@ def test_database(window, tmp_path):
     assert any(f[1].endswith("CIO9_xrd_results_v2.csv") for f in db.files(mid))
     assert db.get_sample("CIO9")["series"] == "CIO"
     tab.on_fit_film()
+    assert not tab.db._timer.isActive()      # saved only with the button ...
+    tab.db.chk_auto.setChecked(True)         # ... unless automatic saving is switched on
+    tab.on_fit_film()
     assert tab.db._timer.isActive()
     tab.db._timer.stop()
     # elabFTW dialog and the results that would be appended

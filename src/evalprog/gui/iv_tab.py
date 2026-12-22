@@ -20,9 +20,10 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QPlainTextEdit, QPushButt
 from evalprog.core.export import save_canvas, write_origin
 from evalprog.core.iv import analysis as an
 from evalprog.core.iv import io as ivio
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
-from .common import (FileListGroup, ExportGroup, LogPanel, analysis_layout, debounced, flush_debounced, output_dir,
+from .common import (FileListGroup, ExportGroup, LogPanel, analysis_layout, debounced, evaluated_comparison, flush_debounced, output_dir,
                      remember)
 from .db_widgets import SaveToDB
 from .widgets import PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin, open_files, scroll_panel, \
@@ -133,7 +134,8 @@ class IVTab(QWidget):
         self.export = ExportGroup(lambda: output_dir(self.runs[0].path) if self.runs else None,
                                   [self.btn_save, self.btn_rt])
         lay.addWidget(self.export.group)
-        self.db = SaveToDB("IV", self.db_record, self, figure=lambda: self.pl_curves.figure,
+        self.db = SaveToDB("IV", self.db_record, self, figure=lambda: (self.cmp if self.tabs.currentWidget() is self.cmp
+                                                                else self.pl_curves).figure,
                            title=lambda: f"IV: {self.current_run().name}" if self.current_run() else "IV")
         lay.addWidget(self.db.group)
         self.lbl_info = info_label("")
@@ -173,8 +175,12 @@ class IVTab(QWidget):
         self.table_w = ResultsTable(["File", "kind", "T (K)", "µ0H (T)", "R (Ω)", "Ic+ (mA)", "Ic− (mA)",
                                      "ΔIc (mA)", "η (%)", "n+", "n−", "Note"])
         self.tabs.addTab(self.table_w, "Results")
+        self.cmp = evaluated_comparison(self.log, self.export.dpi, "iv_comparison", {"T": "temperature", "H": "field"})
+        self.tabs.addTab(self.cmp, "Comparison")
         self.tabs.currentChanged.connect(lambda *_: self._draw_later())
         analysis_layout(self, panel, self.tabs, self.log_box)
+        self.db.marks.add(self.list, lambda r, _k, _t: (self.runs[r].key, self._db_label(self.runs[r]))
+                          if r < len(self.runs) else None)
         remember("iv", {"vcrit": self.sp_vcrit, "tol": self.sp_tol, "smooth": self.sp_smooth, "scan": self.chk_scan,
                         "odd": self.chk_odd, "rlo": self.sp_rlo, "rhi": self.sp_rhi, "nlo": self.sp_nlo,
                         "nhi": self.sp_nhi, "gmax": self.sp_gmax})
@@ -680,13 +686,17 @@ class IVTab(QWidget):
             show_error(self, "R(T)", exc)
 
     # ------------------------------------------------------------------ database
+    @staticmethod
+    def _db_label(r) -> str:
+        return f"{r.T_set:g} K {r.H_set:+g} T"
+
     def db_record(self) -> Measurement:
         r = self.current_run()
         if r is None:
             raise ValueError("Load an IV file first.")
         s = self._settings()
         n = self.run_numbers(r)
-        label = f"{r.T_set:g} K {r.H_set:+g} T"
+        label = self._db_label(r)
         res = []
         for key, unit in (("R", "Ohm"), ("Ic_plus", "A"), ("Ic_minus", "A"), ("dIc", "A"), ("eta", ""),
                           ("n_plus", ""), ("n_minus", "")):
@@ -699,15 +709,27 @@ class IVTab(QWidget):
         I, V = r.col(an.pick_current(r)), r.col(an.pick_voltage(r, s["vcol"]))
         k = min(len(I), len(V))
         if k:
-            curves.append(Curve("V(I)", I[:k], V[:k], "I (A)", "V (V)"))
+            par = {k_: (float(v), u) for k_, v, u in (("T", r.T_set, "K"), ("H", r.H_set, "T")) if np.isfinite(v)}
+            curves.append(Curve("V(I)", I[:k], V[:k], "I (A)", "V (V)", kind="V(I)", main=True, params=par,
+                                steps=[step("voltage", column=s["vcol"])]))
         t = self.table
         if t and len(t.get("T", [])):
             m = np.abs(t["T"] - r.T_set) <= s["tol"]
             if m.sum() > 1:
-                curves.append(Curve("eta(H)", t["H"][m], t["eta"][m] * 100, "µ0H (T)", "η (%)"))
+                curves.append(Curve("eta(H)", t["H"][m], t["eta"][m] * 100, "µ0H (T)", "η (%)",
+                                    kind="diode efficiency η(H)", main=not curves,
+                                    params={"T": (float(r.T_set), "K")} if np.isfinite(r.T_set) else {},
+                                    steps=[step("critical current", V_crit_uV=s["vcrit"] * 1e6, column=s["vcol"]),
+                                           step("grouped by temperature", tolerance_K=s["tol"])]))
+        mA = lambda w: [round(x * 1e3, 9) for x in w]
+        steps = [step("resistance", branches=self.cb_mode.currentText(), window_mA=mA(s["rwin"]),
+                      odd_part=self.chk_odd.isChecked())] if r.kind in ("iv", "dc_nr") else []
+        if r.kind == "iv":
+            steps += [step("critical current", V_crit_uV=s["vcrit"] * 1e6, column=s["vcol"]),
+                      step("n value", window_mA=mA(s["nwin"]))]
         settings = {"kind": r.kind, "T": r.T_set, "H": r.H_set, "V_crit_uV": s["vcrit"] * 1e6,
                     "voltage_column": s["vcol"], "branches": self.cb_mode.currentText(),
                     "voltmeter": r.voltmeter, "file": str(r.path), "group": r.group, "sample": r.sample}
         return Measurement(sample="", technique="IV", raw_path=r.key, label=label,
                            measured_at=str(r.attrs.get("started") or "") or None, settings=settings, results=res,
-                           curves=curves)
+                           curves=curves, steps=steps)

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 from evalprog.core import export as ex
 from evalprog.core import xrr
 from evalprog.core.xrd import io as xio
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
 from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced, pair, remember
@@ -258,6 +259,8 @@ class XRRTab(QWidget):
         self.tabs.addTab(self.cmp, "Comparison")
         self.tabs.currentChanged.connect(lambda *_: self.redraw())
         analysis_layout(self, panel, self.tabs, self.log_box)
+        self.db.marks.add(self.files.list, lambda r, _k, _t: (self.scans[r].path, None)
+                          if r < len(self.scans) else None)
         remember("xrr", {"lo": self.sp_lo, "hi": self.sp_hi, "sample": self.sp_sample, "beam": self.sp_beam,
                          "method": self.cb_method, "gen": self.sp_gen, "weight": self.cb_weight,
                          "w_edge": self.sp_w_edge, "w_fac": self.sp_w_fac, "w_from": self.sp_w_from})
@@ -910,7 +913,20 @@ class XRRTab(QWidget):
                     "thickness_fluctuation": bool(self.model.use_sigma_d),
                     "free": sorted(self.free), "method": self.cb_method.currentText(), **self._weighting()}
         q = xrr.q_of(s.two_theta, self.model.wavelength)
-        curves = [Curve("data", q, s.intensity.astype(float), "q (1/A)", "I (counts)", single=True),
-                  Curve("model", q, self.model.intensity(s.two_theta), "q (1/A)", "I (counts)", single=True)]
+        curves = [Curve("data", q, s.intensity.astype(float), "q (1/A)", "I (counts)", single=True,
+                        kind="XRR data", main=True, axes="logy"),
+                  Curve("model", q, self.model.intensity(s.two_theta), "q (1/A)", "I (counts)", single=True,
+                        fit_of="data")]
+        steps = [step("footprint", sample_mm=self.sp_sample.value(), beam_mm=self.sp_beam.value()),
+                 step("layer model", layers=[f"{L.name} ({L.formula})" for L in self.model.layers],
+                      thickness_spread=bool(self.model.use_sigma_d)),
+                 step("fit", method=self.cb_method.currentText(), two_theta_min=lo, two_theta_max=hi,
+                      free=sorted(self.free), **self._weighting())]
+        if self.kiessig:
+            steps.append(step("Kiessig fringes"))
         return Measurement(sample="", technique="XRR", raw_path=str(s.path), measured_at=file_date(s.path),
-                           settings=settings, results=res, curves=curves)
+                           settings=settings, results=res, curves=curves, steps=steps)
+
+    def _cmp_file(self, key):
+        s = next((s for s in self.scans if id(s) == key), None)
+        return (s.path, None) if s is not None and s.path else None

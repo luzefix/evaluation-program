@@ -19,7 +19,8 @@ from evalprog import materials
 from evalprog.core.rsm import analysis as ra
 from evalprog.core.xrd import io as xio
 
-from evalprog.db.store import Measurement, Result
+from evalprog.db.evaluated import step
+from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import MAP_SIZE, now, save_canvas, write_frame
 
@@ -158,6 +159,8 @@ class RSMTab(QWidget):
             w.toggled.connect(self.cmp.replot)
         self.tabs.addTab(self.cmp, "Comparison")
         analysis_layout(self, panel, self.tabs, self.log_box)
+        self.db.marks.add(self.list, lambda r, _k, _t: (self.entries[r]["path"], None)
+                          if r < len(self.entries) else None)
         remember("rsm", {"scale": self.cb_scale, "smooth": self.cb_smooth, "cmap": self.cb_cmap,
                          "sub": self.cb_sub, "orient": self.cb_orient, "phase": self.cb_phase,
                          "weight": self.cb_weight})
@@ -166,6 +169,31 @@ class RSMTab(QWidget):
     # ------------------------------------------------------------- comparison
     def _cmp_items(self):
         self.cmp.set_items([(id(e), e["path"].name) for e in self.entries])
+
+    def _cmp_file(self, key):
+        e = next((e for e in self.entries if id(e) == key), None)
+        return (e["path"], None) if e is not None else None
+
+    @staticmethod
+    def _profile(rsm, along: str):
+        """Mean intensity of the whole map over ``along`` = 'Qz' / 'Qx' (300 bins)."""
+        qx, qz = rsm.q()
+        q = (qz if along == "Qz" else qx).ravel()
+        inten = np.asarray(rsm.intensity, float).ravel()
+        ok = np.isfinite(q) & np.isfinite(inten)
+        edges = np.linspace(q[ok].min(), q[ok].max(), 301)
+        s, _ = np.histogram(q[ok], edges, weights=inten[ok])
+        n, _ = np.histogram(q[ok], edges)
+        x = 0.5 * (edges[1:] + edges[:-1])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            y = s / n
+        good = n > 0
+        return x[good], y[good]
+
+    @staticmethod
+    def _offset_steps(offset) -> list:
+        return [] if offset is None else [step("offset correction (substrate peak)", d2theta_deg=offset.d_two_theta,
+                                               domega_deg=offset.d_omega)]
 
     def _cmp_curves(self, keys, param, right_sig):
         """Q profiles or cuts of several maps (each with its own offset correction)."""
@@ -184,24 +212,14 @@ class RSMTab(QWidget):
                 (qx, yx, _), (qz, yz, _) = ra.line_cuts(rsm, e["peaks"][0]["peak"])
                 x, y = (qz, yz) if along == "Qz" else (qx, yx)
             else:
-                qx, qz = rsm.q()
-                q = (qz if along == "Qz" else qx).ravel()
-                inten = np.asarray(rsm.intensity, float).ravel()
-                ok = np.isfinite(q) & np.isfinite(inten)
-                edges = np.linspace(q[ok].min(), q[ok].max(), 301)
-                s, _ = np.histogram(q[ok], edges, weights=inten[ok])
-                n, _ = np.histogram(q[ok], edges)
-                x = 0.5 * (edges[1:] + edges[:-1])
-                with np.errstate(invalid="ignore", divide="ignore"):
-                    y = s / n
-                good = n > 0
-                x, y = x[good], y[good]
+                x, y = self._profile(rsm, along)
             y = np.asarray(y, float)
             if self.chk_c_norm.isChecked() and np.nanmax(y) > 0:
                 y = y / np.nanmax(y)
             path = path or e["path"]
             curves.append({"x": np.asarray(x, float), "y": np.clip(y, 1e-6, None) if self.chk_c_log.isChecked()
-                           else y, "p": None, "err": None, "fit": None, "parts": {"file": name}, "name": name})
+                           else y, "p": None, "err": None, "fit": None, "parts": {"file": name}, "name": name,
+                           "steps": self._offset_steps(e["offset"])})
         if not curves:
             raise ValueError("No map marked" + (" (" + "; ".join(skipped) + ")" if skipped else "."))
         return {"curves": curves, "xlabel": f"{along} (1/Å)",
@@ -604,8 +622,28 @@ class RSMTab(QWidget):
                 res.append(Result(key, mean, sig, unit, phase))
         settings = {"substrate": self.substrate().label, "direction": self.direction(),
                     "hkl_substrate": str(self._hkl_sub()), "weighting": self.cb_weight.currentText()}
+        off = self._offset_steps(self.offset)
+        curves = []
+        for i, p in enumerate(self.peaks):
+            lab = f"{p['phase']} {p['hkl_label']}"
+            (qx, yx, mx), (qz, yz, mz) = ra.line_cuts(self.rsm, p["peak"])
+            for ax_, q, y, m in (("Qz", qz, yz, mz), ("Qx", qx, yx, mx)):
+                n = f"{ax_} cut {lab}" + (f" #{i + 1}" if any(c.name == f"{ax_} cut {lab}" for c in curves) else "")
+                curves.append(Curve(n, q, y, f"{ax_} (1/Å)", "Intensity (counts)", kind=f"{ax_} cut through the film peak",
+                                    part=lab, main=ax_ == "Qz" and i == 0, axes="logy", steps=off))
+                curves.append(Curve(f"fit {n}", q, m, f"{ax_} (1/Å)", "Intensity (counts)", fit_of=n))
+        for ax_ in ("Qz", "Qx"):
+            x, y = self._profile(self.rsm, ax_)
+            curves.append(Curve(f"{ax_} profile", x, y, f"{ax_} (1/Å)", "Intensity (counts)",
+                                kind=f"{ax_} profile (whole map)", axes="logy", steps=off))
+        steps = []
+        if self.offset is not None:
+            steps.append(step("substrate peak", substrate=self.substrate().label, hkl=list(self._hkl_sub()),
+                              direction=str(self.direction())))
+        for p in self.peaks:
+            steps.append(step("film peak fit", peak=f"{p['phase']} {p['hkl_label']}", weighting=p["peak"].weighting))
         return Measurement(sample="", technique="RSM", raw_path=str(self.path), measured_at=file_date(self.path),
-                           settings=settings, results=res)
+                           settings=settings, results=res, curves=curves, steps=steps)
 
     def on_save(self):
         if self.rsm is None:

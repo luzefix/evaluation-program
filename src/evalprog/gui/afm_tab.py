@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QCheckBox, QPushButton, QSlider, QSplitter, QTabWi
 
 from evalprog.core import afm
 
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import AFM_SIZE, now, save_canvas, write_frame, write_origin
@@ -347,6 +348,7 @@ class AFMTab(QWidget):
         top.addWidget(self.table)
         top.setSizes([700, 220])
         analysis_layout(self, panel, top, self.log_box)
+        self.db.marks.add(self.list, lambda r, _k, _t: (self.images[r].path, None) if r < len(self.images) else None)
         remember("afm", {"bg": self.cb_bg, "rows": self.cb_rows, "zero": self.cb_zero, "cmap": self.cb_cmap,
                          "ref": self.sp_ref})
 
@@ -370,6 +372,32 @@ class AFMTab(QWidget):
         while len(self._cache) > 1 and sum(size(e) for e in self._cache.values()) > CACHE_BYTES:
             self._cache.popitem(last=False)
 
+    def _cmp_file(self, key):
+        f = next((f for f in self.images if id(f) == key), None)
+        return (f.path, None) if f is not None else None
+
+    @staticmethod
+    def _corr_steps(c) -> list:
+        """The corrections of group 2 as analysis steps, in the order they are applied."""
+        out = []
+        if c.scars:
+            out.append(step("scar removal", threshold=c.scar_threshold, max_length=c.scar_length))
+        if c.background != "none":
+            out.append(step("background", method=c.background,
+                            bow_order=c.terrace_bow if c.background.startswith("terraces") else None))
+        if c.rows != "none":
+            out.append(step("row alignment", method=c.rows))
+        if c.mask_features and (c.background != "none" or c.rows != "none"):
+            out.append(step("features excluded from the fits", sigma=c.mask_sigma))
+        if c.outliers:
+            out.append(step("outlier removal", sigma=c.outlier_sigma))
+        if c.smooth != "none":
+            out.append(step("smoothing", method=c.smooth, size_nm=c.smooth_nm))
+        if c.tilt_x_deg or c.tilt_y_deg:
+            out.append(step("manual tilt", x_deg=c.tilt_x_deg, y_deg=c.tilt_y_deg))
+        out.append(step("height zero", at=c.zero))
+        return out
+
     def _cmp_curves(self, keys, param, right_sig):
         """Histogram or PSD of the height channel of several images (corrections of group 2)."""
         what = self.cb_c_what.currentText()
@@ -390,7 +418,8 @@ class AFMTab(QWidget):
                 x = fx * 1e3
             name = Path(f.path).name
             curves.append({"x": np.asarray(x, float), "y": np.asarray(y, float), "p": None, "err": None,
-                           "fit": None, "parts": {"file": name, "channel": ch.label}, "name": name})
+                           "fit": None, "parts": {"file": name, "channel": ch.label}, "name": name,
+                           "steps": self._corr_steps(corr)})
         if not curves:
             raise ValueError("No image marked.")
         if what == "Height histogram":
@@ -1110,16 +1139,33 @@ class AFMTab(QWidget):
             if q.startswith("Profile step ") or q.startswith("Level "):
                 continue      # position-dependent rows: kept in the CSV export only
             res.append(Result(q, v, e if e != "" else None, u))
-        curves = []
+        curves, steps, u = [], [], self.channel.unit
+        corr = self._corr_steps(self.corrections())
+        flat = [step("terraces flattened")]
+        if self.hist is not None:
+            c = np.asarray(self.hist.counts, float)
+            curves.append(Curve("height histogram", self.hist.centers, c / max(float(c.max()), 1.0), f"height ({u})",
+                                "counts (normalised)", kind="Height histogram", main=True,
+                                steps=corr + (flat if self.flat_hist else [])
+                                + ([step("region", roi=str(self.roi))] if self.region else [])))
+            steps.append(step("histogram", bins=self.sp_bins.value(), prominence_percent=self.sp_prom.value(),
+                              reference_step_nm=self.sp_ref.value()))
         if self.profile is not None:
-            curves.append(Curve("profile", self.profile[0], self.profile[1], "distance (nm)",
-                                f"height ({self.channel.unit})"))
+            curves.append(Curve("profile", self.profile[0], self.profile[1], "distance (nm)", f"height ({u})",
+                                kind="Line profile", steps=corr + (flat if self.flat_view else [])))
+            steps.append(step("line profile", line_nm=[float(v) for p in self.profile[2:4] for v in p],
+                              width_px=self.sp_width.value(), min_step=self.sp_minstep.value()))
+        for k, name in (("psd_fast", "PSD fast axis"), ("psd_slow", "PSD slow axis")):
+            fx, p = self.stats[k]
+            curves.append(Curve(name, np.asarray(fx, float) * 1e3, p, "spatial frequency (µm⁻¹)", f"PSD ({u}² nm)",
+                                kind=name, axes="loglog", steps=corr, single=True))
         settings = {"channel": self.channel.label, "corrections": self._key[1],
                     "terrace_flattening": ("profile+image " if self.flat_view else "")
                                           + ("histogram" if self.flat_hist else "") or "off",
                     "width_nm": self.channel.width_nm, "height_nm": self.channel.height_nm}
         return Measurement(sample="", technique="AFM", raw_path=str(self.file.path), label=self.channel.label,
-                           measured_at=file_date(self.file.path), settings=settings, results=res, curves=curves)
+                           measured_at=file_date(self.file.path), settings=settings, results=res, curves=curves,
+                           steps=steps)
 
     def on_save_results(self):
         self.runner.wait()               # results of the newest settings

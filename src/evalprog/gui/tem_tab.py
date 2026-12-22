@@ -19,9 +19,11 @@ from evalprog import materials
 from evalprog.core.export import now, save_canvas, write_frame, write_origin
 from evalprog.core.tem import analysis as A
 from evalprog.core.tem import load_dm
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
-from .common import ExportGroup, FileListGroup, LatestRunner, LogPanel, analysis_layout, remember, tab_page
+from .common import (ExportGroup, FileListGroup, LatestRunner, LogPanel, analysis_layout, evaluated_comparison,
+                     remember, tab_page)
 from .db_widgets import SaveToDB, file_date
 from .tem_spectra import SpectroscopyPanel
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin, open_files,
@@ -193,6 +195,8 @@ class TEMTab(QWidget):
         self.tabs.addTab(self.plot_spec, "Spectrum")
         for page, title in self.spectro.pages():
             self.tabs.addTab(page, title)
+        self.cmp = evaluated_comparison(self.log, self.export.dpi, "tem_comparison")
+        self.tabs.addTab(self.cmp, "Comparison")
         self.tabs.currentChanged.connect(lambda *_: self._draw_visible())
 
         top = QSplitter(Qt.Vertical)
@@ -201,6 +205,7 @@ class TEMTab(QWidget):
         top.addWidget(self.table)
         top.setSizes([700, 240])
         analysis_layout(self, panel, top, self.log_box)
+        self.db.marks.add(self.list, lambda r, _k, _t: (self.files[r].path, None) if r < len(self.files) else None)
         remember("tem", {"cmap": self.cb_cmap, "dir": self.cb_dir, "contrast": self.sp_contrast,
                          "edge": self.sp_edge, "cryst": self.sp_cryst, "merge": self.chk_merge})
         self._on_dir()
@@ -671,7 +676,7 @@ class TEMTab(QWidget):
 
     def _current_figure(self):
         w = self.tabs.currentWidget()
-        return w.figure if isinstance(w, PlotWidget) else self.plot.figure
+        return w.figure if isinstance(w, PlotWidget) or w is self.cmp else self.plot.figure
 
     def db_record(self) -> Measurement:
         if self.result is None:
@@ -685,11 +690,21 @@ class TEMTab(QWidget):
         if "Magnification" in mic:
             res.append(Result("magnification", float(mic["Magnification"]), None, ""))
         curves = [Curve("profile", r.profile.s, r.profile.y, "position along the normal (nm)",
-                        "intensity (a.u.)", single=True)]
+                        "intensity (a.u.)", single=True, kind="intensity profile", main=True,
+                        steps=[step("intensity profile", normal_angle_deg=r.angle,
+                                    angle="automatic" if r.settings.angle is None else "manual",
+                                    reversed=r.settings.reverse or None, roi_nm=self.roi)])]
         st = r.settings
+        steps = [step("interfaces", smooth_nm=r.smooth_nm, min_contrast=st.min_contrast,
+                      number=st.n_interfaces or "automatic", merge_amorphous=st.merge_amorphous)]
+        if st.lattice:
+            steps.append(step("lattice of the layers", edge_margin_nm=st.edge_nm, crystal_min=st.crystal_min,
+                              reference=st.reference, ref_perp_nm=st.ref_perp_nm or None,
+                              ref_par_nm=st.ref_par_nm or None))
         settings = {"image": self.image.name, "angle": r.angle, "roi": self.roi, "smooth_nm": r.smooth_nm,
                     "min_contrast": st.min_contrast, "reference": st.reference,
                     "ref_perp_nm": st.ref_perp_nm, "ref_par_nm": st.ref_par_nm,
                     "detector": mic.get("Detector", ""), "high tension kV": mic.get("High tension (kV)")}
         return Measurement(sample="", technique="TEM", raw_path=str(self.file.path), label=self.image.name,
-                           measured_at=file_date(self.file.path), settings=settings, results=res, curves=curves)
+                           measured_at=file_date(self.file.path), settings=settings, results=res, curves=curves,
+                           steps=steps)

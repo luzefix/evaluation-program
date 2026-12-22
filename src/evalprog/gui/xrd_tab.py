@@ -19,6 +19,7 @@ from evalprog.core.xrd.auto import auto_analyze
 from evalprog.core.xrd.peaks import bragg_two_theta, fit_peaks, fit_with_extra_peak, ka2_position
 from evalprog.core.xrd.substrate import EMPYREAN_RADIUS_MM, Correction, find_and_fit, fit_correction
 
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import now, save_canvas, write_frame, write_origin
@@ -181,6 +182,8 @@ class XRDTab(QWidget):
         self.fringes = FringePanel(self)
         self.tabs.addTab(self.fringes, "Fringes / superlattice")
         analysis_layout(self, panel, self.tabs, self.log_box)
+        self.db.marks.add(self.list, lambda r, _k, _t: (self.entries[r]["scan"].path, None)
+                          if r < len(self.entries) else None)
         remember("xrd", {"sub": self.cb_sub, "orient": self.cb_orient, "model": self.cb_model,
                          "radius": self.sp_radius, "phase": self.cb_phase,
                          "auto_sub": self.cb_auto_sub, "auto_film": self.cb_auto_film, "ctol": self.sp_ctol,
@@ -259,7 +262,8 @@ class XRDTab(QWidget):
             parts = {"file": name}
             if self.db.sample():
                 parts["sample"] = self.db.sample()
-            curves.append({"x": x, "y": y, "p": None, "parts": parts, "name": name})
+            curves.append({"x": x, "y": y, "p": None, "parts": parts, "name": name,
+                           "steps": self._corr_steps(e["correction"]) if corr else []})
             if self.chk_c_marks.isChecked():
                 marks += [fp["peak"].two_theta for fp in e["film_peaks"]]
             first = first or sc.path
@@ -702,10 +706,35 @@ class XRDTab(QWidget):
         res += self.fringes.db_results()
         settings = {"correction": c.describe(), "wavelength": self.scan.wavelength,
                     "substrate": self.cb_sub.currentText(), "orientation": self.cb_orient.currentText()}
+        steps = []
+        if self.sub_result is not None:
+            steps.append(step("substrate peaks", substrate=self.sub_result.substrate.label,
+                              peaks=[sp.label for sp in self.sub_result.peaks],
+                              search_window_deg=self.sp_search.value(), max_peaks=self.sp_npeaks.value(),
+                              split_profile=self.chk_split.isChecked(), extra_peak=self.chk_extra.isChecked()))
+        for fp in self.film_peaks:
+            steps.append(step("film peak fit", peak=f"{fp['peak'].phase} {fp['peak'].hkl_label}",
+                              two_theta_deg=fp["raw_center"], model=fp["model"]))
+        steps += self.fringes.db_steps()
         return Measurement(sample="", technique="XRD", raw_path=str(self.scan.path) if self.scan.path else None,
-                           measured_at=file_date(self.scan.path), settings=settings, results=res,
+                           measured_at=file_date(self.scan.path), settings=settings, results=res, steps=steps,
                            curves=[Curve("2theta-omega (corrected)", self.corrected_x(), self.scan.intensity,
-                                         "2θ (°)", "Intensity (counts)")] + self.fringes.db_curves())
+                                         "2θ (°)", "Intensity (counts)", kind="2θ-ω scan", main=True, axes="logy",
+                                         steps=self._corr_steps(c))]
+                           + self.fringes.db_curves("2theta-omega (corrected)"))
+
+    @staticmethod
+    def _corr_steps(c) -> list:
+        """The 2θ correction from the substrate peaks (nothing if it was not corrected)."""
+        if c.model == "none":
+            return []
+        return [step("2θ correction", model=c.model, zero_shift_deg=c.zero_shift,
+                     displacement_deg=c.displacement if c.model == "zero+height" else None,
+                     radius_mm=c.radius_mm if c.model == "zero+height" else None)]
+
+    def _cmp_file(self, key):
+        e = next((e for e in self.entries if id(e) == key), None)
+        return (e["scan"].path, None) if e is not None else None
 
     def on_save_results(self):
         if self.scan is None:

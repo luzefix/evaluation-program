@@ -219,6 +219,15 @@ class Curve:
     x_label: str = "x"
     y_label: str = "y"
     single: bool = False     # store as float32 (7 digits; halves the size of noisy data)
+    # how the Comparison uses the saved curve (see evalprog.db.evaluated; kept in the settings of
+    # the measurement, so the table layout is unchanged and older entries / versions still work)
+    kind: str = ""           # quantity, same text for every file, e.g. 'M (emu/g)' ('' = name)
+    part: str = ""           # section of the file, e.g. '2 K, loop', if one entry holds several
+    main: bool = False       # the evaluated curve(s) of the measurement
+    fit_of: str = ""         # name of the curve this one is the fit / model of (drawn dashed)
+    axes: str = ""           # '', 'logy', 'logx' or 'loglog'
+    params: dict = field(default_factory=dict)   # colour parameters: key -> (value, unit)
+    steps: list = field(default_factory=list)    # what was done to the data of this curve, in order
 
 
 @dataclass
@@ -238,6 +247,7 @@ class Measurement:
     files: list = field(default_factory=list)   # (role, path) of evaluated / exported files
     saved_at: str | None = None      # kept when copying between databases; else now
     saved_by: str | None = None
+    steps: list = field(default_factory=list)   # evaluations (fits, ...) in order, see evalprog.db.evaluated.step
 
 
 def _pack(x, y, single=False) -> bytes:

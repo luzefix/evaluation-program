@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QLabel, QLineEdit, QPushButton, QSlider, QSplitte
 
 from evalprog.core import hall_fit as hf
 from evalprog.core import harmonics as hh
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Result
 
 from .widgets import PlotWidget, ResultsTable, combo, hbox, info_label, ispin, show_error, spin
@@ -482,9 +483,31 @@ class HallFitPanel(QWidget):
             f, u, H, y = run["stages"][-1], run["unit"], run["H"], run["y"]
             nm = f"Hall fit {hh.short_name(col)} {branch}" + (" noNHE" if nhe else "") + (f" phi{phi:g}" if phi else "")
             fit = hf.model(f.p, H, f.n)
-            out.append(Curve(f"{nm} data", H, y, "µ0H (T)", f"ρxy antisym ({u})", single=True))
-            out.append(Curve(f"{nm} fit ({f.n} ch)", H, fit, "µ0H (T)", f"fit ({u})", single=True))
-            out.append(Curve(f"{nm} THE residual", H, y - fit, "µ0H (T)", f"ρxy^unc ({u})", single=True))
+            how = self.tab._sweep_steps(res, "antisym")
+            if u == "µΩ cm" and res.unit != u:          # the fit converts itself, the loop is in volt
+                how.insert(-1, step("resistivity", geometry=res.geometry, factor=res.rho_factor))
+            if nhe:
+                how.append(self.tab._hall_step(res, col))
+            if phi:
+                how.append(step("phase rotation", phi_deg=float(phi)))
+            data = f"{nm} data"
+            out.append(Curve(data, H, y, "µ0H (T)", f"ρxy antisym ({u})", single=True, kind="Hall signal",
+                             part=f"{hh.short_name(col)} {branch}", main=not out, steps=how))
+            out.append(Curve(f"{nm} fit ({f.n} ch)", H, fit, "µ0H (T)", f"fit ({u})", single=True, fit_of=data))
+            out.append(Curve(f"{nm} THE residual", H, y - fit, "µ0H (T)", f"ρxy^unc ({u})", single=True,
+                             kind="THE residual", part=f"{hh.short_name(col)} {branch}",
+                             steps=how + [step("Hall fit subtracted", channels=f.n,
+                                               excluded_T=hf.format_windows(f.exclude) or None)]))
+        return out
+
+    def db_steps(self, res) -> list:
+        """The Hall fits of this sweep as evaluation steps (last stage of each)."""
+        out = []
+        for (path, col, branch, q, nhe, phi), run in self.runs.items():
+            if path == str(res.path) and run["stages"]:
+                f = run["stages"][-1]
+                out.append(step("Hall fit", signal=hh.short_name(col), branch=branch, channels=f.n,
+                                stages=len(run["stages"]), excluded_T=hf.format_windows(f.exclude) or None))
         return out
 
     def state(self, res) -> list:

@@ -24,6 +24,7 @@ from evalprog.core import plotstyle as ps
 from evalprog.core.export import MPL_LOCK, fit_path, now, safe_name, save_canvas, write_origin
 from evalprog.core.lockin import fitting as lf
 from evalprog.core.lockin import io as lio
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
 from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, output_dir, pair,
@@ -214,6 +215,7 @@ class LockinFitTab(QWidget):
             w.toggled.connect(self.cmp.replot)
         self.tabs.addTab(self.cmp, "Comparison")
         analysis_layout(self, panel, self.tabs, self.log_box)
+        self.db.marks.add(self.list, lambda _r, k, _t: self._cmp_file(k) if k is not None else None)
         remember(self.KIND, {"harm": self.cb_harm, "signal": self.cb_signal, "quant": self.cb_quant,
                              "neg": self.chk_neg, "xlog": self.chk_xlog, "ylog": self.chk_ylog,
                              "model": self.cb_model, "weight": self.cb_weight, "target": self.cb_target,
@@ -753,6 +755,24 @@ class LockinFitTab(QWidget):
             return 1.0, y1
         return ((y0 - y1) or 1.0), y1
 
+    def _cmp_file(self, sid):
+        s = self._by_sid(sid)
+        return (s.path, s.label) if s is not None else None
+
+    def _data_steps(self) -> list:
+        """How x and y were made from the lock-in data (settings of group 2)."""
+        out = [step("lock-in signal", signal=self.signal(), harmonic=self.harmonic(), quantity=self.quantity())]
+        if self.chk_neg.isChecked():
+            out.append(step("sign inverted"))
+        ex = self.settings_extra()
+        if "t0" in ex:
+            out.append(step("start time t0", **ex))
+        elif ex.get("average"):
+            out.append(step("equal frequencies averaged"))
+        if self.unwrap():
+            out.append(step("phase unwrapped"))
+        return out
+
     def _cmp_build(self, keys, param, right_sig):
         curves = []
         d = None
@@ -766,7 +786,7 @@ class LockinFitTab(QWidget):
                 self.log(f"  {s.label}: {exc}")
                 continue
             a, b = self._norm(d["x"], d["y"])
-            c = {"x": d["x"], "y": (d["y"] - b) / a, "name": s.label,
+            c = {"x": d["x"], "y": (d["y"] - b) / a, "name": s.label, "steps": self._data_steps(),
                  "p": s.mean(param) if param != "idx" and np.isfinite(s.mean(param)) else None,
                  "parts": {k: v for k, v in (("file", s.label), ("T", _val(s.mean("T"), ".3g", "K")),
                                                      ("H", _val(s.mean("H"), ".4g", "T")),
@@ -889,7 +909,10 @@ class LockinFitTab(QWidget):
                 v = s.mean(key)
                 if np.isfinite(v):
                     res.append(Result(key, float(v), None, unit))
-            curves = [Curve(f"data {s.label}", d["x"], d["y"], self.xlabel(), d["ylabel"], single=True)]
+            par = {k: (float(s.mean(k)), u) for k, u in PARAM_UNITS.items() if np.isfinite(s.mean(k))}
+            curves = [Curve(f"data {s.label}", d["x"], d["y"], self.xlabel(), d["ylabel"], single=True, main=True,
+                            kind=d["ylabel"], axes="logx" if self.XLOG else "", params=par, steps=self._data_steps())]
+            steps = []
             settings = {"signal": self.signal(), "harmonic": self.harmonic(), "quantity": self.quantity(),
                         "inverted": self.chk_neg.isChecked(), "series": s.label, **self.settings_extra()}
             if ft is not None:
@@ -899,10 +922,14 @@ class LockinFitTab(QWidget):
                 res += [Result("R2", float(ft.r2)), Result("chi2_red", float(ft.chi2_red))]
                 if self.fit_curve_ok(ft):
                     xs = self._dense(d["x"], ft.xlim)
-                    curves.append(Curve(f"fit {ft.model_name}", xs, self.fit_eval(ft, xs), self.xlabel(), d["ylabel"]))
+                    curves.append(Curve(f"fit {ft.model_name}", xs, self.fit_eval(ft, xs), self.xlabel(), d["ylabel"],
+                                        fit_of=curves[0].name))
+                steps.append(step("fit", model=ft.model_name, fit_to=ft.quantity, x_min=ft.xlim[0], x_max=ft.xlim[1],
+                                  weight=ft.weight, fixed=[n for n, fx in zip(ft.names, ft.fixed) if fx]))
                 settings.update({"model": ft.model, "model_name": ft.model_name, "formula": ft.formula,
                                  "fit_to": ft.quantity, "range": list(ft.xlim), "weight": ft.weight,
                                  "fixed": [n for n, fx in zip(ft.names, ft.fixed) if fx]})
             out.append(Measurement(sample="", technique=self.TECH, raw_path=str(s.path), label=s.label,
-                                   measured_at=file_date(s.path), settings=settings, results=res, curves=curves))
+                                   measured_at=file_date(s.path), settings=settings, results=res, curves=curves,
+                                   steps=steps))
         return out

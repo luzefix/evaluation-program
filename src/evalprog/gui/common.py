@@ -249,6 +249,9 @@ def analysis_layout(owner: QWidget, panel, tabs: QTabWidget, log: "LogPanel", si
     db = getattr(owner, "db", None)
     if db is not None and hasattr(db, "to_bar"):
         main.addWidget(db.to_bar())
+        cmp = getattr(owner, "cmp", None)
+        if isinstance(cmp, ComparisonPanel) and hasattr(db, "marks") and cmp.evaluated is None:
+            cmp.connect_db(db, getattr(owner, "_cmp_file", None))
     return right
 
 
@@ -593,14 +596,35 @@ class ComparisonPanel(QWidget):
     curves (see core.plotstyle), xlabel, ylabel, and optionally right (curves, ylabel),
     title, xlog, ylog, deriv_label, marks, errorbars, zero_lines, param_units (key -> unit),
     columns (xname, xunit, yname, yunit) and path (a data file: output goes next to it)
-    or raises ValueError. ``data_page``: optional first settings page ('Data')."""
+    or raises ValueError. Curves may carry 'steps' (analysis steps, see evalprog.db.evaluated):
+    a warning is shown if they differ. ``data_page``: optional first settings page ('Data').
+
+    After :meth:`connect_db` the tick box *Use evaluated data* shows the evaluations saved in the
+    database instead (gui/evaluated_cmp.py); ``evaluated_only``: the panel has only these."""
 
     def __init__(self, build: Callable, log: Callable = print, dpi: Callable[[], int] = lambda: 200,
                  params: dict | None = None, legend_fields: dict | None = None, right_signals: list | None = None,
                  data_page: QWidget | None = None, default_param: str | None = None, name: str = "comparison",
-                 offset: bool = True, legend_checked=("param",), extra_buttons=()):
+                 offset: bool = True, legend_checked=("param",), extra_buttons=(), evaluated_only: bool = False):
         super().__init__()
         self.build = build
+        self.evaluated_only = evaluated_only
+        self.evaluated = None           # EvaluatedSource after connect_db
+        self._live: list = []           # items of the loaded data
+        self._sel: dict = {}            # evaluated data on / off -> (keys listed, keys marked)
+        self._shown = False             # what the list shows now
+        self._warned = ""
+        self.chk_eval = QCheckBox("Use evaluated data (saved in the database)")
+        self.chk_eval.setToolTip("Shows every curve exactly as it was evaluated when 'Save to database' was "
+                                 "pressed: with its subtractions, corrections and geometry. Nothing is "
+                                 "evaluated again.\nOff: the loaded data with the settings of this tab.")
+        self.chk_eval.setVisible(False)
+        self.chk_eval.toggled.connect(self._mode_changed)
+        self.lbl_warn = info_label("")
+        self.lbl_warn.setVisible(False)
+        legend_fields = {**(legend_fields or {"file": "file name"})}
+        for k, v in (("sample", "sample"), ("part", "curve / section"), ("steps", "analysis steps")):
+            legend_fields.setdefault(k, v)
         self.log = log
         self.dpi = dpi
         self.name = name
@@ -617,6 +641,7 @@ class ComparisonPanel(QWidget):
         self.controls = StyleControls(self.replot, params, legend_fields, right_signals, offset=offset,
                                    default_param=default_param, legend_checked=legend_checked)
         self.tabs = QTabWidget()
+        self._data_page = data_page
         if data_page is not None:
             self.tabs.addTab(data_page, "Data")
         for w, title in self.controls.pages():
@@ -644,7 +669,12 @@ class ComparisonPanel(QWidget):
         top = QWidget()
         h = QHBoxLayout(top)
         h.setContentsMargins(0, 0, 0, 0)
-        h.addWidget(self.list, 3)
+        lv = QVBoxLayout()
+        lv.setSpacing(3)
+        lv.addWidget(self.chk_eval)
+        lv.addWidget(self.list, 1)
+        lv.addWidget(self.lbl_warn)
+        h.addLayout(lv, 3)
         v = QVBoxLayout()
         for b in (b_all, b_none, *extra_buttons):
             v.addWidget(b)
@@ -671,17 +701,108 @@ class ComparisonPanel(QWidget):
     def figure(self):
         return self.plotw.figure
 
+    # ------------------------------------------------------------ evaluated data
+    def connect_db(self, db, key: Callable | None = None):
+        """``db``: SaveToDB of the tab. ``key(data) -> (raw file, label)`` of a list item: marks the
+        measurements that are saved."""
+        from .evaluated_cmp import EvaluatedSource
+        self.evaluated = EvaluatedSource(self, db)
+        self.tabs.insertTab(0, self.evaluated.page, "Evaluated data")
+        db.marks.hooks.append(self._saved_changed)
+        if key is not None:
+            db.marks.add(self.list, lambda _row, data, _text: None if self.use_saved() or data is None
+                         else key(data))
+        self.chk_eval.setVisible(True)
+        if self.evaluated_only:
+            self.chk_eval.setChecked(True)
+            self.chk_eval.setEnabled(False)
+        else:
+            self._mode_changed()
+
+    def use_saved(self) -> bool:
+        return self.evaluated is not None and self.chk_eval.isChecked()
+
+    def _mode_changed(self, *_):
+        if self.evaluated is None:
+            return
+        on = self.use_saved()
+        self.tabs.setTabVisible(self.tabs.indexOf(self.evaluated.page), on)
+        if self._data_page is not None:
+            self.tabs.setTabVisible(self.tabs.indexOf(self._data_page), not on)
+        page = self.evaluated.page if on else self._data_page
+        self.tabs.setCurrentIndex(self.tabs.indexOf(page) if page is not None else 1)
+        if on:                      # files of several samples are compared: name them
+            a = self.controls.act_leg["sample"]
+            a.blockSignals(True)
+            a.setChecked(True)
+            a.blockSignals(False)
+        self.last = None
+        self._warn([])
+        if not on:
+            self._fill([dict(key=k, text=t) for k, t in self._live])
+        elif self.isVisible():
+            self._list_saved()
+        else:                       # listed when the tab is shown (hook of the marks)
+            self._fill([])
+        self.replot()
+
+    def _saved_changed(self):
+        if self.use_saved():
+            self.refresh_saved()
+
+    def refresh_saved(self):
+        """Lists the saved evaluations again (saved, loaded or removed files, other choice)."""
+        old = [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())], self.selected()
+        self._list_saved()
+        if old != ([self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())], self.selected()):
+            self.replot()
+
+    def _list_saved(self):
+        try:
+            items = self.evaluated.items()
+        except Exception as exc:
+            self.log(f"  Comparison: the saved evaluations cannot be read ({exc})")
+            return
+        self._fill(items)
+
+    def _warn(self, notes: list):
+        text = "\n".join(notes)
+        self.lbl_warn.setVisible(bool(text))
+        self.lbl_warn.setStyleSheet("color: #b35c00;")
+        self.lbl_warn.setText("⚠ " + (text if len(text) < 260 else text[:257] + "…") if text else "")
+        self.lbl_warn.setToolTip(text)
+        if text and text != self._warned:
+            for n in notes:
+                self.log(f"  WARNING: {n}")
+        self._warned = text
+
+    # ------------------------------------------------------------ list
     def set_items(self, items):
         """items: (key, text); keeps the selection; new items are selected."""
-        old = {self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())}
-        keep = {it.data(Qt.UserRole) for it in self.list.selectedItems()}
+        self._live = [(k, t) for k, t in items]
+        if self.use_saved():
+            self.refresh_saved()
+        else:
+            self._fill([dict(key=k, text=t) for k, t in self._live])
+
+    def _fill(self, items):
+        mode = self.use_saved()
+        self._sel[self._shown] = ({self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())},
+                                  set(self.selected()))
+        self._shown = mode
+        old, keep = self._sel.get(mode, (set(), set()))
         self.list.blockSignals(True)
         self.list.clear()
-        for key, text in items:
-            it = QListWidgetItem(text)
-            it.setData(Qt.UserRole, key)
+        for d in items:
+            it = QListWidgetItem(d["text"])
+            it.setData(Qt.UserRole, d["key"])
+            if d.get("tip"):
+                it.setToolTip(d["tip"])
             self.list.addItem(it)
-            it.setSelected(key in keep or key not in old)
+            if not d.get("enabled", True):
+                it.setFlags(Qt.NoItemFlags)
+                continue
+            it.setSelected(d["key"] in keep or (d["key"] not in old and d.get("select", True)))
         self.list.blockSignals(False)
 
     def selected(self) -> list:
@@ -708,7 +829,8 @@ class ComparisonPanel(QWidget):
                 show_error(self, "Comparison", ValueError("Mark curves in the list."))
             return
         try:
-            spec = self.build(keys, self.controls.param(), self.controls.right_signal())
+            build = self.evaluated.build if self.use_saved() else self.build
+            spec = build(keys, self.controls.param(), self.controls.right_signal())
         except ValueError as exc:
             if not quiet:
                 show_error(self, "Comparison", exc)
@@ -717,6 +839,15 @@ class ComparisonPanel(QWidget):
             return
         for sk in spec.get("skipped", []):
             self.log(f"  WARNING: skipped – {sk}")
+        notes = list(spec.get("notes", []))
+        if not self.use_saved():
+            from evalprog.db.evaluated import Processing
+            proc = Processing()
+            for c in spec["curves"]:
+                if c.get("steps") is not None:
+                    proc.add(c.get("name", ""), c["steps"])
+            notes += [w for w in (proc.warning(),) if w]
+        self._warn(notes)
         dep = self._dep(spec)
         kw = dict(dep=dep, param_label=self.controls.param_label(spec.get("param_units")), style=self.controls.style(),
                   offset=self.controls.offset(), right=spec.get("right"), title=spec.get("title", ""),
@@ -784,6 +915,12 @@ class ComparisonPanel(QWidget):
         meta = {"Content": f"{self.name}: {spec['ylabel']}", "Evaluated": hh.now(),
                 "Colour by": self.controls.param_label(spec.get("param_units")),
                 "Curves": "; ".join(c.get("name", "") for c in spec["curves"])}
+        if any(c.get("steps") for c in spec["curves"]):
+            from evalprog.db.evaluated import steps_text
+            meta["Data"] = "evaluated data saved in the database" if self.use_saved() else "current settings"
+            meta["Analysis steps"] = "; ".join(f"{c.get('name', '')}: "
+                                               f"{steps_text((c.get('steps') or []) + (c.get('analysis') or [])) or 'none'}"
+                                               for c in spec["curves"])
         try:
             csv = hh.out_dir(Path(path)) / f"{base}_curves.csv"
             hh.write_origin(csv, meta, ps.curves_table(spec["curves"], xname, xunit, yname, yunit))
@@ -793,6 +930,15 @@ class ComparisonPanel(QWidget):
             show_error(self, "Comparison", exc)
             return
         self.log(f"Comparison saved: output/{csv.name}, figure output/figures/comparison/{png.name}")
+
+
+def evaluated_comparison(log, dpi, name: str, params: dict | None = None) -> ComparisonPanel:
+    """'Comparison' sub-tab of a tab that compares only saved evaluations (connected to its
+    database bar by :func:`analysis_layout`)."""
+    def build(*_):
+        raise ValueError("Only saved evaluations can be compared here.")
+    return ComparisonPanel(build, log, dpi, params=params or {}, default_param="idx", name=name,
+                           legend_checked=("file", "sample"), evaluated_only=True)
 
 
 # ------------------------------------------------------------------ settings memory

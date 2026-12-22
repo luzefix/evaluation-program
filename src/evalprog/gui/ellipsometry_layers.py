@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QPushB
 
 from evalprog.core.ellipsometry import psi_delta
 from evalprog.core.ellipsometry import layers as L
+from evalprog.db.evaluated import step
 from evalprog.db.store import Measurement, Result, Curve
 
 from .db_widgets import SaveToDB, file_date
@@ -401,7 +402,14 @@ class LayerModelPanel(QWidget):
     def db_record(self) -> Measurement:
         r = self.result
         if not r or r.get("mode") == "model":
-            raise ValueError("Fit first.")
+            if self.host.film is None:
+                raise ValueError("Load a film run or fit first.")
+            raw = str(self.host.film.path)          # no layer fit: the Ψ/Δ run itself
+            curves = self.host.run_curves(self.host.film)
+            curves[0].main = True
+            return Measurement(sample="", technique="Ellipsometry", raw_path=raw, measured_at=file_date(raw),
+                               settings={"wavelength_nm": self.host.sp_wl.value(), "angle_deg": self.host.sp_ang.value()},
+                               results=[], curves=curves)
         st = r["stack"]
         fit = r.get("fit") or (r["growth"].fit if r.get("growth") else None)
         err = fit.errors if fit else {}
@@ -429,19 +437,29 @@ class LayerModelPanel(QWidget):
         curves = []
         if r["mode"] == "spectrum":
             w, p, dl = r["curves"]
-            curves = [Curve("psi data", w, self.spec.psi[np.argsort(self.spec.wl_nm)], "wavelength (nm)", "psi (deg)"),
-                      Curve("psi model", w, p, "wavelength (nm)", "psi (deg)"),
-                      Curve("delta model", w, dl, "wavelength (nm)", "delta (deg)")]
+            psi_l, dl_l = "psi (deg)", "delta (deg)"
+            o = np.argsort(self.spec.wl_nm)
+            curves = [Curve("psi data", w, self.spec.psi[o], "wavelength (nm)", psi_l, kind="Ψ(λ)", main=True),
+                      Curve("psi model", w, p, "wavelength (nm)", psi_l, fit_of="psi data"),
+                      Curve("delta data", w, self.spec.delta[o], "wavelength (nm)", dl_l, kind="Δ(λ)"),
+                      Curve("delta model", w, dl, "wavelength (nm)", dl_l, fit_of="delta data")]
             raw = str(self.spec_path)
         else:
             raw = str(self.host.film.path)
+            curves = self.host.run_curves(self.host.film)
             if r.get("growth") is not None:
-                curves = [Curve("thickness", r["growth"].t, r["growth"].d, "t (s)", "d (nm)")]
+                curves.insert(0, Curve("thickness", r["growth"].t, r["growth"].d, "t (s)", "d (nm)", kind="thickness d(t)",
+                                       steps=curves[0].steps + [step("layer model", model=_stack_desc(st))]))
+            curves[0].main = True
+        steps = [step("layer fit", mode=MODES[self.cb_mode.currentIndex()], model=_stack_desc(st),
+                      free=list(fit.free) if fit else [],
+                      t_min_s=self.sp_t1.value() if r["mode"] != "spectrum" else None,
+                      t_max_s=self.sp_t2.value() if r["mode"] != "spectrum" else None)]
         settings = {"mode": MODES[self.cb_mode.currentIndex()], "wavelength_nm": self.host.sp_wl.value(),
                     "angle_deg": self.host.sp_ang.value(), "model": _stack_desc(st),
                     "free": list(fit.free) if fit else [], "window_s": [self.sp_t1.value(), self.sp_t2.value()]}
         return Measurement(sample="", technique="Ellipsometry", raw_path=raw, measured_at=file_date(raw),
-                           settings=settings, results=res, curves=curves)
+                           settings=settings, results=res, curves=curves, steps=steps)
 
     def on_export(self):
         r = self.result

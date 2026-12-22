@@ -20,9 +20,10 @@ from PySide6.QtWidgets import QCheckBox, QPushButton, QSplitter, QTabWidget, QWi
 from evalprog.core.export import save_canvas, write_frame, write_origin
 from evalprog.core.heatcap import analysis as hca
 from evalprog.core.heatcap.io import HCData, UNIT_FACTORS, read_hc_dat, split_by_field
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
-from .common import ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced, output_dir, remember
+from .common import ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced, evaluated_comparison, output_dir, remember
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, open_files, scroll_panel,
                       show_error, spin)
@@ -37,6 +38,7 @@ class HeatCapacityTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.entries: list[dict] = []     # one per file and field: key, data, idx, B, label
+        self.how: dict = {}               # entry key -> analysis step (settings used) of each of them
         self.analysis: dict = {}          # entry key -> results of the analyses (low, bg, schottky, ...)
         self.rows: dict = {}              # (curve, quantity) -> table row
         self.addenda: HCData | None = None
@@ -206,8 +208,11 @@ class HeatCapacityTab(QWidget):
         self.tabs.addTab(self.pl_s, "Entropy")
         self.tabs.addTab(self.pl_m, "Magnetic part")
         self.tabs.addTab(self.table, "Results")
+        self.cmp = evaluated_comparison(self.log, self.export.dpi, "heat_capacity_comparison", {"B": "field"})
+        self.tabs.addTab(self.cmp, "Comparison")
         self.tabs.currentChanged.connect(lambda *_: self.redraw())
         analysis_layout(self, panel, self.tabs, self.log_box)
+        self.db.marks.add(self.list, lambda _r, k, _t: (str(k).rsplit("|", 1)[0], None) if k else None)
         remember("heatcap", {"fit_tmax": self.sp_fit_tmax, "norm": self.cb_norm, "bg_model": self.cb_model,
                              "win": self.sp_win, "rel": self.sp_rel, "flank": self.sp_flank, "gap": self.sp_gap})
 
@@ -284,6 +289,7 @@ class HeatCapacityTab(QWidget):
         for r in rows:
             if 0 <= r < len(self.entries):
                 self.analysis.pop(self.entries[r]["key"], None)
+                self.how.pop(self.entries[r]["key"], None)
                 del self.entries[r]
                 self.files.take(r)
         self._rebuild_rows()
@@ -292,6 +298,7 @@ class HeatCapacityTab(QWidget):
     def on_clear(self):
         self.entries.clear()
         self.analysis.clear()
+        self.how.clear()
         self.rows.clear()
         self.files.clear()
         self.table.set_rows([])
@@ -436,6 +443,48 @@ class HeatCapacityTab(QWidget):
 
     def _store(self, e, name, value):
         self.analysis.setdefault(e["key"], {})[name] = value
+        self.how.setdefault(e["key"], {})[name] = self._how(name)
+
+    def _how(self, name) -> dict:
+        """The evaluation ``name`` with its settings, as an analysis step."""
+        if name == "low":
+            return step("low-temperature fit", T_min_K=self.sp_fit_tmin.value(), T_max_K=self.sp_fit_tmax.value(),
+                        weighted=self.chk_weighted.isChecked(), T5_term=self.chk_quartic.isChecked(),
+                        nuclear_term=self.chk_nuc.isChecked())
+        if name == "bg":
+            ex = sorted((self.sp_ex_lo.value(), self.sp_ex_hi.value()))
+            return step("background subtracted", method="model fit", model=self.cb_model.currentText(),
+                        T_min_K=self.sp_bg_lo.value(), T_max_K=self.sp_bg_hi.value(),
+                        excluded_K=ex if ex[1] > ex[0] else None)
+        if name == "entropy":
+            return step("magnetic entropy", T_min_K=self.sp_s1.value(), T_max_K=self.sp_s2.value(),
+                        J=self.sp_J.value(), ions_per_fu=self.sp_nmag.value())
+        if name == "schottky":
+            return step("Schottky fit", T_min_K=self.sp_sch_lo.value(), T_max_K=self.sp_sch_hi.value(),
+                        degeneracy_ratio=self.sp_ratio.value())
+        if name == "trans":
+            return step("transition detection", smoothing_K=self.sp_win.value(), min_size_percent=self.sp_rel.value())
+        return step("equal-entropy construction", T_start_K=self.sp_tguess.value(), flank_K=self.sp_flank.value(),
+                    excluded_K=self.sp_gap.value())
+
+    def _data_steps(self) -> list:
+        """What :meth:`curve` does to the heat capacity of a file."""
+        out = []
+        if self.cb_src.currentText() == SRC_REF and self.addenda is not None:
+            out.append(step("addenda subtracted", file=self.addenda.path.name, scale=self.sp_ascale.value()))
+        fac, unit = self._factor()
+        if unit != "J/K":
+            out.append(step("normalised", to=unit, mass_mg=self.sp_mass.value(),
+                            molar_mass=self.sp_molar.value() if "mol" in unit else None,
+                            atoms_per_fu=self.sp_atoms.value() if "atom" in unit else None))
+        return out
+
+    def _bg_step(self, e) -> dict:
+        if self.cb_bg.currentText() == BG_REF:
+            return step("background subtracted", method="reference", file=self.bgref.path.name,
+                        scale=self.sp_rscale.value(), mass_mg=self.sp_rmass.value(),
+                        molar_mass=self.sp_rmolar.value())
+        return self.how.get(e["key"], {}).get("bg") or step("background subtracted")
 
     def _row(self, e, key, value, err, unit, note=""):
         """Results table row (and database result) of a quantity of entry ``e``."""
@@ -566,6 +615,7 @@ class HeatCapacityTab(QWidget):
         r = hca.magnetic_entropy(T, C, bg, self.sp_s1.value(), self.sp_s2.value(), self.sp_nmag.value(), J)
         if not r["ok"]:
             raise ValueError(r["msg"])
+        self.how.setdefault(e["key"], {})["entropy"] = self._how("entropy")
         su = unit
         note = f"{r['T_range'][0]:.3g}–{r['T_range'][1]:.3g} K"
         self._row(e, "dS_mag", r["dS"], None, su, note)
@@ -663,6 +713,8 @@ class HeatCapacityTab(QWidget):
     # ------------------------------------------------------------ plots
     def _current_figure(self):
         w = self.tabs.currentWidget()
+        if w is self.cmp:
+            return self.cmp.figure
         for p in (self.pl_c, self.pl_ct2, self.pl_ct, self.pl_s, self.pl_m):
             if p is w:
                 return p.figure
@@ -948,15 +1000,30 @@ class HeatCapacityTab(QWidget):
         for k, r in self.rows.items():
             if str(k[0]).startswith(f"{d.path}|"):        # only results of this file
                 res.append(Result(r["key"], r["value"], r["err"], r["unit"], r["label"]))
-        curves = []
-        for ent in self._ticked() or [e]:
+        mine = [x for x in self.entries if x["data"] is d]       # the fields of this file
+        curves, steps = [], []
+        for ent in [x for x in self._ticked() if x["data"] is d] or [e]:
             try:
                 T, C, err, unit = self.curve(ent)
             except ValueError:
                 continue
             nm = ent["short"] if multi else ""
-            curves.append(Curve(f"C {nm}".strip(), T, C, "T (K)", f"C ({unit})"))
-            curves.append(Curve(f"C/T {nm}".strip(), T, C / T, "T (K)", f"C/T ({unit}/K)"))
+            info = dict(part=ent["short"] if len(mine) > 1 else "", steps=self._data_steps(),
+                        params={"B": (float(ent["B"]), "T")} if d.has_field else {})
+            bg = self._background(ent, T)
+            bg = None if bg is None or not np.isfinite(bg).any() else np.asarray(bg, float)
+            curves.append(Curve(f"C {nm}".strip(), T, C, "T (K)", f"C ({unit})", kind="C", main=bg is None, **info))
+            curves.append(Curve(f"C/T {nm}".strip(), T, C / T, "T (K)", f"C/T ({unit}/K)", kind="C/T", **info))
+            if bg is not None:              # evaluated curve: phonon background subtracted
+                info["steps"] = info["steps"] + [self._bg_step(ent)]
+                curves.append(Curve(f"C - C_bg {nm}".strip(), T, C - bg, "T (K)", f"C − C_bg ({unit})",
+                                    kind="C − C_bg", main=True, **info))
+                curves.append(Curve(f"(C - C_bg)/T {nm}".strip(), T, (C - bg) / T, "T (K)", f"(C − C_bg)/T ({unit}/K)",
+                                    kind="(C − C_bg)/T", **info))
+            for name, st in self.how.get(ent["key"], {}).items():
+                if name != "bg":
+                    p = dict(st["params"], **({"curve": ent["short"]} if len(mine) > 1 else {}))
+                    steps.append({"step": st["step"], "params": p})
         if not res and not curves:
             raise ValueError("Nothing to save.")
         _f, unit = self._factor()
@@ -968,7 +1035,8 @@ class HeatCapacityTab(QWidget):
                     "addenda_file": str(self.addenda.path) if self.addenda else "",
                     "reference_file": str(self.bgref.path) if self.bgref else "",
                     "files": sorted({str(x["data"].path) for x in self.entries})}
-        fields = sorted({round(x["B"], 4) for x in self.entries})
+        fields = sorted({round(x["B"], 4) for x in mine})
         lab = f"{fields[0]:g} T" if len(fields) == 1 else f"{fields[0]:g}…{fields[-1]:g} T"
         return Measurement(sample="", technique="Heat capacity", raw_path=str(d.path), label=lab,
-                           measured_at=file_date(d.path), settings=settings, results=res, curves=curves)
+                           measured_at=file_date(d.path), settings=settings, results=res, curves=curves,
+                           steps=steps)

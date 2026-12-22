@@ -12,15 +12,16 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QHBoxLayout,
-                               QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar,
+                               QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QStackedWidget,
                                QLineEdit, QPushButton, QRadioButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
 from evalprog.core import harmonics as hh
 
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
-from .common import PlotFontsDialog, form, legend_menu, pair
+from .common import PlotFontsDialog, evaluated_comparison, form, legend_menu, pair
 from .db_widgets import SaveToDB, file_date
 from .hall_fit_panel import HallFitPanel
 from .induction_panel import InductionPanel
@@ -172,7 +173,7 @@ class HarmonicsTab(QWidget):
         lv.addWidget(self.progress)
         lv.addWidget(b_out)
         self.db = SaveToDB("R(H)", self.db_record, self, figure=self._current_figure, title=self.series_title,
-                           kind=self._export_kind)
+                           kind=self._export_kind, extra_techniques=("R(T)", "R(φ)"))
         from .presets import Presets
         self.presets = Presets(self, thickness=self.sp_t, nm_per_unit=1000.0)
         self.db.sample_hooks.append(self.presets.apply)
@@ -191,7 +192,7 @@ class HarmonicsTab(QWidget):
         self.tabs.addTab(self.mr_fit, "MR / two-band")
         self.induction = InductionPanel(self)
         self.tabs.addTab(self.induction, "Inductance")
-        self.tabs.addTab(self._build_compare(), "Comparison")
+        self.tabs.addTab(self._compare_page(), "Comparison")
         self.tabs.addTab(self._build_orientation(), "Orientation")
         self._build_continue_menu()
         right.addWidget(self.tabs)
@@ -208,6 +209,25 @@ class HarmonicsTab(QWidget):
         main.addLayout(body, 1)
         main.addWidget(self.db.to_bar())        # same 'Database & lab book' bar as the other tabs
         self._load_config()
+        self._register_marks()
+
+    def _register_marks(self):
+        """Marks of saved evaluations in all lists of measurements."""
+        add = self.db.marks.add
+
+        def sweep(r):
+            return (str(r.path), r.tag) if r is not None else None
+
+        def curve(d):
+            return lambda _r, k, _t: (str(d[k].path), d[k].label) if k in d else None
+        add(self.file_list, lambda r, _k, _t: (self.files[r], None) if r < len(self.files) else None)
+        for lw in (self.list_hall, self.list_cmp):
+            add(lw, lambda _r, k, _t: sweep(self.sweeps.get(k)))
+        add(self.list_rt, curve(self.rts))
+        add(self.list_phi, curve(self.rphis))
+        for cb in (self.cb_prev_file, self.cb_heat_file, self.hall_fit.cb_sweep, self.induction.cb_sweep,
+                   self.mr_fit.cb_xx, self.mr_fit.cb_xy, self.mr_fit.cb_hln):
+            add(cb, lambda _r, _k, t: sweep(self._sweep_by_label(t)))
 
     # ---------------------------------------------------------- continue with the next method
     def _build_continue_menu(self):
@@ -527,6 +547,25 @@ class HarmonicsTab(QWidget):
                                self.sp_hall_bmin, "Quantity", self.cb_hall_q, b1, b2),
                           info_label("Fit to the antisymmetric part at high field; only R₀·B is subtracted "
                                      "(the anomalous saturation A stays in the signal).")], self.plot_hall)
+
+    def _compare_page(self):
+        """Comparison of the evaluated sweeps, or of the evaluations saved in the database."""
+        self.cmp_saved = evaluated_comparison(self.log, self.sp_dpi.value, "rh_comparison",
+                                              {k: v for k, v in hh.PARAM_LABELS.items() if k != "idx"})
+        self.cmp_saved.connect_db(self.db)
+        self.cmp_saved.chk_eval.setVisible(False)       # the tick box above switches
+        self.chk_cmp_saved = QCheckBox("Use evaluated data (saved in the database)")
+        self.chk_cmp_saved.setToolTip(self.cmp_saved.chk_eval.toolTip())
+        self.cmp_stack = QStackedWidget()
+        self.cmp_stack.addWidget(self._build_compare())
+        self.cmp_stack.addWidget(self.cmp_saved)
+        self.chk_cmp_saved.toggled.connect(lambda on: self.cmp_stack.setCurrentIndex(int(on)))
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(self.chk_cmp_saved)
+        v.addWidget(self.cmp_stack, 1)
+        return page
 
     def _build_compare(self):
         self.list_cmp = QListWidget()
@@ -1087,10 +1126,103 @@ class HarmonicsTab(QWidget):
     def _current_figure(self):
         """Figure of the visible sub-tab (Preview, R(T), Heating, Hall, Comparison)."""
         w = self.tabs.currentWidget()
+        if w.isAncestorOf(self.cmp_stack):
+            w = self.cmp_stack.currentWidget()
         plots = [w] if isinstance(w, PlotWidget) else w.findChildren(PlotWidget)
         if not plots:
             raise ValueError("No plot visible.")
         return plots[0].figure
+
+    # ------------------------------------------------------------ analysis steps
+    def _sweep_steps(self, r, part: str = "") -> list:
+        """What was done to the curves of a field sweep before any fit."""
+        s = getattr(r, "used", None) or self.settings_used
+        out = []
+        fd = (r.meta or {}).get("Filter delay corrected")
+        if fd and not r.is_steps:
+            out.append(step("lock-in delay correction", settings=str(fd)))
+        if s is not None:
+            out.append(step("field grid", method=hh.METHODS.get(s.method, s.method), step_Oe=r.field_step,
+                            restart=hh.RESTART_MODES.get(s.restart, s.restart)))
+        if r.unit == "µΩ cm":
+            dim = {} if s is None else {"t_um": s.t_um, **({"L_um": s.L_um, "w_um": s.w_um}
+                                                          if r.geometry == "xx" else {})}
+            out.append(step("resistivity", geometry=r.geometry, **dim,
+                            current=None if s is None or r.resistive else s.current_source))
+        if part:
+            out.append(step({"sym": "symmetrised", "antisym": "antisymmetrised"}[part]))
+        return out
+
+    @staticmethod
+    def _rotation(r, col) -> list:
+        phi = r.hall_phi.get(hh.pair_key(col), 0.0) if hh.pair_cols(col) else 0.0
+        return [step("phase rotation", phi_deg=float(phi))] if phi else []
+
+    @staticmethod
+    def _hall_step(r, col) -> dict:
+        h = r.hall[col]
+        return step("normal Hall subtracted", signal=hh.short_name(col), B_min_T=h.get("bmin_T"),
+                    model=hh.HALL_MODELS.get(h.get("model"), h.get("model")),
+                    slope_V_per_T=h["slope_V_per_Oe"] * hh.OE_PER_T)
+
+    def _sweep_curves(self, r) -> list:
+        """Curves of a field sweep for the database: sym/antisym of every signal and what was made of
+        them (phase rotation, normal Hall subtraction, inductance, Hall fit). The most processed
+        one is the main curve, shown by the Comparison with 'Use evaluated data'."""
+        up = r.loop[r.loop[hh.BRANCH] == "up"]
+        B = up[hh.FIELD_COL].to_numpy(float) / hh.OE_PER_T
+        curves = []
+        for col in r.value_cols:
+            name = hh.short_name(col)
+            for part in ("sym", "antisym"):
+                curves.append(Curve(f"{name} {part}", B, up[f"{col}_{part}"].to_numpy(float), "B (T)",
+                                    f"{name} {part} ({r.unit})", single=True, steps=self._sweep_steps(r, part)))
+        want = "antisym" if r.geometry == "xy" else "sym"
+        first = [c for c in r.value_cols if hh.harmonic_of(c) == 1] or list(r.value_cols)
+        names = [hh.short_name(c) for c in first]
+        first = next((n for n in names if n in (hh.short_name(hh.ROT_R), hh.short_name(hh.RE1))),
+                     names[0] if names else None)
+        main = next((c for c in curves if c.name == f"{first} {want}"), None)
+
+        quantity = {"V": "R" if r.resistive else "V", "Ω": "R"}.get(r.unit, "rho")
+
+        def add(col, comp, name, steps, label=None, rotate=True):
+            try:
+                b, br, y, unit = hh.get_curve(r, col, comp, quantity, rotate)
+            except (ValueError, KeyError):
+                return None
+            m = np.asarray(br) == "up"
+            if not m.any():
+                return None
+            curves.append(Curve(name, np.asarray(b, float)[m] / hh.OE_PER_T, np.asarray(y, float)[m], "B (T)",
+                                f"{label or name} ({unit})", single=True, steps=steps))
+            return curves[-1]
+
+        for col in hh.VOLTAGE_COLS:             # signals in volt, get_curve converts them
+            rot, name = self._rotation(r, col), hh.short_name(col)
+            for part in ("sym", "antisym") if rot else ():
+                c = add(col, part, f"{name} {part} rotated", self._sweep_steps(r, part) + rot)
+                if c is not None and name == first and part == want:
+                    main = c
+        for col in r.hall:
+            c = add(col, "hall", f"{hh.short_name(col)} antisym - normal Hall",
+                    self._sweep_steps(r, "antisym") + [self._hall_step(r, col)], rotate=False)
+            main = c or main
+        if self.induction.evaluated(r):
+            for col, name in (("Ind R [Ohm]", "R corrected"), ("Ind L [H]", "L")):
+                for part in ("sym", "antisym"):
+                    c = add(col, part, f"Inductance {name} {part}", self.induction.db_steps(r, part))
+                    if c is not None and name == "L" and part == want:
+                        main = c
+        fits = self.hall_fit.db_curves(r)
+        main = next((c for c in fits if c.main), None) or main
+        curves += fits
+        par = {k: (float(v), hh.PARAMS[k][1]) for k in ("T", "I", "f", "angle")
+               for v in [hh.param_value(r, k)] if v is not None}
+        for c in curves:
+            c.params = dict(par)
+            c.main = c is main
+        return curves
 
     def db_record(self) -> list:
         """One database entry per evaluated field sweep (sym/antisym of every signal,
@@ -1113,19 +1245,16 @@ class HarmonicsTab(QWidget):
             up = r.loop[r.loop[hh.BRANCH] == "up"]
             B = up[hh.FIELD_COL].to_numpy(float) / hh.OE_PER_T
             res += _standard_numbers(r, up, B, {x.key for x in res})
-            curves = []
-            for col in r.value_cols:
-                name = hh.short_name(col)
-                for part in ("sym", "antisym"):
-                    curves.append(Curve(f"{name} {part}", B, up[f"{col}_{part}"].to_numpy(float), "B (T)",
-                                        f"{name} {part} ({r.unit})", single=True))
-            curves += self.hall_fit.db_curves(r)
+            mr_state = self.mr_fit.state(r)
+            curves = self._sweep_curves(r)
+            steps = [step("two-band fit" if c.get("kind") == "two_band" else "HLN fit",
+                          **{k: v for k, v in c.items() if k != "kind"}) for c in mr_state]
+            steps += self.hall_fit.db_steps(r)
             settings = {"unit": r.unit, "field_step_Oe": r.field_step}
             settings.update({k: str(v) for k, v in (r.meta or {}).items()})
             hall_state = self.hall_fit.state(r)
             if hall_state:
                 settings["_hall_fit"] = hall_state        # reopened by restore_saved()
-            mr_state = self.mr_fit.state(r)
             if mr_state:
                 settings["_mr_fit"] = mr_state            # refitted by restore_saved()
             ind_state = self.induction.state(r)
@@ -1139,17 +1268,24 @@ class HarmonicsTab(QWidget):
                 dT = hu["dT_2w [K]"].to_numpy(float)
                 res.append(Result("dT_2w max", float(np.nanmax(np.abs(dT))), None, "K"))
                 curves.append(Curve("heating dT_2w", hu[hh.FIELD_COL].to_numpy(float) / hh.OE_PER_T, dT,
-                                    "B (T)", "ΔT_2ω (K)", single=True))
+                                    "B (T)", "ΔT_2ω (K)", single=True,
+                                    steps=self._sweep_steps(r) + [step("heating from the 3rd harmonic")]))
             out.append(Measurement(sample="", technique="R(H)", raw_path=str(r.path), label=r.tag,
-                                   measured_at=file_date(r.path), settings=settings, curves=curves,
+                                   measured_at=file_date(r.path), settings=settings, curves=curves, steps=steps,
                                    results=[x for x in res if x.value is not None], files=files))
         for rt in self.rts.values():
+            fd = (rt.meta or {}).get("Filter delay corrected")
+            par = {"B": ((rt.B_oe or 0) / hh.OE_PER_T, "T")}
+            if rt.current_A:
+                par["I"] = (rt.current_A * 1e6, "µA")
             res = [Result("B", (rt.B_oe or 0) / hh.OE_PER_T, None, "T")]
             if rt.current_A:
                 res.append(Result("I", rt.current_A, None, "A"))
             out.append(Measurement(sample="", technique="R(T)", raw_path=str(rt.path), label=rt.label,
                                    measured_at=file_date(rt.path), results=res,
-                                   curves=[Curve("R (Ohm)", rt.T, rt.R, "T (K)", "R (Ω)")]))
+                                   curves=[Curve("R (Ohm)", rt.T, rt.R, "T (K)", "R (Ω)", kind="R (Ω)", main=True,
+                                                 params=par, steps=[step("lock-in delay correction", settings=str(fd))]
+                                                 if fd else [])]))
         for rp in self.rphis.values():
             try:
                 col, q, kind, unit, fit = self._rphi_fit(rp)
@@ -1163,10 +1299,20 @@ class HarmonicsTab(QWidget):
             pc, ym, _, _ = hh.bin_phi(rp.phi, y, self.sp_phi_bin.value())
             settings = {"quantity": q, "channel": kind, "fit orders": str(fit["orders"]), "R2": f"{fit['R2']:.5f}"}
             settings.update({k: str(v) for k, v in (rp.meta or {}).items()})
+            nm, bin_ = hh.short_name(col), self.sp_phi_bin.value()
+            how = [step("resistivity", rho_factor=rp.rho_factor)] if q == "rho" else []
+            how += [step("binned", width_deg=bin_)] if bin_ else []
+            par = {"B": ((rp.B_oe or 0) / hh.OE_PER_T, "T")}
+            if rp.T_K is not None:
+                par["T"] = (float(rp.T_K), "K")
+            if rp.current_A:
+                par["I"] = (rp.current_A * 1e6, "µA")
             out.append(Measurement(sample="", technique="R(φ)", raw_path=str(rp.path), label=rp.label,
                                    measured_at=file_date(rp.path), settings=settings,
                                    results=[x for x in res if x.value is not None],
-                                   curves=[Curve(f"{hh.short_name(col)} ({unit})", pc, ym, "φ (°)", f"{unit}")]))
+                                   steps=[step("Fourier fit", signal=nm, channel=kind, orders=list(fit["orders"]))],
+                                   curves=[Curve(f"{nm} ({unit})", pc, ym, "φ (°)", f"{unit}", main=True,
+                                                 params=par, steps=how)]))
         return out
 
     def on_remove(self):
@@ -1243,6 +1389,7 @@ class HarmonicsTab(QWidget):
                     sp = replace(s, orientation=o if o and not o.is_empty() else None,
                                  device_geometry=self.zi_geo.get(path))
                     for res in hh.process_path(path, sp, self.log):
+                        res.used = sp           # settings of this evaluation (analysis steps)
                         if isinstance(res, hh.FileResult):
                             self.sweeps[str(res.path)] = res
                             if res.csv_path:

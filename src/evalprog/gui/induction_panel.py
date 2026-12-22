@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QMessageBox, QPushButton,
 
 from evalprog.core import harmonics as hh
 from evalprog.core import induction as ind
+from evalprog.db.evaluated import step
 from evalprog.db.store import Result
 
 from .widgets import PlotWidget, combo, fold_group, hbox, scroll_panel, show_error, spin
@@ -27,6 +28,8 @@ class InductionPanel(QWidget):
     def __init__(self, tab, parent=None):
         super().__init__(parent)
         self.tab = tab
+        self.applied: set = set()              # sweeps whose correction was set by hand / applied to all
+        self._start = None                     # (sweep, settings) when the sweep was selected
         self.params: dict[str, tuple] = {}     # sweep path -> (phi_deg, C_F, f_Hz) of the last save
         self._df = None
         self._timer = QTimer(self)
@@ -172,6 +175,10 @@ class InductionPanel(QWidget):
                 self.sp_cmax.setValue(C * 1e9)
             self.sp_phi.setValue(phi)
             self.sp_C.setValue(C * 1e9)
+        # settings left over from another sweep are no evaluation of this one until they are changed
+        path = str(res.path) if res is not None else None
+        if self._start is None or self._start[0] != path:
+            self._start = (path, self._settings())
         self._later()
 
     def _comp(self) -> str:
@@ -197,6 +204,8 @@ class InductionPanel(QWidget):
             return
         self._df = df
         res.induction = self._settings()        # the Comparison uses the last shown settings
+        if self._start and self._start[0] == str(res.path) and self._start[1] != res.induction:
+            self.applied.add(str(res.path))
         with hh.MPL_LOCK:
             ind.plot_induction(fig, df, self._comp(),
                                f"{res.path.stem}: f = {df.attrs['f_Hz']:.6g} Hz, φ = {self.phi():.2f}°, "
@@ -227,6 +236,7 @@ class InductionPanel(QWidget):
         n = 0
         for r in self.tab.sweeps.values():
             r.induction = self._settings()
+            self.applied.add(str(r.path))
             n += 1
         self.tab.log(f"Inductance: φ = {self.phi():.3f}°, C = {self.sp_C.value():.4g} nF"
                      + (f", NHE |B| ≥ {self.nhe()[0]:g} T" if self.nhe()[0] else "")
@@ -244,6 +254,21 @@ class InductionPanel(QWidget):
             self.tab.log(f"  ✓ saved: {p.parent.name}/{p.name}")
 
     # ------------------------------------------------------------ database
+    def evaluated(self, res) -> bool:
+        """Was a correction (φ, C or normal Hall subtraction) made for this sweep?"""
+        p, key = getattr(res, "induction", None) or {}, str(res.path)
+        return bool(p) and (key in self.applied or key in self.params) \
+            and bool(p.get("phi") or p.get("C_F") or p.get("nhe_bmin"))
+
+    def db_steps(self, res, part: str) -> list:
+        p = res.induction
+        out = self.tab._sweep_steps(res)
+        out.append(step("impedance correction", phi_deg=p["phi"], C_nF=p["C_F"] * 1e9, f_Hz=p.get("f")))
+        if p.get("nhe_bmin") and part == "antisym":
+            out.append(step("normal Hall subtracted", B_min_T=p["nhe_bmin"], model=hh.HALL_MODELS.get(p.get("nhe_model"))))
+        out.append(step({"sym": "symmetrised", "antisym": "antisymmetrised"}[part]))
+        return out
+
     def state(self, res) -> dict | None:
         """φ, C, f and NHE settings of this sweep for the database (reopened by :meth:`restore`)."""
         st = getattr(res, "induction", None)

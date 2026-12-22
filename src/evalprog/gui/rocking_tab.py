@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QCheckBox, QPushButton, QSplitter, QTabWidget, QWi
 
 from evalprog.core.xrd import rocking as rk
 from evalprog.db.naming import guess_sample
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import now, save_canvas, write_frame, write_origin
@@ -162,6 +163,8 @@ class RockingTab(QWidget):
         self.tabs.addTab(prev, "Preview")
         self.tabs.addTab(self.cmp, "Comparison")
         analysis_layout(self, panel, self.tabs, self.log_box)
+        self.db.marks.add(self.list, lambda r, _k, _t: self._cmp_file(id(self.entries[r]))
+                          if r < len(self.entries) else None)
         remember("rocking", {"profile": self.cb_profile, "two": self.chk_two, "diffuse": self.cb_diffuse,
                              "bg": self.cb_bg, "weights": self.cb_weights, "unit": self.cb_unit})
         self._refresh()
@@ -207,7 +210,8 @@ class RockingTab(QWidget):
             p = {"tt": s.two_theta, "fwhm": f.main.fwhm_arcsec if f is not None else None}.get(param)
             if p is not None:
                 parts["param"] = f"{p:.4g}" + ("°" if param == "tt" else "\"")
-            curves.append({"x": (x - off) * sc, "y": y, "p": p, "parts": parts, "name": s.name})
+            curves.append({"x": (x - off) * sc, "y": y, "p": p, "parts": parts, "name": s.name,
+                           "steps": [self._centre_step(e)] if rel else []})
             first = first or s.path
         if not curves:
             raise ValueError("None of the marked scans can be shown (see log).")
@@ -581,11 +585,29 @@ class RockingTab(QWidget):
                 f"{f.x_range[1]:.5f}", "scan axis": s.axis, "chi2_red": f.chi2_red}
         if "kalpha1" in s.meta:
             sets["wavelength"] = s.meta["kalpha1"]
-        curves = [Curve("rocking curve", s.omega, s.intensity, "ω (°)", "Intensity"),
-                  Curve("fit", f.x, f.y_fit, "ω (°)", "Intensity (fit)")]
+        info = dict(axes="logy", params={k: v for k, v in (("tt", (s.two_theta, "°")),
+                                                          ("fwhm", (m.fwhm_arcsec, "arcsec"))) if v[0] is not None})
+        curves = [Curve("rocking curve", s.omega, s.intensity, "ω (°)", "Intensity", kind="rocking curve (ω)", **info),
+                  Curve("fit", f.x, f.y_fit, "ω (°)", "Intensity (fit)", fit_of="rocking curve"),
+                  Curve("centred curve", s.omega - m.center, s.intensity, "Δω (°)", "Intensity (counts)",
+                        kind="rocking curve (Δω)", main=True, steps=[self._centre_step(e)], **info),
+                  Curve("centred fit", f.x - m.center, f.y_fit, "Δω (°)", "Intensity (counts)", fit_of="centred curve")]
+        steps = [step("rocking curve fit", profile=f.describe(), weights=f.weights, omega_min_deg=f.x_range[0],
+                      omega_max_deg=f.x_range[1])]
         return Measurement(sample="", technique=TECHNIQUE, raw_path=str(s.path) if s.path else None,
                            label=s.label, measured_at=file_date(s.path), settings=sets, results=res,
-                           curves=curves)
+                           curves=curves, steps=steps)
+
+    @staticmethod
+    def _centre_step(e) -> dict:
+        """Where Δω = 0 is: at the fitted ω0, without a fit at the maximum of the scan."""
+        if e["fit"] is not None:
+            return step("centred at the fitted ω0", omega0_deg=e["fit"].main.center)
+        return step("centred at the maximum")
+
+    def _cmp_file(self, key):
+        e = next((e for e in self.entries if id(e) == key), None)
+        return (e["scan"].path, e["scan"].label or "") if e is not None and e["scan"].path else None
 
     def db_record(self):
         """Fitted scans of the sample in the name box (the selected scan always counts)."""

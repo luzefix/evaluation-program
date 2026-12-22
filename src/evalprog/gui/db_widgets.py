@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QDialo
                                QSpinBox, QWidget)
 
 from evalprog.core.export import save_canvas
+from evalprog.db import evaluated
 from evalprog.db.naming import guess_sample
 from evalprog.db.store import SAMPLE_TYPES, Database, Measurement, get_db
 
@@ -442,13 +443,19 @@ class SaveToDB:
     ``build`` is called on *Save* and returns a :class:`Measurement` without the
     sample name (it is taken from the editable box), or raises ``ValueError``.
     Call :meth:`set_source` after loading a file to pre-fill the sample name.
+
+    Only the *Save to database* button writes an evaluation (changing a slider never does). It
+    stores results, curves and the analysis steps with their parameters (``Measurement.steps``,
+    ``Curve.steps``, see evalprog.db.evaluated). ``marks`` shows in the lists of the tab which
+    measurements are saved.
     """
 
     def __init__(self, technique: str, build: Callable[[], Measurement], parent=None,
                  name_edit: QLineEdit | None = None, figure: Callable | None = None,
                  title: Callable[[], str] | None = None, main_axes: Callable | None = None,
-                 kind: Callable[[], str | None] | None = None):
+                 kind: Callable[[], str | None] | None = None, extra_techniques=()):
         self.technique = technique
+        self.extra_techniques = tuple(extra_techniques)   # other techniques this tab saves (R(H) tab: R(T))
         # kind of evaluation currently shown (e.g. 'XRF' for the fringes sub-tab of the XRD tab); an
         # export of another kind is its own row in the lab book, it never replaces the other one
         self._kind = kind
@@ -482,14 +489,19 @@ class SaveToDB:
         self.ed_note.setPlaceholderText("optional note")
         self.chk_replace = QCheckBox("overwrite earlier entry of this file")
         self.chk_replace.setChecked(True)
-        self.chk_auto = QCheckBox("save automatically after each evaluation / export")
-        self.chk_auto.setChecked(str(settings().value(f"db_auto_{technique}", "true")).lower() == "true")
-        self.chk_auto.toggled.connect(lambda v: settings().setValue(f"db_auto_{technique}", "true" if v else "false"))
+        self.chk_auto = QCheckBox("also save automatically after each evaluation / export")
+        self.chk_auto.setToolTip("Off (default): an evaluation is stored only with 'Save to database'")
+        self.chk_auto.setChecked(str(settings().value(f"db_autosave_{technique}", "false")).lower() == "true")
+        self.chk_auto.toggled.connect(lambda v: settings().setValue(f"db_autosave_{technique}",
+                                                                    "true" if v else "false"))
         self._timer = QTimer()
         self._timer.setSingleShot(True)
         self._timer.setInterval(1000)
         self._timer.timeout.connect(lambda: self._save(silent=True))
         self.btn = QPushButton("Save to database")
+        self.btn.setToolTip("Stores results, evaluated curves and the analysis steps with their parameters. "
+                            "The measurement is then marked in the lists, and the Comparison can use it "
+                            "('Use evaluated data').")
         self.btn.clicked.connect(self.on_save)
         self.btn_elab = QPushButton("Append plot to elabFTW entry …")
         self.btn_elab.setToolTip("Adds one row (figure, key measurement parameters, main results, data path) "
@@ -532,6 +544,90 @@ class SaveToDB:
         self._set_badge()
         BUS.changed.connect(self._refresh_completer)
         self._refresh_completer()
+        from .saved_marks import SavedMarks
+        self.host = None                # widget with the loaded files, if it is not ``parent``
+        self._pending_files: dict[str, list] = {}   # exports of evaluations that are not saved yet
+        self.marks = SavedMarks(self)
+        self._touch = False             # evaluated since the last check
+        self._touched: set = set()      # files evaluated or saved since the program started: only these
+        #                                 can differ from what is saved (a file that was only loaded cannot)
+        self._state = ""                # '', 'saved' or 'changed' (since it was saved)
+        # a changed control may change the evaluation: compared with the saved one a moment later
+        self._ctl_timer = QTimer()
+        self._ctl_timer.setSingleShot(True)
+        self._ctl_timer.setInterval(900)
+        self._ctl_timer.timeout.connect(self._controls_changed)
+        QTimer.singleShot(0, self._watch_controls)
+
+    # ----------------------------------------------------------- saved / changed since
+    def techniques(self) -> tuple:
+        """Database techniques whose entries belong to this tab."""
+        from .loading import IMPORTERS, key_for_technique
+        k = key_for_technique(self.technique)
+        return tuple(dict.fromkeys((self.technique, *(IMPORTERS[k].techniques if k else ()),
+                                    *self.extra_techniques)))
+
+    def loaded_files(self) -> list:
+        """Raw files loaded in the tab now."""
+        from .loading import IMPORTERS, key_for_technique
+        k = key_for_technique(self.technique)
+        try:
+            return IMPORTERS[k].paths(self.host or self.parent) if k else []
+        except Exception:
+            return []
+
+    def _watch_controls(self):
+        from PySide6.QtWidgets import QAbstractSlider, QAbstractSpinBox
+        from .common import ComparisonPanel
+        try:
+            ws = (self.host or self.parent).findChildren(QWidget)
+        except (AttributeError, RuntimeError):
+            return
+        skip = [w for w in ws if isinstance(w, ComparisonPanel)] + [self.group]
+        for w in ws:
+            if any(p.isAncestorOf(w) for p in skip):
+                continue
+            if isinstance(w, QAbstractSpinBox) and hasattr(w, "valueChanged"):
+                w.valueChanged.connect(self._later_check)
+            elif isinstance(w, QComboBox):
+                w.currentIndexChanged.connect(self._later_check)
+            elif isinstance(w, QCheckBox):
+                w.toggled.connect(self._later_check)
+            elif isinstance(w, QAbstractSlider) and hasattr(w, "sliderReleased"):
+                w.sliderReleased.connect(self._later_check)
+
+    def _later_check(self, *_):
+        self._ctl_timer.start()
+
+    def _controls_changed(self):
+        try:
+            idx = self.marks.index()
+            if any(idx.find(p) for p in self.loaded_files()):
+                self.update_key_results()
+        except Exception:
+            pass
+
+    def _check_saved(self, ms):
+        """Badge and marks: is what the tab shows the saved evaluation?"""
+        try:
+            if self._touch:
+                self._touched.update(evaluated.norm_path(m.raw_path) for m in ms)
+                self._touch = False
+            self.marks.check([m for m in ms if evaluated.norm_path(m.raw_path) in self._touched])
+            state, found = self.marks.status(ms)
+        except Exception:
+            return
+        if state == "changed":
+            n = sum(1 for e in found if e.key in self.marks.changed)
+            self._set_badge("✎ changed since it was saved" + (f" ({n} of {len(found)})" if len(found) > 1 else "")
+                            + " – press Save to keep it", warn=True)
+        elif state == "saved":
+            missing = len(ms) - len(found)
+            self._set_badge(f"✔ evaluation saved {max(e.when for e in found)}"
+                            + (f" ({missing} more not saved)" if missing > 0 else ""))
+        elif self._state:
+            self._set_badge()
+        self._state = state
 
     def to_bar(self) -> QWidget:
         """Re-arranges the 'Database' group as a compact two-row bar (for the bottom of a tab):
@@ -654,6 +750,8 @@ class SaveToDB:
         self.ed_sample.blockSignals(False)
         self._on_name()
         self.lbl.setText("")
+        self._state = ""
+        self._ctl_timer.start()        # saved evaluation of this file?
         self._set_badge()      # not recognised: asked on the first evaluation / save (see auto)
 
     def sample_for(self, raw_path) -> str:
@@ -788,6 +886,7 @@ class SaveToDB:
 
     def auto(self):
         """Call after every evaluation: saves (debounced) if automatic saving is on."""
+        self._touch = True
         self._key_timer.start()
         if not self._sample_ok(self.sample()) and self._source not in self._asked:
             self._ask_timer.start()          # 'Which sample?' once the evaluation has finished
@@ -824,16 +923,48 @@ class SaveToDB:
                 "(each is saved under its own sample)"
         self.lbl_key.setText(text)
         self.lbl_key.setVisible(bool(text))
+        if ms:
+            self._check_saved(ms)
 
     def attach(self, path, role="export"):
-        """Call after writing an evaluated file: stores the entry and the file's path."""
+        """Call after writing an evaluated file: notes its path at the saved evaluation. If that is
+        not saved (or changed since), the path is kept and goes in with *Save to database*."""
         if not path:
+            return
+        if not self.chk_auto.isChecked():
+            self._attach_only([(role, str(path))])
             return
         if not self.sample():
             self.lbl.setText("Enter a sample name to keep track of exported files in the database.")
             return
         self._timer.stop()
         self._save(silent=True, files=[(role, str(path))])
+
+    def _attach_only(self, files, note=True):
+        """Adds file links to the saved entries of the current evaluation without saving it."""
+        links = all(str(p).startswith(("http://", "https://")) for _r, p in files)
+        done = 0
+        try:
+            ms = self.build()
+            ms = ms if isinstance(ms, list) else [ms]
+            self._check_saved(ms)
+            db = current_db()
+            if not getattr(db, "offline", False):
+                for m in ms:
+                    e = self.marks.index().newest(m.raw_path, m.label or "") if m.raw_path else None
+                    if e is None or e.id < 0 or (e.key in self.marks.changed and not links):
+                        continue
+                    db.add_files(e.id, files)
+                    done += 1
+        except Exception:
+            done = 0
+        if done:
+            if note:
+                self.lbl.setText(f"file {Path(files[-1][1]).name} noted at the saved evaluation.")
+            return
+        self._pending_files.setdefault(self._source, []).extend(files)
+        text = "this evaluation is not in the database yet – press 'Save to database' to keep it."
+        self.lbl.setText(self.lbl.text() + "<br>" + text if not note else "Exported; " + text)
 
     def _save(self, silent=False, files=()):
         name = self.sample()
@@ -894,6 +1025,8 @@ class SaveToDB:
                 per[id(m)] = self.sample_for(getattr(m, "raw_path", "")) or name
             names = list(dict.fromkeys(per.values()))
             new_names = [n for n in names if db.get_sample(n) is None]
+            files = list(files) + self._pending_files.get(self._source, [])
+            offline = getattr(db, "offline", False)
             for m in ms:
                 m.sample = per[id(m)]
                 m.technique = m.technique or self.technique
@@ -906,12 +1039,18 @@ class SaveToDB:
                     m.settings = dict(m.settings or {}, _controls=ctl)
                 if warn:
                     m.notes = ((m.notes or "") + " ⚠ " + "; ".join(warn)).strip()
+                evaluated.attach(m)         # analysis steps, what each curve is
                 db.save_measurement(m, replace=self.chk_replace.isChecked())
+                if offline:
+                    self.marks.keep_offline(m)
+            self._pending_files.pop(self._source, None)
+            self._touched.update(evaluated.norm_path(m.raw_path) for m in ms)
         except Exception as exc:
             return fail(str(exc), exc)
         nres, ncur = sum(len(m.results) for m in ms), sum(len(m.curves) for m in ms)
+        nst = max((len(m.steps) + max((len(c.steps) for c in m.curves), default=0) for m in ms), default=0)
         what = (f"{len(ms)} measurements, " if len(ms) > 1 else "") + f"{nres} result(s)" + \
-            (f", {ncur} curve(s)" if ncur else "")
+            (f", {ncur} curve(s)" if ncur else "") + (f", {nst} analysis step(s)" if nst else "")
         if files:
             what += f", file {Path(files[-1][1]).name}"
         if len(names) > 1:
@@ -936,8 +1075,8 @@ class SaveToDB:
                 if sub:
                     self.lbl.setText(self.lbl.text() + f" Substrate of {n}: {sub}.")
         self._on_name()
+        self.marks.saved()
         changed_soon()
-
 
     # ----------------------------------------------------------- archive
     def on_archive(self):
@@ -986,7 +1125,12 @@ class SaveToDB:
             if not (db.get_sample(name) or {}).get("series"):
                 db.update_sample(name, series=ar.series_of(name, series))
             for m in ms:
+                ctl = _controls_of(self.parent)
+                if ctl:
+                    m.settings = dict(m.settings or {}, _controls=ctl)
+                evaluated.attach(m)
                 db.save_measurement(m, replace=self.chk_replace.isChecked())
+            self.marks.saved()
             overview = ar.series_overview(db, root, name, series)
         except Exception as exc:
             QApplication.restoreOverrideCursor()
@@ -1141,7 +1285,11 @@ class SaveToDB:
         self.lbl.setOpenExternalLinks(True)
         if dlg.chk_attach.isChecked():
             # link of the entry and of the row (Ref): the Database tab opens the lab book from them
-            self._save(silent=True, files=[("elabFTW entry", link), ("elabFTW row", f"{link}#{row.ref}")])
+            files = [("elabFTW entry", link), ("elabFTW row", f"{link}#{row.ref}")]
+            if self.chk_auto.isChecked():
+                self._save(silent=True, files=files)
+            else:
+                self._attach_only(files, note=False)
 
     def _connect_entry(self, client, kind, eid, sample_row, sample, row, is_new):
         """Link a measurement entry with the sample entry and tag it (best effort, never fails the export)."""

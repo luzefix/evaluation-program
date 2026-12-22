@@ -18,6 +18,7 @@ from evalprog import materials
 from evalprog.core.xrd import fringes as fr
 from evalprog.core.xrd import io as xio
 from evalprog.core.xrd.peaks import ka2_position
+from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Result
 
 from .common import run_async
@@ -372,11 +373,25 @@ class FringePanel(QWidget):
                     Result("thickness (SL fit)", p["thickness"] / 10, None, "nm", lab)]
         return out
 
-    def db_curves(self) -> list:
+    def db_steps(self) -> list:
+        r = self.results.get(id(self.tab.scan), {}) if self.tab.scan is not None else {}
+        out = []
+        if r.get("laue") is not None:
+            out.append(step("Laue fringes", kind="positions of the maxima"))
+        for key, name in (("laue_fit", "Laue fit"), ("sl_fit", "superlattice fit")):
+            f = r.get(key)
+            if f is not None and len(f.x):
+                out.append(step(name, two_theta_min=float(min(f.x)), two_theta_max=float(max(f.x)),
+                                **{str(k): v for k, v in f.fixed.items()}))
+        if r.get("sat") is not None:
+            out.append(step("superlattice satellites", SL0_deg=r["sat"].tt0))
+        return out
+
+    def db_curves(self, fit_of: str = "") -> list:
         r = self.results.get(id(self.tab.scan), {}) if self.tab.scan is not None else {}
         out = []
         for key, name in (("laue_fit", "Laue model"), ("sl_fit", "superlattice model")):
             f = r.get(key)
             if f is not None:
-                out.append(Curve(name, f.x, f.y_fit, "2θ (°)", "Intensity (counts)"))
+                out.append(Curve(name, f.x, f.y_fit, "2θ (°)", "Intensity (counts)", fit_of=fit_of))
         return out
