@@ -32,6 +32,7 @@ SECTIONS = {
     "relax": "Relaxation",
     "rf_step": "R(f) Frequenzscan",
     "noise": "Rauschanalyse",
+    "iv": "IV-Kennlinien",
     "noise_tc": "Rauschanalyse Zeitkonstante",
     "xrd": "XRD 2θ-ω",
     "xrc": "Rocking curve",
@@ -91,6 +92,11 @@ TECHNIQUES = {
         "section": "rf_step",
         "params": [("T", "T", "K"), ("H", "H", "T"), ("I", "I", "µA"), ("Fitmodell", "model_name", "")],
         "results": ["fc", "tau", "f_peak", "f0", "Q", "gamma", "alpha", "n"],
+    },
+    "IV": {
+        "section": "iv",
+        "params": [("T", "T", "K"), ("H", "H", "T"), ("V_crit", "V_crit_uV", "µV"), ("Spannung", "voltage_column", "")],
+        "results": ["R", "Ic_plus", "Ic_minus", "dIc", "eta", "n_plus", "n_minus"],
     },
     "Noise": {
         "section": "noise",
@@ -224,6 +230,7 @@ KEY_RESULTS = {
     "MPMS": ["Ms*", "Hc*", "Tc (inflection)", "theta_CW", "mu_eff", "H_EB*"],
     "Heat capacity": ["gamma", "theta_D", "Tc_jump", "T_peak"],
     "Noise": ["alpha", "A_1Hz"],
+    "IV": ["Ic_plus", "Ic_minus", "eta"],
     "Relaxation": ["tau*", "beta"],
     "f-Scan": ["fc", "tau", "Q"],
 }

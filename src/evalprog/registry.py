@@ -50,6 +50,7 @@ METHODS: list[Method] = [
     Method("rt", "R(T)", "Transport", "both", "rt_tab", "RTTab"),
     Method("harmonics", "R(H) / Harmonics", "Transport", "film", "harmonics_tab", "HarmonicsTab",
            pages=("R(H)", "Hall & MR", "Higher harmonics", "Inductance")),
+    Method("iv", "IV", "Transport", "both", "iv_tab", "IVTab"),
     Method("noise", "Noise", "Transport", "both", "noise_tab", "NoiseTab"),
     Method("relaxation", "Relaxation", "Transport", "both", "relaxation_tab", "RelaxationTab"),
     Method("fsweep", "f-Sweep", "Transport", "both", "fsweep_tab", "FreqSweepTab"),

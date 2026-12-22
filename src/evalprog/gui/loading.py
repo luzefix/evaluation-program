@@ -61,6 +61,8 @@ IMPORTERS: dict[str, Importer] = {
                    _attr_paths("datasets", lambda d: d.path)),
     "harmonics": Importer("harmonics", "R(H) / Harmonics", frozenset({".txt", ".dat", ".csv", ".lvm", ".h5"}),
                           ("R(H)", "R(φ)", "R(H) stepwise"), "R(H)", _attr_paths("files")),
+    "iv": Importer("iv", "IV characteristics", frozenset({".h5", ".hdf5", ".csv"}), ("IV",), "IV",
+                   lambda t: _uniq(getattr(t, "loaded_paths", lambda: [])())),
     "noise": Importer("noise", "Noise", frozenset({".h5", ".hdf5", ".csv"}), ("Noise",), "Noise",
                       _attr_paths("files", lambda f: f.path)),
     "relaxation": Importer("relaxation", "Relaxation", frozenset({".h5", ".hdf5", ".csv", ".dat", ".txt"}),

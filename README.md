@@ -283,6 +283,24 @@ Parameters can be fixed; errors are 1σ from the covariance, derived quantities 
 by error propagation; quality χ²_red, R², AIC, BIC. Ticked entries are fitted together
 (*Fit all*); *Fit results* plots each parameter against T, H or f.
 
+## IV
+
+Current-voltage curves of the IV program (Keithley 2611A + PPMS). Load the `.h5` files (single or collection
+files, files or whole folders, drag & drop); a CSV copy has no set points and settings and is only used
+together with the `.h5` next to it. Kinds: `iv`, `dc_nr`, `ic`, `rt`, `rectify`.
+
+* **Curves**: V(I), log-log and dV/dI per branch, coloured by T or µ0H, compliance points marked.
+* **Ic(T, H)**: Ic± (and Ir±) from |V| ≥ V_crit on the outward branch, linearly interpolated, uncertainty ≥ half
+  the local current step; optional n from V ∝ Iⁿ.
+* **Diode**: ΔIc = Ic+ − |Ic−|, η = ΔIc/(Ic+ + |Ic−|), ΔIc_anti, η_anti, η_sym; η is also shown for 0.25 … 4 × V_crit.
+  Warnings: sign change of η with V_crit (offset even in I), η(H = 0) or η_sym ≠ 0 (remanent field, trapped
+  vortices; reported, not corrected), Ir < Ic (Joule heating), compliance, aborted branches.
+* **Symmetry**: V_oe, V_oo, V_ee, V_eo and γ = V_eo/(V_oe·I·|H|) from the ±I and ±H partners (fields without
+  partner are listed). γ is only meaningful in the roughly linear range, not around Ic.
+* `rt` runs can be sent to the R(T) tab; `rectify` runs give V_dc(I).
+
+Without the GUI: `evalprog.core.iv.io.load_paths(...)` and `evalprog.core.iv.analysis`.
+
 ## Noise
 
 Noise spectra of lock-in time series (tab *Noise*), e.g. a measurement at a fixed field

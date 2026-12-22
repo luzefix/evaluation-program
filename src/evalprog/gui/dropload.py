@@ -45,6 +45,14 @@ def expand(urls) -> list[Path]:
     return out
 
 
+def _is_iv(path: Path) -> bool:
+    try:
+        from evalprog.core.iv.io import is_iv_file
+        return is_iv_file(path)
+    except Exception:
+        return False
+
+
 def _head(path: Path, n=6000) -> str:
     try:
         with open(path, "rb") as f:
@@ -167,6 +175,9 @@ class DropFilter(QObject):
         pref = self._key_of(target if target is not None else w.current_tab())
         errs, asked, by_key = [], {}, {}
         for p in files:
+            if p.suffix.lower() in (".h5", ".hdf5") and _is_iv(p):      # unmistakable: attributes kind + config_iv
+                by_key.setdefault("iv", []).append(str(p))
+                continue
             c = candidates(p)
             if not c:
                 errs.append(f"{p.name}: file type {p.suffix or '(none)'} not supported")

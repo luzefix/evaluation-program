@@ -12,7 +12,7 @@ import evalprog
 # page title (sidebar / sub-tab) -> README heading
 SECTIONS = {
     "2θ-ω scan": "XRD", "XRD": "XRD", "Rocking curve": "Rocking curve", "XRR": "XRR", "RSM": "RSM",
-    "R(T)": "R(T)", "R(H) / Harmonics": "R(H) / Harmonics", "Noise": "Noise",
+    "R(T)": "R(T)", "IV": "IV", "R(H) / Harmonics": "R(H) / Harmonics", "Noise": "Noise",
     "Relaxation": "Relaxation and f-Sweep", "f-Sweep": "Relaxation and f-Sweep", "AFM": "AFM", "TEM": "TEM", "EBSD": "EBSD",
     "Phase diagram": "Phase diagram", "Ellipsometry": "Ellipsometry", "Database": "Database",
     "Planer": "Database", "Resources": "Resources", "Crystal growth": "Resources", "To-dos": "To-dos", "Start": "Everyday workflow",

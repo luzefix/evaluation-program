@@ -37,7 +37,7 @@ def _file_stem(path) -> str:
 
 
 METHOD_DIR = {"XRD": "XRD", "XRC": "XRC", "RSM": "RSM", "AFM": "AFM", "TEM": "TEM", "EBSD": "EBSD", "R(T)": "RT", "R(H)": "RH", "R(φ)": "Rphi", "MPMS": "MPMS", "Heat capacity": "HC", "Noise": "Noise", "Relaxation": "Relaxation",
-              "f-Scan": "fScan",
+              "f-Scan": "fScan", "IV": "IV",
               "other": "other"}
 
 

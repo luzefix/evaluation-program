@@ -46,6 +46,7 @@ DESCRIPTIONS = {
     "Hall & MR": "Hall effect, AHE/THE fits, magnetoresistance and two-band / HLN fits; same files as R(H)",
     "Higher harmonics": "2f / 3f lock-in signals and heating (3f); same files as R(H)",
     "Inductance": "Phase rotation and parallel capacitance: R and (emergent) inductance L; same files as R(H)",
+    "IV": "Current-voltage curves (Keithley 2611A + PPMS): Ic±, diode effect η, symmetry in I and H, γ",
     "Noise": "Noise spectra from lock-in time traces",
     "Relaxation": "Lock-in signal after a field or temperature step, with relaxation fits",
     "f-Sweep": "Lock-in signal against frequency, with RC, Debye and resonator fits",
@@ -119,6 +120,8 @@ def _glyph_paths(name: str):
         up = _curve(lambda x: 0.5 + 0.38 * math.tanh((x - 0.58) / 0.08), 50, 0.05, 0.95)
         dn = _curve(lambda x: 0.5 + 0.38 * math.tanh((x - 0.42) / 0.08), 50, 0.95, 0.05)
         return [up, dn]
+    if name == "IV":            # flat, then steep rise: critical current
+        return [_curve(lambda x: 0.5 + 0.4 * math.copysign(min(1.0, (abs(x - 0.5) / 0.25) ** 3), x - 0.5), 80, 0.05, 0.95)]
     if name == "Noise":         # 1/f spectrum with jitter
         return [[(x, 0.15 + 0.7 / (1 + 9 * x) + 0.05 * math.sin(37 * x) * math.sin(13 * x))
                  for x in [0.05 + 0.9 * i / 70 for i in range(71)]]]

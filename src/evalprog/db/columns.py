@@ -23,6 +23,7 @@ MAIN = {
             "interface width*"],
     "EBSD": ["ECD mean", "ECD median", "grains", "low-angle boundaries", "fraction Σ3", "GOS mean", "KAM mean"],
     "Noise": ["alpha", "A_1Hz", "W", "P_band", "rms", "mean"],
+    "IV": ["T", "H", "R", "Ic_plus", "Ic_minus", "dIc", "eta", "n_plus", "n_minus", "V_crit"],
     "Relaxation": ["T", "H", "tau*", "beta", "tau_mean", "alpha", "S", "S_rel"],
     "f-Scan": ["T", "H", "fc", "tau", "f_peak", "f0", "Q", "gamma", "alpha", "n"],
     "MPMS": ["Ms*", "Mr*", "Hc*", "H_EB*", "Tc*", "T_irr*", "theta_CW", "mu_eff", "measurement"],
@@ -38,7 +39,7 @@ KEY_SYNTHESIS = ["T_Dep", "T_Shutter", "Dep volume", "Dep sps", "Air-Flow", "Sol
 
 SAMPLE_COLUMNS = ["sample", "technique", "material", "substrate", "orientation", "thickness_nm"]
 META_COLUMNS = ["sample_type", "label", "measured_at", "saved_at", "raw_path", "files"]
-TECH_ORDER = ["XRD", "XRC", "RSM", "AFM", "TEM", "EBSD", "R(T)", "R(H)", "R(φ)", "MPMS", "Heat capacity", "Noise", "Relaxation", "f-Scan", "other"]
+TECH_ORDER = ["XRD", "XRC", "RSM", "AFM", "TEM", "EBSD", "R(T)", "R(H)", "R(φ)", "MPMS", "Heat capacity", "Noise", "Relaxation", "f-Scan", "IV", "other"]
 
 
 def _match(key: str, pattern: str) -> bool:
