@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QListWi
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from . import theme
+from .pictures import Picture
 from .sidebar import DESCRIPTIONS, SECTIONS, glyph, glyph_icon
 from .widgets import settings
 
@@ -159,8 +160,14 @@ class HomePage(QWidget):
         v = QVBoxLayout(inner)
         v.setContentsMargins(28, 18, 28, 28)
         v.setSpacing(14)
-        v.addWidget(self.hello)
-        v.addWidget(self.stats)
+        head = QHBoxLayout()
+        words = QVBoxLayout()
+        words.addStretch(1)
+        words.addWidget(self.hello)
+        words.addWidget(self.stats)
+        head.addLayout(words, 1)
+        head.addWidget(Picture("mad_setup", 150, "The MAD system"))
+        v.addLayout(head)
         v.addSpacing(4)
         v.addLayout(top)
         v.addWidget(self.c_new)

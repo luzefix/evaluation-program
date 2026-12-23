@@ -10,6 +10,7 @@ a = Analysis(
     [str(root / "run.py")],
     pathex=[str(root / "src")],
     datas=[(str(root / "src/evalprog/materials/data"), "evalprog/materials/data"),
+           (str(root / "src/evalprog/gui/pictures"), "evalprog/gui/pictures"),
            (str(root / "README.md"), "evalprog")]
           + ([(str(root / "src/evalprog/_build.txt"), "evalprog")] if (root / "src/evalprog/_build.txt").exists() else []),
     hiddenimports=["matplotlib.backends.backend_qtagg"],

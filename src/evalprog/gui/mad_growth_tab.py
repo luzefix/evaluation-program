@@ -24,6 +24,7 @@ from evalprog.db import precursors as P
 from evalprog.db import resources as R
 
 from . import growth_booking
+from .pictures import Picture
 from .precursor_dialog import GrowthGridMixin, _num_text
 from .widgets import hbox, info_label, show_error
 
@@ -148,10 +149,13 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         self._mark_date()
         main.addStretch(1)
         lay = QVBoxLayout(self)
-        lay.addLayout(form)
-        lay.addLayout(buttons)
-        lay.addLayout(opts)
-        lay.addLayout(main)
+        top = QHBoxLayout()                  # form and buttons, the spray at the substrate beside them
+        left = QVBoxLayout()
+        for part in (form, buttons, opts, main):
+            left.addLayout(part)
+        top.addLayout(left, 1)
+        top.addWidget(Picture("mad_spray", 170, "Spraying onto the substrate"), 0, Qt.AlignTop)
+        lay.addLayout(top)
         lay.addWidget(self.lbl)
         split = QSplitter(Qt.Vertical)
         split.addWidget(self.area)
