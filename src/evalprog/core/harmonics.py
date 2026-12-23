@@ -301,6 +301,7 @@ class FileResult:
     label_suffix: str = ""    # folder name, set by the tab when two sweeps would have the same label
     resistive: bool = False   # old LabVIEW file: the "voltage" columns are already resistance (Ω), current unknown
 
+    the_resid: list | None = None        # Hall fit residual (THE) for the comparison: (B_Oe, branch, y, unit)
     h_max_T: float | None = None          # points above this |µ0H| are left out (lock-in drift at high field)
     loop_full: "pd.DataFrame | None" = None
     vloop_full: "pd.DataFrame | None" = None
@@ -937,7 +938,14 @@ def phi_text(res: FileResult, col: str, rotate: bool = True):
     return f"φ = {phi:g}° (Hall, {pair_key(col)})" if phi else "unrotated"
 
 
+THE_COL = "THE (Hall fit residual)"   # comparison only; antisymmetric by construction, unit of the fit
+
+
 def get_curve(res: FileResult, col: str, comp: str, quantity: str, rotate: bool = True):
+    if col == THE_COL:
+        if not res.the_resid:
+            raise ValueError("no Hall fit yet (fit AHE + THE first)")
+        return res.the_resid
     if col in IND_COLS:
         return _ind_curve(res, col, comp)
     v = res.vloop
@@ -1116,6 +1124,8 @@ def same_series(a: FileResult, b: FileResult, vary: str) -> bool:
 
 
 def comparison_ylabel(col, comp, quantity):
+    if col == THE_COL:
+        return "ρxy^unc (THE)"
     if quantity == "dT":
         return "ΔT₂ω"
     return f"{short_name(col)} {COMPONENTS[comp]}"

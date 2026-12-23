@@ -7,6 +7,7 @@ from dataclasses import replace
 import subprocess
 import sys
 import traceback
+import re
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,7 @@ from evalprog.db.store import Curve, Measurement, Result
 from .common import PlotFontsDialog, evaluated_comparison, form, legend_menu, pair
 from .db_widgets import SaveToDB, file_date
 from . import analyzed as an
+from .hall_fit_panel import the_tuple
 from .induction_page import InductionPage
 from .rh_page import RHPage
 from .widgets import (PlotWidget, combo, fold_group, hbox, info_label, ispin, open_files, scroll_panel,
@@ -585,7 +587,7 @@ class HarmonicsTab(QWidget):
             v.addWidget(w)
         h.addLayout(v)
 
-        self.cb_cmp_sig = combo([*hh.VOLTAGE_COLS, *hh.PHI_COLS, *hh.IND_COLS], "ImZ 2nd Harm [V]")
+        self.cb_cmp_sig = combo([*hh.VOLTAGE_COLS, *hh.PHI_COLS, *hh.IND_COLS, hh.THE_COL], "ImZ 2nd Harm [V]")
         self.cb_cmp_sig.currentIndexChanged.connect(self._on_cmp_signal)
         self.cb_cmp_comp = combo(hh.COMPONENTS.values(), hh.COMPONENTS["antisym"])
         self.cb_cmp_q = combo(hh.QUANTITIES.values())
@@ -625,7 +627,7 @@ class HarmonicsTab(QWidget):
         self.chk_right_plot = QCheckBox("Show right plot (values vs. parameter)")
         self.chk_right_plot.setChecked(True)
         self.chk_right_plot.setToolTip("Values vs. parameter (right plot); off: the left plot uses the whole width")
-        self.cb_cmp_sig2 = combo(["off", *hh.VOLTAGE_COLS, *hh.PHI_COLS, *hh.IND_COLS])
+        self.cb_cmp_sig2 = combo(["off", *hh.VOLTAGE_COLS, *hh.PHI_COLS, *hh.IND_COLS, hh.THE_COL])
         self.cb_cmp_sig2.setToolTip("Second signal on a right y-axis of the left plot "
                                     "(same quantity and normalisation; component see next box)")
         self.cb_cmp_comp2 = combo(["as left"] + list(hh.COMPONENTS.values()), "as left")
@@ -1763,6 +1765,20 @@ class HarmonicsTab(QWidget):
         self.chk_loglog.setChecked(vary == "I")
         self.log(f"Series: {len(members)} measurement(s), varied: {hh.SERIES_LABELS[vary]}")
 
+    def _the_of(self, r):
+        """Hall fit residual of a measurement: the fit of this session, else the one in its analysed file
+        (only if it was not made with an older phase)."""
+        cur = self.hall_fit.the_curve(r)
+        if cur is not None or self.records.status(self.key_of(r)).get("hallfit") != "done":
+            return cur
+        found = {}
+        for name, c in self.records.curves(r).items():
+            m = re.match(r"Hall fit .*\b(up|down)\b.*THE residual$", name)
+            if m:
+                unit = c["y_label"].partition("(")[2].rstrip(")")
+                found[m[1]] = (c["x"], np.array(c["y"], float), unit)
+        return the_tuple(found)
+
     def on_compare(self):
         sel = self._selected(self.list_cmp)
         if not sel:
@@ -1778,6 +1794,9 @@ class HarmonicsTab(QWidget):
         b0 = self.sp_cmp_b0.value() * hh.OE_PER_T if self.rb_b0.isChecked() else None
         if param != "idx":
             sel.sort(key=lambda r: (hh.param_value(r, param) is None, hh.param_value(r, param) or 0))
+        if hh.THE_COL in (col, self.cb_cmp_sig2.currentText()):
+            for r in sel:
+                r.the_resid = self._the_of(r)
         curves, unit, skipped = hh.build_comparison(sel, col, comp, quantity, norm, n, param)
         for sk in skipped:
             self.log(f"  WARNING: skipped – {sk}")

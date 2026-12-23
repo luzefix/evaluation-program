@@ -969,8 +969,8 @@ def test_induction_workflow(window, tmp_path):
     assert res is not None
     tab.tabs.setCurrentWidget(pg.wrappers[0][1])        # Phase step
     pg.bar.set_value(1.5)
-    tab.tabs.setCurrentWidget(pg.wrappers[1][1])        # leaving the phase step without Apply: φ goes back
-    assert not any(res.hall_phi.values())
+    tab.tabs.setCurrentWidget(pg.wrappers[1][1])        # leaving the phase step applies the turned phase
+    assert res.hall_phi["1st"] == 1.5 and tab.records.has_phase(tab.key_of(res))
     tab.tabs.setCurrentWidget(pg.wrappers[0][1])
     pg.bar.set_value(2.0)
     pg.on_apply()
@@ -1000,10 +1000,28 @@ def test_induction_workflow(window, tmp_path):
     assert len(res.vloop) == n
     pg.phase.sp_cut.setValue(5.0)
     pg.on_apply()
+    tab.tabs.setCurrentWidget(pg.phase)                 # a turned phase is kept when going on to the next step
+    pg.phase.bar.set_value(12.0)
+    tab.tabs.setCurrentWidget(pg.wrappers[2][1])
+    assert res.hall_phi["1st"] == pytest.approx(12.0)
+    assert tab.records.get(tab.key_of(res), "phase")["hall_phi"]["1st"] == pytest.approx(12.0)
+    from evalprog.core import harmonics as hh_          # THE (residual of the applied fit) in the comparison
+    tab.tabs.setCurrentWidget(pg.wrappers[3][1])       # fit AHE + THE and apply, then drop the fit in memory
+    tab.hall_fit._fit([1])
+    assert tab.hall_fit.the_curve(res) is not None
+    pg.on_apply()
+    tab.hall_fit.runs.clear()
+    res.hall_phi["1st"] = 4.0
+    tab.records.data[tab.key_of(res)]["hallfit"].update(phase_ref=dict(tab.records.get(tab.key_of(res), "phase")["hall_phi"]),
+                                                        cut_ref=tab.records.get(tab.key_of(res), "phase").get("h_max_T"))
+    res.the_resid = tab._the_of(res)
+    B_, br_, y_, u_ = hh_.get_curve(res, hh_.THE_COL, "sym", "V")
+    assert len(B_) == len(br_) == len(y_) and len(y_) > 10 and u_
+    res.hall_phi["1st"] = 12.0
     tab.records.data.clear()                            # as after a restart: read the file again
     res.hall_phi.clear()
     tab.sync_records()
-    assert abs(next(v for v in res.hall_phi.values() if v) - 4.0) < 1e-6
+    assert abs(next(v for v in res.hall_phi.values() if v) - 12.0) < 1e-6
     tab.tabs.setCurrentWidget(tab.rh_page.wrappers[1][1])
     tab.rh_page.select([mine])
     from evalprog.gui import phase_page as pp_

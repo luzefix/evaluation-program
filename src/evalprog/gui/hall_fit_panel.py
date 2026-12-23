@@ -26,6 +26,17 @@ from .widgets import PlotWidget, ResultsTable, combo, hbox, ispin, show_error, s
 TABLE_COLS = ["stage", "n ch", "excluded [T]", "N", "RMS", "AIC", "BIC", "AICc", "cond", "warnings"]
 
 
+def the_tuple(branches: dict):
+    """{branch: (H in T, residual, unit)} -> comparison curve (B in Oe, branch, y, unit) or None."""
+    if not branches:
+        return None
+    names = [b for b in ("down", "up") if b in branches]
+    B = np.concatenate([np.asarray(branches[b][0], float) for b in names]) * hh.OE_PER_T
+    y = np.concatenate([np.asarray(branches[b][1], float) for b in names])
+    br = np.concatenate([np.full(len(branches[b][0]), b) for b in names])
+    return B, br, y, branches[names[0]][2]
+
+
 class HallFitPanel(QWidget):
     NHE_MODES = ["with normal Hall (R0·H fitted)", "normal Hall subtracted (Hall tab)"]
 
@@ -430,6 +441,19 @@ class HallFitPanel(QWidget):
                              steps=how + [step("Hall fit subtracted", channels=f.n,
                                                excluded_T=hf.format_windows(f.exclude) or None)]))
         return out
+
+    def the_curve(self, res):
+        """(B in Oe, branch, residual, unit) of the latest Hall fit of each branch made with the φ the
+        measurement has now; None if there is none."""
+        last = {}
+        for (path, col, branch, q, nhe, phi), run in self.runs.items():
+            if path != str(res.path) or not run["stages"]:
+                continue
+            if abs(phi - float((res.hall_phi or {}).get(hh.pair_key(col), 0.0))) > 1e-6:
+                continue
+            f, H, y = run["stages"][-1], run["H"], run["y"]
+            last[branch] = (H, y - hf.model(f.p, H, f.n), run["unit"])
+        return the_tuple(last)
 
     def db_steps(self, res) -> list:
         """The Hall fits of this sweep as evaluation steps (last stage of each)."""

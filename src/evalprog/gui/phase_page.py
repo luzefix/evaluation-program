@@ -54,8 +54,8 @@ class PhasePage(QWidget):
             c.setToolTip("Show this sweep in the Hall plot")
         self.cb_branch.setToolTip("Branch used for the Hall criterion")
         self.btn_apply = QPushButton("Apply phase")
-        self.btn_apply.setToolTip("Store this φ in the analysed file of the measurement. Only then it is "
-                                  "listed under 'Analyzed files' and used by the next steps.")
+        self.btn_apply.setToolTip("Store φ and field range in the analysed file of the measurement (listed under "
+                                  "'Analyzed files'). Happens by itself when you go on to the next step.")
         self.btn_apply.clicked.connect(self.on_apply)
         self.lb_state = QLabel("")
         self.plot = PlotWidget()
@@ -171,26 +171,17 @@ class PhasePage(QWidget):
                 and self._applied_cut(res) == res.h_max_T:
             self.lb_state.setText("applied ✓")
         else:
-            self.lb_state.setText("changed – not applied")
+            self.lb_state.setText("changed – applied when you go on")
 
-    def revert_if_dirty(self):
-        """Leaving the step: a φ that was moved but not applied goes back to the applied one
-        (φ = 0 if the phase was never applied)."""
+    def apply_if_changed(self):
+        """Leaving the step: a φ or field range that was changed is applied, so the next steps go on with it."""
         res = self.res()
         if res is None:
             return
         ap = self._applied(res) or {}
-        if self._applied_cut(res) != res.h_max_T:
-            self.tab.apply_cut(res, self._applied_cut(res))
-            self.tab.log(f"{res.path.name}: the high-field cut was not applied – back to the applied state.")
-            self._show_phi()
-            self.redraw()
-        if {k: v for k, v in ap.items() if v} != {k: v for k, v in res.hall_phi.items() if v}:
-            res.hall_phi.clear()
-            res.hall_phi.update(ap)
-            self.tab.log(f"Phase of {res.path.name}: the change was not applied – back to the applied φ.")
-            self._show_phi()
-            self.redraw()
+        if {k: v for k, v in ap.items() if v} != {k: v for k, v in res.hall_phi.items() if v} \
+                or self._applied_cut(res) != res.h_max_T:
+            self.on_apply()
 
     def on_apply(self):
         res = self.res()

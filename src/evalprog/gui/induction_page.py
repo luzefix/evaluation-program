@@ -79,16 +79,16 @@ class InductionPage:
         return [w for _t, w in self.wrappers]
 
     def on_tab_changed(self):
-        """Called when the current tab of the page changed: leaving the phase step resets a φ not applied."""
+        """Called when the current tab of the page changed: leaving the phase step applies a changed φ."""
         cur = self.tab.tabs.currentWidget()
         key = next((k for (k, _p), (_t, w) in zip(self.steps, self.wrappers) if w is cur), None)
         if key is None:
             if self._last == "phase":
-                self.phase.revert_if_dirty()
+                self.phase.apply_if_changed()
             self._last = None
             return
         if self._last == "phase" and key != "phase":
-            self.phase.revert_if_dirty()
+            self.phase.apply_if_changed()
         self._last = key
         if key == "inductance" and self.phase._key() != "1st":
             from evalprog.core import harmonics as hh
@@ -130,7 +130,7 @@ class InductionPage:
         else:
             warn = ""
             if self._step() != "phase" and not self.tab.records.has_phase(self.tab.key_of(res)):
-                warn = "   ⚠ phase not applied yet (Phase step) – the later steps should use analysed files"
+                warn = "   ⚠ no phase rotation applied (φ = 0, see Phase step)"
             txt = f"<b>{res.label}</b>{warn}"
         for lb in self.lb_sels:
             lb.setText(txt)
@@ -140,7 +140,7 @@ class InductionPage:
         res = self.tab._sweep_by_label(label)
         if res is None:
             return
-        self.phase.revert_if_dirty()
+        self.phase.apply_if_changed()
         self.cb_sweep.setCurrentText(label)         # panels follow the hidden combo of the bar
         self.phase._on_target(True)
         self.hall_fit.on_phi(False)

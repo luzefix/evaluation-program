@@ -49,6 +49,13 @@ class Records:
         self.data[key] = steps
         return steps
 
+    def curves(self, res) -> dict:
+        """The evaluated curves stored in the analysed file of a measurement (name -> curve)."""
+        try:
+            return json.loads(file_for(res).read_text(encoding="utf-8")).get("curves", {})
+        except (OSError, ValueError):
+            return {}
+
     def get(self, key: str, step: str) -> dict | None:
         return self.data.get(key, {}).get(step)
 
