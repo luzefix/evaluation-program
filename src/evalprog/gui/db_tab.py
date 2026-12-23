@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogBut
                                QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton,
                                QSplitter, QTableView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from evalprog.core.harmonics import real_path
 from evalprog.db import elab
 from evalprog.db.overview import default_columns, per_sample
 from evalprog.db.store import BASE_COLUMNS, SAMPLE_TYPES, TECHNIQUES, ConflictError, Database
@@ -502,6 +503,7 @@ class DatabaseTab(QWidget):
         super().__init__(parent)
         self.full = pd.DataFrame()
         self.filters: list[FilterRow] = []
+        self.only_sample = ""       # measurement view of one sample (double-click in the sample view)
         self._sync_thread = None
         self._push_thread = None
         self._build()
@@ -553,7 +555,11 @@ class DatabaseTab(QWidget):
         self.cb_view = combo(["per measurement", "per sample"])
         self.cb_view.setToolTip("per sample: one row per sample, results as '<technique>: <quantity>' "
                                 "(latest saved value), synthesis parameters once")
+        self.cb_view.setCurrentIndex(1)          # start with one row per sample
         self.cb_view.currentIndexChanged.connect(self._on_view)
+        self.b_all = QPushButton("← All samples")
+        self.b_all.clicked.connect(lambda: self.cb_view.setCurrentIndex(1))
+        self.b_all.setVisible(False)
         self.cb_tech = combo(["all"] + TECHNIQUES)
         self.cb_stype = combo(["all"] + SAMPLE_TYPES)
         self.ed_search = QLineEdit()
@@ -579,7 +585,7 @@ class DatabaseTab(QWidget):
         b_add = QPushButton("+ parameter filter")
         b_add.clicked.connect(self.add_filter)
         lay.addWidget(group("Filter", [("View", self.cb_view), ("Technique", self.cb_tech), ("Sample type", self.cb_stype),
-                                       ("Search", self.ed_search), fw, b_add]))
+                                       ("Search", self.ed_search), self.b_all, fw, b_add]))
         lay.addWidget(group("Show", [self.chk_details, self.chk_syn, self.chk_empty, self.b_cols]))
 
         self.cb_curve = combo([])
@@ -596,6 +602,7 @@ class DatabaseTab(QWidget):
         self.cb_x = combo([], editable=True)
         self.cb_y = combo([], editable=True)
         self.cb_group = combo(["sample", "technique", "material", "substrate", "sample_type", "none"])
+        self.cb_group.setCurrentText("material")
         self.chk_sel = QCheckBox("only selected rows")
         b_sc = QPushButton("Plot y vs x")
         b_sc.clicked.connect(self.on_scatter)
@@ -699,6 +706,8 @@ class DatabaseTab(QWidget):
         return self.cb_view.currentIndex() == 1
 
     def _on_view(self, *_):
+        self.only_sample = ""
+        self.b_all.setVisible(False)
         self.cb_group.setCurrentText("material" if self.per_sample_mode() else "sample")
         self.refilter()
 
@@ -720,6 +729,8 @@ class DatabaseTab(QWidget):
             return df
         if not self.per_sample_mode():
             df = df[df["id"].notna()]               # rows of samples without measurements
+            if self.only_sample:
+                df = df[df["sample"].str.lower() == self.only_sample.lower()]
         if self.cb_tech.currentText() != "all":
             df = df[df["technique"] == self.cb_tech.currentText()]
         if self.cb_stype.currentText() != "all":
@@ -761,12 +772,24 @@ class DatabaseTab(QWidget):
         return per_sample(df) if self.per_sample_mode() else df
 
     def show_sample(self, name: str):
-        """All measurements of one sample (from '→ Database' of an analysis tab)."""
-        self.cb_view.setCurrentIndex(0)
+        """All measurements of one sample (double-click in the sample view, '→ Database' of an
+        analysis tab)."""
+        self.cb_view.setCurrentIndex(0 if name else 1)
         self.cb_tech.setCurrentIndex(0)
         self.cb_stype.setCurrentIndex(0)
-        self.ed_search.setText(name or "")
+        self.ed_search.setText("")
+        self.only_sample = name or ""
+        self.b_all.setVisible(bool(name))
         self.refilter()
+
+    def _drill_down(self, what: str) -> bool:
+        """Sample view: an action on single measurements first shows those of the selected sample."""
+        sel = self.selected_rows()
+        if not self.per_sample_mode() or len(sel) != 1 or len(sel.iloc[0]["ids"]) < 2:
+            return False
+        self.show_sample(str(sel.iloc[0]["sample"]))
+        self.lbl_count.setText(self.lbl_count.text() + f"<br><b>Select the measurement(s), then “{what}” again.</b>")
+        return True
 
     def refilter(self, *_):
         df = self.filtered()
@@ -789,7 +812,7 @@ class DatabaseTab(QWidget):
             self.view.setColumnHidden(i, str(df.columns[i]) in ("id", "ids"))
         if self.per_sample_mode():
             self.lbl_count.setText(f"{len(df)} samples ({nmeas} of {int(self.full['id'].notna().sum())} measurements) — "
-                                   f"result columns show the latest saved value")
+                                   f"result columns show the latest saved value, double-click a row for its measurements")
         else:
             self.lbl_count.setText(f"{len(df)} of {int(self.full['id'].notna().sum())} measurements — click a header to sort, "
                                    f"double-click a row to edit the sample"
@@ -948,6 +971,8 @@ class DatabaseTab(QWidget):
         col = str(self.model.df.columns[index.column()]) if index.isValid() else ""
         if col == PRECURSOR_COL:
             self.on_precursors()
+        elif self.per_sample_mode():
+            self.show_sample(str(self.model.df.iloc[index.row()]["sample"]))
         else:
             self.on_edit_sample()
 
@@ -975,8 +1000,10 @@ class DatabaseTab(QWidget):
         open_for(self, db, name)
 
     def on_edit_sample(self):
-        r = self._one("Edit sample")
-        if r is not None and SampleDialog(current_db(), r["sample"], self).exec():
+        names = self._selected_samples()          # also samples without measurements
+        if not names:
+            QMessageBox.information(self, "Edit sample", "Select a row first.")
+        elif SampleDialog(current_db(), names[0], self).exec():
             BUS.changed.emit()
 
     def on_assign(self):
@@ -986,35 +1013,52 @@ class DatabaseTab(QWidget):
         db = current_db()
         name, ok = QInputDialog.getItem(self, "Assign to sample", "Sample (new name creates a sample):",
                                         db.sample_names(), editable=True)
-        if ok and name.strip():
+        if not ok or not name.strip():
+            return
+        if self.per_sample_mode() and QMessageBox.question(
+                self, "Assign to sample", f"Move all {len(sel)} measurement(s) of "
+                f"{', '.join(self._selected_samples())} to {name.strip()}?") != QMessageBox.Yes:
+            return
+        try:
             for mid in sel["id"]:
                 db.set_measurement_sample(int(mid), name.strip())
-            BUS.changed.emit()
+        except Exception as exc:
+            show_error(self, "Assign to sample", exc)
+        BUS.changed.emit()
 
     def on_open_raw(self):
+        if self._drill_down("Raw file folder"):
+            return
         r = self._one("Open raw file")
         if r is None:
             return
         p = r.get("raw_path")
-        if not p or not Path(p).exists():
+        if not p or not real_path(p).exists():
             QMessageBox.information(self, "Open raw file", f"File not found:\n{p}")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(p).parent)))
 
     def on_open_in_tab(self):
+        if self._drill_down("Open selected in analysis tab"):
+            return
         sel = self.selected()
         if sel.empty:
             QMessageBox.information(self, "Open in tab", "Select rows in the table first.")
             return
         rows = sel.to_dict("records")
-        missing = [r["raw_path"] for r in rows if not r.get("raw_path") or not Path(r["raw_path"]).exists()]
+        def there(r):          # lock-in / section entries have names like '<file>_DEV123_xx.h5'
+            return bool(r.get("raw_path")) and real_path(r["raw_path"]).exists()
+
+        missing = [r["raw_path"] for r in rows if not there(r)]
         if missing:
             QMessageBox.information(self, "Open in tab", "Raw file(s) not found:\n" + "\n".join(map(str, missing)))
-            rows = [r for r in rows if r.get("raw_path") and Path(r["raw_path"]).exists()]
+            rows = [r for r in rows if there(r)]
         if rows and self.open_in_tab:
             self.open_in_tab(rows)
 
     def on_files(self):
+        if self._drill_down("Evaluated files …"):
+            return
         r = self._one("Evaluated files")
         if r is None:
             return
@@ -1025,7 +1069,7 @@ class DatabaseTab(QWidget):
         lw = QListWidget()
         raw = r.get("raw_path")
         for role, path in ([("raw data", raw)] if raw else []) + files:
-            ok = path.startswith(("http://", "https://")) or Path(path).exists()
+            ok = path.startswith(("http://", "https://")) or real_path(path).exists()
             it = QListWidgetItem(f"{role}:   {path}" + ("" if ok else "   (not found)"))
             it.setData(Qt.UserRole, path)
             lw.addItem(it)
@@ -1037,7 +1081,7 @@ class DatabaseTab(QWidget):
             if str(it.data(Qt.UserRole)).startswith(("http://", "https://")):
                 QDesktopServices.openUrl(QUrl(it.data(Qt.UserRole)))
                 return
-            p = Path(it.data(Qt.UserRole))
+            p = real_path(it.data(Qt.UserRole))
             target = p if (p.is_dir() or not folder) else p.parent
             if target.exists():
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
@@ -1118,12 +1162,16 @@ class DatabaseTab(QWidget):
         sel = self.selected()
         if sel.empty:
             return
-        if QMessageBox.question(self, "Delete", f"Delete {len(sel)} measurement(s) from the database?\n"
+        of = f"ALL measurements of {', '.join(self._selected_samples())}: " if self.per_sample_mode() else ""
+        if QMessageBox.question(self, "Delete", f"{of}Delete {len(sel)} measurement(s) from the database?\n"
                                 "(The raw files are not touched.)") != QMessageBox.Yes:
             return
         db = current_db()
-        for mid in sel["id"]:
-            db.delete_measurement(int(mid))
+        try:
+            for mid in sel["id"]:
+                db.delete_measurement(int(mid))
+        except Exception as exc:
+            show_error(self, "Delete", exc)
         BUS.changed.emit()
 
     def on_export(self):

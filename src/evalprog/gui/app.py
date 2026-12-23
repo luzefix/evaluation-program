@@ -332,9 +332,8 @@ class MainWindow(QMainWindow):
             if key is None:
                 continue
             paths = list(dict.fromkeys(r["raw_path"] for r in rs))
-            if tech in ("R(H)", "R(φ)", "R(H) stepwise"):
-                from evalprog.core.harmonics import real_path    # '<file>_DEV…_xx.h5' → '<file>.h5'
-                paths = list(dict.fromkeys(str(real_path(p)) for p in paths))
+            from evalprog.core.harmonics import real_path        # '<file>_DEV…_xx.h5' → '<file>.h5'
+            paths = list(dict.fromkeys(str(real_path(p)) for p in paths))
             tab = getattr(self, IMPORTERS[key].attr)
             # each file keeps the sample it was saved under (no 'Which sample?' on opening)
             for r in rs:

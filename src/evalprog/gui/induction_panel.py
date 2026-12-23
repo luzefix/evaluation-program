@@ -272,7 +272,8 @@ class InductionPanel(QWidget):
     def state(self, res) -> dict | None:
         """φ, C, f and NHE settings of this sweep for the database (reopened by :meth:`restore`)."""
         st = getattr(res, "induction", None)
-        return dict(st) if st else None
+        # φ is the shared one of the sweep: it may have been turned since the sheet was last drawn
+        return dict(st, phi=float(res.hall_phi.get("1st") or 0.0)) if st else None
 
     def restore(self, res, st: dict) -> int:
         """Set the stored correction of a sweep again (after 'Open' from the database)."""
@@ -299,5 +300,5 @@ class InductionPanel(QWidget):
         if not p:
             return []
         lab = "inductance correction"
-        return [Result("phi", p[0], None, "deg", lab), Result("C parallel", p[1] * 1e9, None, "nF", lab),
+        return [Result("phi", float(res.hall_phi.get("1st") or 0.0), None, "deg", lab), Result("C parallel", p[1] * 1e9, None, "nF", lab),
                 Result("f", p[2], None, "Hz", lab)]

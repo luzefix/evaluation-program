@@ -267,7 +267,8 @@ def plan(db: Database, sample: str, t: Transport, series: str | None = None,
         what = f"{m.technique} {Path(str(m.raw_path)).name if m.raw_path else ''} {m.label}".strip()
         # raw data
         if m.raw_path:
-            src = Path(m.raw_path)
+            from evalprog.core.harmonics import real_path     # '<file>_DEV…_xx.h5' → '<file>.h5'
+            src = real_path(m.raw_path)
             if src.is_file():
                 if _below(src, root):
                     rep.skipped_in_target += 1

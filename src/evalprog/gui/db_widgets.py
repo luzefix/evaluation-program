@@ -1077,6 +1077,19 @@ class SaveToDB:
         self.marks.saved()
         changed_soon()
 
+    def _of_sample(self, ms, name: str):
+        """(measurements of sample ``name``, note about files of other samples in the tab)."""
+        keep, other = [], []
+        for m in ms:
+            s = self.sample_for(getattr(m, "raw_path", "")) or name
+            if s.lower() == name.lower():
+                keep.append(m)
+            else:
+                other.append(s)
+        note = (f"Only the files of {name}; those of {', '.join(dict.fromkeys(other))} are left out "
+                "(highlight one of them to do the same for it)." if other else "")
+        return keep, note
+
     # ----------------------------------------------------------- archive
     def on_archive(self):
         """Store the evaluated data of this tab on the (chair) drive and note where it is."""
@@ -1087,6 +1100,12 @@ class SaveToDB:
         if not name:
             QMessageBox.information(self.parent, "Archive", "Enter the sample name first.")
             return
+        if not self._sample_ok(name):          # no new sample from a typo
+            r = ask_sample(self.parent, self.technique, self._source, name, self.cb_type.currentText())
+            if r is None:
+                return
+            self._apply_choice(*r)
+            name = self.sample()
         root = archive_root(self.parent)
         if not root:
             return
@@ -1099,6 +1118,13 @@ class SaveToDB:
             show_error(self.parent, "Archive", exc)
             return
         ms = ms if isinstance(ms, list) else [ms]
+        loose = self._unassigned(ms)
+        if loose and not self._ask_files(loose):
+            return
+        ms, other = self._of_sample(ms, name)
+        if not ms:
+            QMessageBox.information(self.parent, "Archive", f"No evaluated file of {name} in this tab.")
+            return
         db = current_db()
         s = db.get_sample(name) or {}
         series = s.get("series") or None
@@ -1160,6 +1186,8 @@ class SaveToDB:
         elif self.chk_loc.isChecked() and not loc.get("elab_id"):
             msg.append("no elabFTW entry linked to this sample")
         QApplication.restoreOverrideCursor()
+        if other:
+            msg.append(other)
         self.lbl.setText("<br>".join(msg))
         changed_soon()
 
@@ -1228,6 +1256,14 @@ class SaveToDB:
         cfg = elab.load_config()
         client = elab.Client(cfg)
         sample = self.sample()
+        other = ""
+        if sample:
+            ms, other = self._of_sample(ms, sample)
+            if not ms:
+                QMessageBox.information(self.parent, "elabFTW", f"No evaluated file of {sample} in this tab.")
+                return
+            if other:
+                QMessageBox.information(self.parent, "elabFTW", other)
         s = current_db().get_sample(sample) if sample else None
         src = next((Path(m.raw_path).name for m in ms if m.raw_path), "")
         default_title = (self.title() if self.title else "") or (f"{self.export_technique()}: {src}" if src else self.export_technique())

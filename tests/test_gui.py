@@ -347,6 +347,12 @@ def test_database(window, tmp_path):
     assert t["R(T) Tc_mid (K)"].dropna().item() == pytest.approx(30.0, abs=0.5)
     dbt = window.database
     dbt.reload()
+    assert dbt.per_sample_mode()                          # one row per sample by default
+    dbt._on_double_click(dbt.model.index(0, 0))           # -> the measurements of that sample
+    assert not dbt.per_sample_mode() and dbt.only_sample and dbt.model.rowCount() >= 1
+    dbt.b_all.click()
+    assert dbt.per_sample_mode() and not dbt.only_sample
+    dbt.cb_view.setCurrentText("per measurement")
     assert dbt.model.rowCount() == n0
     dbt.cb_tech.setCurrentText("XRD")
     assert dbt.model.rowCount() == 1
