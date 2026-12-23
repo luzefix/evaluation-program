@@ -40,11 +40,41 @@ def _read_text(path: Path) -> str:
             txt = raw.decode(enc)
         except UnicodeError:
             continue
-        if "Time[s]" in txt[:400]:
+        if "Time[s]" in txt[:400] or txt[:400].lower().lstrip("\ufeff").startswith("time (s)"):
             return txt
         if txt.lstrip("\ufeff").startswith("#") and "\nTime[s]" in txt:      # long comment header
             return txt
-    raise ValueError(f"{path.name}: not an ellipsometer log (no 'Time[s]' header)")
+    raise ValueError(f"{path.name}: not an ellipsometer log (no 'Time[s]' / 'time (s)' header)")
+
+
+def _load_processed(lines: list[str], path: Path) -> "EllipsometryLog":
+    """Processed export: ``time (s), R_1f (V), R_2f (V), V_DC, Delta (°), Phi (°)`` (decimal comma).
+
+    No lock-in phases, heater or status are stored; they are filled with 0 / NaN / "" so the
+    rest of the program (x_f = R_f / I, ...) keeps working. ``Delta``/``Phi`` are kept as columns.
+    """
+    cols = [c.strip() for c in lines[0].split("\t")]
+    rows = [(l.split("\t") + [""] * len(cols))[:len(cols)] for l in lines[1:]]
+    df = pd.DataFrame(rows, columns=cols)
+    for c in df.columns:
+        df[c] = pd.to_numeric(df[c].str.replace(",", ".", regex=False), errors="coerce")
+    ren = {}
+    for c in df.columns:
+        k = c.lower().replace(" ", "")
+        ren[c] = ("t" if k.startswith("time") else "R_f" if k.startswith("r_1f") else
+                  "R_2f" if k.startswith("r_2f") else "I" if k.startswith("v_dc") else
+                  "delta_deg" if k.startswith("delta") else "phi_deg" if k.startswith("phi") else c)
+    df = df.rename(columns=ren).dropna(subset=["t"]).reset_index(drop=True)
+    df["theta_f"] = 0.0
+    df["theta_2f"] = 0.0
+    df["heater_A"] = np.nan
+    df["T_pyro"] = np.nan
+    df["T"] = np.nan
+    df["status"] = ""
+    df = add_derived(df)
+    meta = {"n_header_lines": 1, "format": "processed",
+            "dt_median_s": float(np.median(np.diff(df["t"]))) if len(df) > 1 else np.nan}
+    return EllipsometryLog(path, df, meta)
 
 
 @dataclass
@@ -70,6 +100,8 @@ class EllipsometryLog:
 def load_log(path) -> EllipsometryLog:
     path = Path(path)
     lines = [l for l in _read_text(path).replace("\r", "").split("\n") if l.strip()]
+    if lines and lines[0].lstrip("\ufeff").lower().startswith("time (s)"):
+        return _load_processed([lines[0].lstrip("\ufeff")] + lines[1:], path)
     header = next(i for i, l in enumerate(lines) if l.startswith("Time[s]"))
     cols = [c.strip() for c in lines[header].split("\t")]
     rows = [l.split("\t") for l in lines[header + 1:] if not l.startswith(("Time[s]", "#"))]
