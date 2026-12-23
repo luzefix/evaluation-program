@@ -175,13 +175,13 @@ def test_harmonics_tab(window, tmp_path):
     ind_ = tab.induction                         # Inductance sub-tab
     ind_.sp_C.setValue(1.0)
     assert ind_.sl_C.value() == 100
-    bar = tab.hall_mr.bar                        # shared phase bar
+    bar = tab.ind_page.bar                        # shared phase bar
     bar.cb_sig.setCurrentText(hh_.RE1)
     bar.cb_range.setCurrentText("±10°")
     bar.sl.setValue(bar.sl.maximum() // 2 + 100)     # window ±10°: 100 ticks = 0.5°
     assert abs(bar.value() - 0.5) < 1e-6 and abs(ind_.phi() - 0.5) < 1e-6
     bar.set_value(2.5)
-    assert abs(tab.hall_mr.res().hall_phi["1st"] - 2.5) < 1e-6
+    assert abs(tab.ind_page.phase.res().hall_phi["1st"] - 2.5) < 1e-6
     ind_.redraw()
     ind_.sp_ref_lo.setValue(5.0)
     ind_.sp_ref_hi.setValue(9.0)
@@ -941,3 +941,68 @@ class _MemSettings:
 
     def setValue(self, k, v):
         self.store[k] = v
+
+
+def test_induction_workflow(window, tmp_path):
+    """Induction page: Apply writes the analysed file, steps 2-4 need the applied phase, a new phase makes
+    later steps stale, and a fresh tab reads the analysed file again."""
+    import json
+    tab = window.harmonics
+    p = tmp_path / "sw0.txt"
+    write_lockin_sweep(p, T=5.0, seed=0)
+    tab.add_files([p])
+    tab.chk_plots.setChecked(False)
+    tab.on_run()
+    pg = tab.ind_page
+    mine = tab.sweeps[str(p)]
+    # the window is shared with other tests: earlier sweeps with the same file name, T and I must not be mixed up
+    twins = [r for k, r in tab.sweeps.items() if k != str(p) and r.path.name == p.name and r.T_K == mine.T_K]
+    assert twins and len({r.label for r in tab.sweeps.values()}) == len(tab.sweeps)
+    assert mine.label_suffix and "sw0" in mine.label
+    pg.lists.refresh()
+    ana = lambda: [pg.lists.lw_ana.item(i).data(256 + 1) for i in range(pg.lists.lw_ana.count())]
+    assert mine.label not in ana()                                             # nothing applied yet
+    pg.lists._clicked(next(pg.lists.lw_meas.item(i) for i in range(pg.lists.lw_meas.count())
+                           if pg.lists.lw_meas.item(i).data(256 + 1) == mine.label), pg.lists.lw_ana)
+    res = pg.phase.res()
+    assert res is not None
+    pg.bar.set_value(1.5)
+    pg.methods.setCurrentIndex(1)                       # leaving the phase step without Apply: φ goes back
+    assert not any(res.hall_phi.values())
+    pg.methods.setCurrentIndex(0)
+    pg.bar.set_value(2.0)
+    pg.on_apply()
+    f = tmp_path / "analyzed"
+    jf = list(f.glob("*.json"))
+    assert len(jf) == 1 and mine.label in ana()
+    data = json.loads(jf[0].read_text(encoding="utf-8"))
+    assert data["steps"]["phase"]["hall_phi"] and data["curves"]
+    pg.methods.setCurrentIndex(1)                       # inductance, apply
+    pg.on_apply()
+    pg.methods.setCurrentIndex(3)                       # Hall AHE + THE
+    pg.on_apply()
+    st = tab.records.status(tab.key_of(res))
+    assert st["phase"] == "done" and st["inductance"] == "done" and st["hallfit"] == "done"
+    pg.methods.setCurrentIndex(0)
+    pg.bar.set_value(4.0)
+    pg.on_apply()                                       # new phase → later steps outdated
+    st = tab.records.status(tab.key_of(res))
+    assert st["inductance"] == "stale" and st["hallfit"] == "stale"
+    assert any("⚠" in pg.lists.lw_ana.item(i).text() for i in range(pg.lists.lw_ana.count())
+               if pg.lists.lw_ana.item(i).data(256 + 1) == mine.label)
+    tab.records.data.clear()                            # as after a restart: read the file again
+    res.hall_phi.clear()
+    tab.sync_records()
+    assert abs(next(v for v in res.hall_phi.values() if v) - 4.0) < 1e-6
+    tab.tabs.setCurrentWidget(tab.rh_page)
+    tab.rh_page.lists._clicked(next(tab.rh_page.lists.lw_meas.item(i) for i in range(tab.rh_page.lists.lw_meas.count()) if tab.rh_page.lists.lw_meas.item(i).data(256 + 1) == mine.label), None)
+    from evalprog.gui import phase_page as pp_
+    errs = []
+    pp_.show_error = lambda parent, title, e: errs.append(str(e))
+    tab.rh_page.phase.on_auto()
+    tab.rh_page.phase.cb_crit.setCurrentIndex(1)
+    tab.rh_page.phase.on_auto()
+    assert not errs, errs
+    tab.lists_prev.refresh()
+    tab.list_cmp.selectAll()                            # Comparison after the Induction steps
+    tab.on_compare()

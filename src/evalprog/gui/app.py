@@ -290,7 +290,7 @@ class MainWindow(QMainWindow):
             return None, None
         if w is self.peek("harmonics"):
             page = self.sidebar.current_name()
-            page = page if page in ("R(H)", "Hall & MR", "Higher harmonics") else "R(H)"
+            page = page if page in ("R(H)", "Induction", "Higher harmonics") else "R(H)"
         elif self._in_xrd(w):
             page = "XRD"
         else:

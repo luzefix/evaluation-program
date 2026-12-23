@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QPushButton, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QLabel, QListWidget, QPushButton, QSplitter, QVBoxLayout, QWidget
 
 from evalprog.core import harmonics as hh
 from evalprog.core import mr_fit as mf
@@ -117,6 +117,12 @@ class MRFitPanel(QWidget):
         self.cb_hln = combo([])
         for cb in (self.cb_xx, self.cb_xy, self.cb_hln, self.cb_sig):
             cb.currentIndexChanged.connect(self.show_phi)
+        # the sweeps are chosen in lists (ρxx in the list of the page, ρxy here); the combos only hold the choice
+        self.ls_xy = QListWidget()
+        self.ls_xy.setMaximumHeight(90)
+        self.ls_xy.currentTextChanged.connect(lambda t: t and self.cb_xy.setCurrentText(t.split("   [")[0]))
+        self.cb_xy.currentIndexChanged.connect(self._sel_xy)
+        self.lb_xx = QLabel("–")
         self.cb_bands = combo(BANDS, "holes + electrons")
         self.chk_rho0 = QCheckBox("fix ρxx(0)")
         self.sp_t = spin(0.0, 0, 1e6, 2, 1, " nm")
@@ -133,8 +139,9 @@ class MRFitPanel(QWidget):
         b_save = QPushButton("Save CSV + PNG")
         b_save.clicked.connect(self.on_save)
 
-        self.row_tb = hbox("ρxx sweep", self.cb_xx, "ρxy sweep", self.cb_xy, "Bands", self.cb_bands, self.chk_rho0)
-        self.row_hln = hbox("ρxx sweep", self.cb_hln, "Thickness", self.sp_t, self.chk_bg)
+        self.row_tb = hbox("ρxx sweep (list on the left):", self.lb_xx, "ρxy sweep (list):", self.ls_xy, "Bands",
+                           self.cb_bands, self.chk_rho0)
+        self.row_hln = hbox("ρxx sweep (list on the left):", self.lb_xx, "Thickness", self.sp_t, self.chk_bg)
         self.row_k = hbox(self.chk_log, info_label("all longitudinal sweeps"))
         self.help = info_label("")
         self.lb_phi = info_label("")
@@ -173,13 +180,27 @@ class MRFitPanel(QWidget):
             if keep in items:
                 cb.setCurrentText(keep)
             cb.blockSignals(False)
+        self.ls_xy.blockSignals(True)
+        self.ls_xy.clear()
+        self.ls_xy.addItems(xy)
+        self.ls_xy.blockSignals(False)
+        self._sel_xy()
         t_um = getattr(self.tab, "sp_t", None)
         if t_um is not None and t_um.value() and not self.sp_t.value():
             self.sp_t.setValue(t_um.value() * 1e3)
         self._pair_hall()
 
+    def _sel_xy(self, *_):
+        t = self.cb_xy.currentText()
+        for i in range(self.ls_xy.count()):
+            if self.ls_xy.item(i).text() == t:
+                self.ls_xy.blockSignals(True)
+                self.ls_xy.setCurrentRow(i)
+                self.ls_xy.blockSignals(False)
+
     def show_phi(self, *_):
-        """Which φ enters the fit (set per sweep and harmonic in the phase bar)."""
+        """Which φ enters the fit (set per sweep and harmonic in the phase page)."""
+        self.lb_xx.setText(self.cb_hln.currentText() if self.cb_model.currentIndex() == 1 else self.cb_xx.currentText() or "–")
         col = self.cb_sig.currentText()
         key = hh.pair_key(col)
         if key is None:

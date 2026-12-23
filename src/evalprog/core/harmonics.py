@@ -298,6 +298,7 @@ class FileResult:
     orientation: "Orientation | None" = None
     induction: dict = field(default_factory=dict)   # phase / C / NHE settings of the Inductance tab
     hall_phi: dict = field(default_factory=dict)   # Hall-fit phase rotation φ [deg] (Z·e^(−iφ)) per harmonic pair ("1st", "2nd", "3rd", "R/Q")
+    label_suffix: str = ""    # folder name, set by the tab when two sweeps would have the same label
     resistive: bool = False   # old LabVIEW file: the "voltage" columns are already resistance (Ω), current unknown
 
     @property
@@ -308,7 +309,7 @@ class FileResult:
     def label(self) -> str:
         T = f"{self.T_K:.2f} K" if self.T_K is not None else "T ?"
         I = f"{self.current_A * 1e6:.3g} µA" if self.current_A else "I ?"
-        return f"{self.path.stem}   ({T}, {I})"
+        return f"{self.path.stem}   ({T}, {I}){self.label_suffix}"
 
 
 @dataclass
@@ -664,6 +665,11 @@ def split_loop(df: pd.DataFrame, field_step: float, min_points: int):
     hi = np.flatnonzero(B >= B.max() - tol)
     lo = np.flatnonzero(B <= B.min() + tol)
     starts_high = hi[0] <= lo[0]
+    span = B.max() - B.min()
+    if B[0] >= B.max() - 0.25 * span:     # the file starts near the top / bottom, maybe not quite at the extreme
+        starts_high = True
+    elif B[0] <= B.min() + 0.25 * span:
+        starts_high = False
     x = B if starts_high else -B          # x always runs: top -> bottom -> top
 
     top = x.max() - tol
@@ -671,6 +677,9 @@ def split_loop(df: pd.DataFrame, field_step: float, min_points: int):
     m_top, m_bottom = x >= top, x <= bottom
 
     i_start = int(np.flatnonzero(m_top)[0])
+    if x[0] >= x.max() - 0.25 * (x.max() - x.min()) and np.flatnonzero(m_bottom).size \
+            and i_start > int(np.flatnonzero(m_bottom)[0]):
+        i_start = 0                       # the loop begins a little below the top (the top is only reached at its end)
     lo_after = np.flatnonzero(m_bottom[i_start:])
     if lo_after.size == 0:
         raise ValueError("No turning point found.")

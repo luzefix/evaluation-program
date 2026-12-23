@@ -108,3 +108,27 @@ def test_corrected_on_sweep_matches_evalprog_sym(sweep):
     # a pure rotation by 90° moves R into Im Z
     df90 = ind.corrected(sweep, -90.0, 0.0)
     assert np.allclose(df90["ImZ [Ohm]_raw"], df["R [Ohm]_raw"], equal_nan=True)
+
+
+def test_resistive_file_is_not_divided_by_a_current_again(sweep):
+    """Old LabVIEW files hold Ohm already (current only derived from the settings line)."""
+    res = sweep
+    assert res.current_A
+    re_c, _ = ind.harmonic_cols(res, 1)
+    v_raw = res.vloop[f"{re_c}_raw"].to_numpy(float)
+    z = ind.raw_impedance(res, 1000.0)
+    assert np.allclose(z["X"], v_raw / res.current_A)
+    res.resistive = True
+    z = ind.raw_impedance(res, 1000.0)
+    assert np.allclose(z["X"], v_raw)
+
+
+def test_split_loop_starting_below_the_top_and_from_the_bottom():
+    import pandas as pd
+    top = np.concatenate([np.linspace(59500, -60000, 2100), np.linspace(-60000, 60000, 2100)])
+    for B, down_first in ((top, True), (-top, False)):
+        df = pd.DataFrame({hh.FIELD_COL: B})
+        down, up, _ = hh.split_loop(df, 50.0, 20)
+        assert down[hh.FIELD_COL].iloc[0] > down[hh.FIELD_COL].iloc[-1]      # down really runs downwards
+        assert up[hh.FIELD_COL].iloc[0] < up[hh.FIELD_COL].iloc[-1]
+        assert len(down) > 2000 and len(up) > 2000

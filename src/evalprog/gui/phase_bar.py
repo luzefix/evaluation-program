@@ -28,7 +28,7 @@ class PhaseBar(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._lo, self._span = -180.0, 360.0       # window of the slider [lo, lo + span]
-        self.cb_sweep = combo([])
+        self.cb_sweep = combo([])           # not shown: the lists of the tab choose the sweep
         self.cb_sig = combo([c for c in hh.VOLTAGE_COLS if c not in hh.MAG_COLS], hh.ROT_R)
         self.cb_sig.setToolTip("'In-phase (R)': lock-in program files, voltage in the phase of the current "
                                "(R = Re(V/I)); Re/Im are the raw lock-in components. φ is kept per sweep and "
@@ -76,7 +76,7 @@ class PhaseBar(QWidget):
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
-        for w in ("Sweep", self.cb_sweep, "Signal", self.cb_sig):
+        for w in ("Signal", self.cb_sig):          # the sweep is chosen in the lists (cb_sweep only holds it)
             top.addWidget(QLabel(w) if isinstance(w, str) else w)
         top.addStretch(1)
         top.addWidget(QLabel("Range"))

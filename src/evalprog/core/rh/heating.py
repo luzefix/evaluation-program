@@ -14,10 +14,10 @@ from evalprog.core.harmonics import _clean  # noqa: F401
 def r1f_at_zero(res: FileResult):
     v = res.vloop
     key = f"{RE1}_sym"
-    if key not in v.columns or not res.current_A:
+    if key not in v.columns or not (res.resistive or res.current_A):
         return None
     B = v[FIELD_COL].to_numpy()
-    return float(v[key].to_numpy()[np.argmin(np.abs(B))] / res.current_A)
+    return float(v[key].to_numpy()[np.argmin(np.abs(B))] / (1.0 if res.resistive else res.current_A))
 
 
 def pick_rt(res: FileResult, rts: list) -> RTCurve:

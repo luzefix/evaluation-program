@@ -68,7 +68,9 @@ def harmonic_cols(res: "hh.FileResult", n: int = 1):
 def raw_impedance(res: "hh.FileResult", f_Hz: float | None = None):
     """Raw (not symmetrised) complex impedance of both branches on the evalprog field grid.
     Returns dict with B (Oe), branch, X, Y (Ω) and f (Hz)."""
-    if not res.current_A:
+    # old LabVIEW files already hold resistances (Ω): never divide them by a current again
+    div = 1.0 if res.resistive else res.current_A
+    if not div:
         raise ValueError(f"{res.path.name}: no current known – Z = V/I needs the current.")
     f = f_Hz or res.f_Hz
     if not f or f <= 0:
@@ -77,8 +79,8 @@ def raw_impedance(res: "hh.FileResult", f_Hz: float | None = None):
     v = res.vloop
     return {"B": v[hh.FIELD_COL].to_numpy(float), hh.BRANCH: v[hh.BRANCH].to_numpy(),
             "Bset": v[hh.SET_FIELD_COL].to_numpy(float) if hh.SET_FIELD_COL in v.columns else None,
-            "X": v[f"{re_c}_raw"].to_numpy(float) / res.current_A,
-            "Y": v[f"{im_c}_raw"].to_numpy(float) / res.current_A, "f": float(f)}
+            "X": v[f"{re_c}_raw"].to_numpy(float) / div,
+            "Y": v[f"{im_c}_raw"].to_numpy(float) / div, "f": float(f)}
 
 
 def _sym_parts(B, branch, values: dict, Bset=None) -> pd.DataFrame | None:
@@ -168,7 +170,7 @@ def plot_induction(fig, df: pd.DataFrame, comp: str = "raw", title: str = "", re
             ax.plot(B, part[f"{q}_{comp}"].to_numpy(float) * sc, ls, lw=1.2, label=lab)
     axs[0].set_ylabel("R = Re Z_c [Ω]")
     axs[1].set_ylabel("Im Z_c [Ω]")
-    axs[2].set_ylabel(f"L = Im Z_c / ω [{Lu}]")
+    axs[2].set_ylabel(f"ΔL = Im Z_c / ω [{Lu}]   (rel. to zero field)")
     axs[2].set_xlabel("µ₀H [T]")
     for ax in axs:
         ax.grid(True, alpha=0.3)

@@ -35,8 +35,8 @@ def fit_normal_hall(res: FileResult, col: str, bmin_T: float, model: str) -> dic
 
 def hall_numbers(res: FileResult, fit: dict, t_m) -> dict:
     out = {"dVxy/dB [V/T]": fit["slope_V_per_Oe"] * OE_PER_T}
-    if res.current_A:
-        Rs = out["dVxy/dB [V/T]"] / res.current_A
+    if res.resistive or res.current_A:           # old LabVIEW files hold Ω already
+        Rs = out["dVxy/dB [V/T]"] / (1.0 if res.resistive else res.current_A)
         out["dRxy/dB [Ohm/T]"] = Rs
         if t_m:
             RH = Rs * t_m                      # Ohm m / T = m^3 / C

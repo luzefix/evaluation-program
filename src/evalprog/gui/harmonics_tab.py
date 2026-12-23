@@ -23,8 +23,11 @@ from evalprog.db.store import Curve, Measurement, Result
 
 from .common import PlotFontsDialog, evaluated_comparison, form, legend_menu, pair
 from .db_widgets import SaveToDB, file_date
-from .hall_mr_page import TITLE as HALL_MR_TITLE
-from .hall_mr_page import HallMRPage
+from . import analyzed as an
+from .induction_page import TITLE as IND_TITLE
+from .induction_page import InductionPage
+from .rh_page import TITLE as RH_TITLE
+from .rh_page import RHPage
 from .widgets import (PlotWidget, combo, fold_group, hbox, info_label, ispin, open_files, scroll_panel,
                       settings, show_error, spin)
 
@@ -185,9 +188,13 @@ class HarmonicsTab(QWidget):
         self.tabs.addTab(self._build_rphi(), "R(φ)")
         self.tabs.addTab(self._build_heating(), "Heating (3f)")
         self.tabs.addTab(self._build_hall(), "Hall")
-        self.hall_mr = HallMRPage(self)
-        self.hall_fit, self.mr_fit, self.induction = self.hall_mr.hall_fit, self.hall_mr.mr_fit, self.hall_mr.induction
-        self.tabs.addTab(self.hall_mr, HALL_MR_TITLE)
+        self.records = an.Records()                 # applied steps (analysed files of the Induction workflow)
+        self.rh_page = RHPage(self)
+        self.ind_page = InductionPage(self)
+        self.mr_fit = self.rh_page.mr_fit
+        self.hall_fit, self.induction = self.ind_page.hall_fit, self.ind_page.induction
+        self.tabs.addTab(self.rh_page, RH_TITLE)
+        self.tabs.addTab(self.ind_page, IND_TITLE)
         self.tabs.addTab(self._compare_page(), "Comparison")
         self.tabs.addTab(self._build_orientation(), "Orientation")
         self._build_continue_menu()
@@ -221,7 +228,7 @@ class HarmonicsTab(QWidget):
             add(lw, lambda _r, k, _t: sweep(self.sweeps.get(k)))
         add(self.list_rt, curve(self.rts))
         add(self.list_phi, curve(self.rphis))
-        for cb in (self.cb_prev_file, self.cb_heat_file, self.hall_mr.cb_sweep,
+        for cb in (self.cb_prev_file, self.cb_heat_file, self.rh_page.cb_sweep, self.ind_page.cb_sweep,
                    self.mr_fit.cb_xx, self.mr_fit.cb_xy, self.mr_fit.cb_hln):
             add(cb, lambda _r, _k, t: sweep(self._sweep_by_label(t)))
 
@@ -244,7 +251,7 @@ class HarmonicsTab(QWidget):
         m = self._next_menu
         m.clear()
         cur = self.tabs.currentWidget()
-        names = [HALL_MR_TITLE, "Comparison"] if cur is not self.hall_mr else ["Comparison"]
+        names = [t for t, w in ((RH_TITLE, self.rh_page), (IND_TITLE, self.ind_page)) if w is not cur] + ["Comparison"]
         for t in names:
             w = next((self.tabs.widget(i) for i in range(self.tabs.count()) if self.tabs.tabText(i) == t), None)
             if w is not None and w is not cur:
@@ -253,8 +260,8 @@ class HarmonicsTab(QWidget):
     def current_sweep_label(self) -> str | None:
         """Sweep the current sub-tab works on (None if it has no single one)."""
         cur = self.tabs.currentWidget()
-        if cur is self.hall_mr:
-            return self.hall_mr.current_sweep_label()
+        if cur in (self.rh_page, self.ind_page):
+            return cur.current_sweep_label()
         if cur is self.tabs.widget(0) and self.cb_prev_file.currentText():
             return self.cb_prev_file.currentText()
         sel = self._selected(self.list_hall) if self.tabs.currentIndex() == self.tabs.indexOf(
@@ -300,9 +307,17 @@ class HarmonicsTab(QWidget):
         self.rb_sym.toggled.connect(self._update_preview)
         self.plot_prev = PlotWidget()
         self.rb_rh.setChecked(True)      # after plot_prev exists (the toggle redraws the preview)
-        return self._tab([hbox("Measurement", self.cb_prev_file, "Signal", self.cb_prev_col,
-                               self.rb_sym, self.rb_raw, self.rb_rh),
-                               hbox("Quantity", self.cb_quant, "Harmonic", self.cb_harm, "Data", self.cb_data, self.chk_err)], self.plot_prev)
+        from .sweep_lists import SweepLists
+        self.lists_prev = SweepLists(self, with_analyzed=False)       # the measurement is chosen in the list
+        self.lists_prev.chosen.connect(lambda t: self.cb_prev_file.setCurrentText(t))
+        main = self._tab([hbox("Signal", self.cb_prev_col, self.rb_sym, self.rb_raw, self.rb_rh),
+                          hbox("Quantity", self.cb_quant, "Harmonic", self.cb_harm, "Data", self.cb_data,
+                               self.chk_err)], self.plot_prev)
+        sp = QSplitter(Qt.Horizontal)
+        sp.addWidget(self.lists_prev)
+        sp.addWidget(main)
+        sp.setSizes([260, 900])
+        return sp
 
     def _build_rt(self):
         """R(T) curves compared like the R(H) comparison: any harmonic, colour by a parameter,
@@ -994,7 +1009,24 @@ class HarmonicsTab(QWidget):
         return (f"{r.path.name}{steps}   T={hh.fmt(r.T_K, '.2f')} K, I={hh.fmt(r.current_A * 1e6 if r.current_A else None, '.3g')} µA, "
                 f"f={hh.fmt(r.f_Hz, '.1f')} Hz, {hh.fmt(r.angle, '.1f')}°, {r.geometry}{extra}")
 
+    def _unique_labels(self):
+        """Two sweeps with the same label (same file name, T and I in different folders) get their folder name
+        appended, so a label always identifies one measurement."""
+        for r in self.sweeps.values():
+            r.label_suffix = ""
+        groups: dict = {}
+        for r in self.sweeps.values():
+            groups.setdefault(r.label, []).append(r)
+        for rs in groups.values():
+            if len(rs) > 1:
+                for r in rs:
+                    r.label_suffix = f"  [{r.path.parent.name or r.path.parent}]"
+                if len({r.label for r in rs}) < len(rs):          # same folder name too: whole folder
+                    for r in rs:
+                        r.label_suffix = f"  [{r.path.parent}]"
+
     def refresh_lists(self):
+        self._unique_labels()
         sw = [(str(r.path), self._row(r)) for r in self._sorted_sweeps()]
         for lw in (self.list_hall, self.list_cmp):
             self._fill_list(lw, sw)
@@ -1020,7 +1052,38 @@ class HarmonicsTab(QWidget):
         self.cb_heat_rt.setCurrentText(t if t else "automatic")
         if self.cb_prev_file.currentText() != cur:
             self._on_prev_file()
-        self.hall_mr.refresh()
+        self.rh_page.refresh()
+        self.ind_page.refresh()
+        self.lists_prev.refresh()
+        if self.cb_prev_file.currentText():
+            self.lists_prev.set_current(self.cb_prev_file.currentText())
+
+    def key_of(self, res) -> str:
+        return str(res.path)
+
+    def sync_records(self):
+        """Read the analysed files of the loaded sweeps; an applied phase becomes the φ of the sweep."""
+        for k, r in self.sweeps.items():
+            ap = self.records.load(self.key_of(r), r).get("phase")
+            if ap and not any(r.hall_phi.values()):
+                r.hall_phi.update(ap.get("hall_phi", {}))
+
+    def apply_step(self, step: str, ress, state: dict):
+        """'Apply': write the step to the analysed file of every measurement (never the raw data)."""
+        for r in ress:
+            try:
+                try:
+                    curves = self._sweep_curves(r)
+                except Exception as e:  # curves are an extra: the step itself is still stored
+                    curves = None
+                    self.log(f"  (curves of {r.path.name} not stored: {e})")
+                p = self.records.put(self.key_of(r), r, step, state, curves)
+            except OSError as e:
+                show_error(self, "Apply", e)
+                return
+            self.log(f"{an.TITLES[step]} of {r.path.name} applied → {p}")
+        for pg in (self.rh_page, self.ind_page):
+            pg.lists.refresh()
 
     def _sweep_by_label(self, label):
         return next((r for r in self.sweeps.values() if r.label == label), None)
@@ -1341,8 +1404,8 @@ class HarmonicsTab(QWidget):
                 n += self.hall_fit.restore(res, st)
         if n:
             self.log(f"Hall fit: {n} stored fit stage(s) restored (sub-tab 'Hall fit').")
-            self.tabs.setCurrentWidget(self.hall_mr)
-            self.hall_mr.show_method(self.hall_fit)
+            self.tabs.setCurrentWidget(self.ind_page)
+            self.ind_page.show_method(self.hall_fit)
         return n
 
     def on_run(self):

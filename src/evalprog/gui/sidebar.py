@@ -25,8 +25,8 @@ SECTIONS = [("", ["Start"])] + registry.sections()
 # sidebar entries that show one tab with only some of its sub-tabs; all entries of the same
 # tab share its files, sample data and results (it is one widget)
 VIEWS = {
-    "R(H)": ("R(H) / Harmonics", ["Preview", "R(T)", "R(φ)", "Comparison", "Orientation"]),
-    "Hall & MR": ("R(H) / Harmonics", ["Hall", "Hall, MR & Inductance", "Preview", "Comparison"]),
+    "R(H)": ("R(H) / Harmonics", ["Preview", "R(T)", "R(φ)", "Hall", "MR & Phase", "Comparison", "Orientation"]),
+    "Induction": ("R(H) / Harmonics", ["Preview", "Induction", "Comparison"]),
     "Higher harmonics": ("R(H) / Harmonics", ["Preview", "R(φ)", "Heating (3f)", "Comparison"]),
 }
 
@@ -41,8 +41,8 @@ DESCRIPTIONS = {
     "Start": "Pick up where you left off, or start a new evaluation",
     "R(T)": "Resistance against temperature: transitions, RRR and fits",
     "R(H) / Harmonics": "Field sweeps: harmonics, Hall, symmetrisation, comparison of temperatures",
-    "R(H)": "Field sweeps: preview, R(T), R(φ), comparison of temperatures; same files as the other views",
-    "Hall & MR": "Phase φ, then Hall (AHE/THE) fit, magnetoresistance (two-band, HLN, Kohler) or inductance (L, C); same files as R(H)",
+    "R(H)": "Field sweeps: preview, R(T), R(φ), Hall, MR (with optional phase), comparison of temperatures; same files as the other views",
+    "Induction": "Own workflow: preview, phase, MR inductance, Hall − NHE, Hall AHE + THE, comparison; analysed files per measurement",
     "Higher harmonics": "2f / 3f lock-in signals and heating (3f); same files as R(H)",
     "IV": "Current-voltage curves (Keithley 2611A + PPMS): Ic±, diode effect η, symmetry in I and H, γ",
     "Noise": "Noise spectra from lock-in time traces",
@@ -101,7 +101,7 @@ def _glyph_paths(name: str):
         return [[(0.12, 0.5), (0.5, 0.88), (0.88, 0.5)],
                 [(0.22, 0.6), (0.22, 0.1), (0.78, 0.1), (0.78, 0.6)],
                 [(0.42, 0.1), (0.42, 0.36), (0.58, 0.36), (0.58, 0.1)]]
-    if name == "Hall & MR":     # Hall step: antisymmetric S-curve
+    if name == "Induction":     # Hall step: antisymmetric S-curve
         return [_curve(lambda x: 0.5 + 0.38 * math.tanh((x - 0.5) / 0.18), 60, 0.05, 0.95)]
     if name == "Higher harmonics":  # fundamental with its 2nd harmonic riding on it
         return [_curve(lambda x: 0.5 + 0.22 * math.sin(2 * math.pi * 1.5 * x)
@@ -395,7 +395,7 @@ class Sidebar(QFrame):
 
     def select(self, name: str):
         """Show a page by its sidebar name (e.g. from a tile of the start page)."""
-        name = {"Inductance": "Hall & MR"}.get(name, name)      # page merged into 'Hall & MR'
+        name = {"Inductance": "Induction", "Hall & MR": "R(H)"}.get(name, name)      # old names of the pages
         for r in range(self.list.count()):
             it = self.list.item(r)
             if it.data(self.ROLE_VIEW) == name:

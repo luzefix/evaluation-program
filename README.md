@@ -154,13 +154,18 @@ Files are classified automatically as field sweeps or R(T) curves.
 * **R(φ)**: angle scans (rotator, field and temperature constant) are detected automatically; Fourier fit y = c₀ + Σ Aₙ cos(n(φ − φₙ)) (n = 2: AMR/planar Hall effect, optionally 1 and 4), AMR = 2·A₂/c₀, binned curve, polar view, CSV/PNG export; saved to the database and lab book as technique R(φ).
 * **Heating (3f)**: ΔT₂ω = 2|V₃f|/(I|dR/dT|) with an automatically matched R(T) curve.
 * **Hall**: fit R₀·B (+ A·sgn B) for |B| ≥ B_min, subtract R₀·B, R_H and n.
-* **Hall, MR & Inductance** (sidebar *Hall & MR*): one page for the methods that work on the same
-  evaluated sweeps. Step 1 is the phase φ of the lock-in signal (Z' = Z·e^(−iφ)): choose sweep and
-  signal, turn φ with the big slider (*Range* ±180° … ±2° sets the window of the slider, so a drag over
-  the page width can be as fine as 0.001°; ◀ ▶, the arrow keys and the field change φ by *Step*).
-  φ is kept per sweep and harmonic; Re′ and Im′ are shown live. Step 2 is the method below – all use
-  that φ (Hall fit, MR / two-band / HLN / Kohler and Inductance, where φ of the 1st harmonic is the
-  same φ). Step 3: *Continue with* → Comparison.
+* **MR & Phase** (sidebar *R(H)*, next to *Hall*): the basic methods for everybody. Choose the
+  measurement in the list on the left; the phase of the lock-in signal (Z' = Z·e^(−iφ)) is an optional
+  step (default φ = 0). Then MR / two-band / HLN / Kohler.
+* **Induction** (own sidebar page): preview → 1 Phase → 2 MR inductance → 3 Hall − NHE →
+  4 Hall AHE + THE → Comparison. Two lists on the left: *Measurement files* and *Analyzed files*.
+  *Apply this step* writes the step to the analysed file of the measurement (folder `analyzed` next
+  to the raw data, JSON; raw data stay unchanged); only measurements with an applied phase are
+  listed under *Analyzed files* and can be used in steps 2–4. Applying the phase again with another
+  value marks the later steps of that measurement outdated (⚠). A phase moved with the slider but not
+  applied is reset when you leave the step. The phase slider has a window *Range* (±180° … ±2°), ◀ ▶,
+  arrow keys and *Step*. Phase criteria: Hall – the linear high-field slope is real; MR – Im Z = 0
+  around zero field (|µ0H| < H₀), the inductance is then ΔL relative to zero field.
 * **Hall fit (AHE/THE)**: one branch (up or down) of the antisymmetrised signal is fitted with
   y = R₀·H + Σ Aᵢ·tanh((H − Hcᵢ)/wᵢ) (1-5 anomalous Hall channels, multistart bounded least
   squares). Excluded field windows (typed as `lo, hi; lo, hi` in T or dragged in the plot) leave the
