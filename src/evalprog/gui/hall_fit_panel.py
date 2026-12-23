@@ -173,14 +173,13 @@ class HallFitPanel(QWidget):
         phi, br = self._phi(), self.cb_branch.currentText()
         show = {n for n, c in (("down", self.chk_dn), ("up", self.chk_up)) if c.isChecked()}
         with hh.MPL_LOCK:
-            key = (str(res.path), q)
-            ax, ax2, keep = reim_axes(fig, key)
+            ax, ax2 = reim_axes(fig)
             txt, unit = plot_branches(res, pr, q, False, phi, show, br, (ax, ax2))
             ax2.set_xlabel("µ0H (T)")
             ax.set_ylabel(f"Re' antisym ({unit})")
             ax2.set_ylabel(f"Im' antisym ({unit})")
             ax.set_title(f"φ = {phi:g}°   " + ",  ".join(txt) + f" {unit}", fontsize=9)
-            reim_finish(fig, key, ax, ax2, keep)
+            reim_finish(ax, ax2)
         self.prev.draw()
 
     def _on_data(self, *_):

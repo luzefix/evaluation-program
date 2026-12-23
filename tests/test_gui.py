@@ -996,7 +996,7 @@ def test_induction_workflow(window, tmp_path):
     pg.phase.sp_cut.setValue(5.0)                       # cut the high-field points and apply it
     assert len(res.vloop) < n and float(res.vloop["Field [Oe]"].abs().max()) <= 5.0 * 1e4 + 1
     pg.on_apply()
-    pg.phase.sp_cut.setValue(0.0)
+    pg.phase.sp_cut.setValue(100.0)
     assert len(res.vloop) == n
     pg.phase.sp_cut.setValue(5.0)
     pg.on_apply()

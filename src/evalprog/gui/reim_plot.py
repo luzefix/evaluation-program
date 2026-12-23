@@ -1,5 +1,5 @@
-"""Re' on top and Im' below (shared field axis) for the phase rotation: both y axes follow φ at once,
-an x zoom made by the user is kept, the Im' panel always shows its zero line."""
+"""Re' on top and Im' below (shared field axis) for the phase rotation: after every change both
+panels are scaled to the curves again (a zoom lasts until the next change)."""
 
 from __future__ import annotations
 
@@ -10,31 +10,20 @@ from evalprog.core import hall_fit as hf
 BRANCH_COLORS = {"down": "C0", "up": "C1"}
 
 
-def reim_axes(fig, key):
-    """Clear the figure and return (axis Re', axis Im', x limits the user had zoomed to or None)."""
-    keep = None
-    if fig.axes and getattr(fig, "_ep_reim", None) and fig._ep_reim[0] == key:
-        cur = fig.axes[0].get_xlim()
-        if not np.allclose(cur, fig._ep_reim[1]):
-            keep = cur
+def reim_axes(fig):
+    """Clear the figure and return (axis Re', axis Im')."""
     fig.clear()
-    top, bottom = fig.subplots(2, 1, sharex=True)
-    return top, bottom, keep
+    return fig.subplots(2, 1, sharex=True)
 
 
-def reim_finish(fig, key, top, bottom, keep):
-    """Set the x range (kept zoom) and scale each y axis to the data visible in it."""
-    fig._ep_reim = (key, top.get_xlim())
-    if keep is not None:
-        top.set_xlim(keep)
-    lo, hi = sorted(top.get_xlim())
-    bottom.axhline(0, color="0.4", lw=0.9)
-    for ax, with_zero in ((top, False), (bottom, True)):
-        vals = [0.0] if with_zero else []
+def reim_finish(top, bottom):
+    """Scale each y axis to its curves."""
+    for ax in (top, bottom):
+        vals = []
         for line in ax.get_lines():
-            x, y = np.asarray(line.get_xdata(), float), np.asarray(line.get_ydata(), float)
-            if x.size > 2 and x.size == y.size:          # data only, not the fit / zero lines
-                vals.extend(y[(x >= lo) & (x <= hi) & np.isfinite(y)])
+            y = np.asarray(line.get_ydata(), float)
+            if y.size > 2:                               # data only, not the short fit lines
+                vals.extend(y[np.isfinite(y)])
         if vals:
             a, b = float(np.min(vals)), float(np.max(vals))
             pad = 0.06 * (b - a) or abs(a) * 0.05 or 1e-12

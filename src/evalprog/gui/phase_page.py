@@ -16,7 +16,8 @@ file of the measurement.
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QSlider, QCheckBox, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from evalprog.core import hall_fit as hf
 from evalprog.core import harmonics as hh
@@ -40,10 +41,12 @@ class PhasePage(QWidget):
                                 "is real. MR: Im Z of the symmetrised signal is zero around zero field.")
         self.sp_h0 = spin(0.5, 0.01, 100, 2, 0.1, " T")
         self.sp_h0.setToolTip("Window |µ0H| < H₀ around zero field in which Im Z should vanish (MR criterion)")
-        self.sp_cut = spin(0.0, 0, 100, 3, 0.1, " T")
-        self.sp_cut.setSpecialValueText("off")
-        self.sp_cut.setToolTip("Leave out the points above this |µ0H| (e.g. a drift of the lock-in at high field). "
-                               "Symmetric in ±H; applies to all later steps of this measurement. 'off' = all points.")
+        self.sp_cut = spin(100.0, 0.5, 100, 2, 0.05, " T")
+        self.sl_cut = QSlider(Qt.Horizontal)
+        for w in (self.sp_cut, self.sl_cut):
+            w.setToolTip("Field range used: points with a larger |µ0H| are left out (e.g. outliers or a drift of the "
+                         "lock-in at high field). Symmetric in ±H; applies to all later steps of this measurement. "
+                         "All the way to the right = all points.")
         self.cb_branch = combo(["up", "down"])
         self.chk_dn, self.chk_up = QCheckBox("down"), QCheckBox("up")
         for c in (self.chk_dn, self.chk_up):
@@ -59,8 +62,12 @@ class PhasePage(QWidget):
         v = QVBoxLayout(self)
         v.addWidget(self.bar)
         v.addWidget(hbox("Criterion", self.cb_crit, "H₀", self.sp_h0, "Show", self.chk_dn, self.chk_up, "Branch for Auto φ / step", self.cb_branch,
-                         "Cut |µ0H| >", self.sp_cut,
                          self.btn_apply, self.lb_state))
+        cut = QHBoxLayout()
+        cut.addWidget(QLabel("Field range used  |µ0H| ≤"))
+        cut.addWidget(self.sl_cut, 1)
+        cut.addWidget(self.sp_cut)
+        v.addLayout(cut)
         v.addWidget(self.plot, 1)
         self.bar.btn_auto.clicked.connect(self.on_auto)
         self.bar.changed.connect(self._on_phi)
@@ -70,6 +77,7 @@ class PhasePage(QWidget):
             w.currentIndexChanged.connect(self.redraw)
         self.sp_h0.valueChanged.connect(self.redraw)
         self.sp_cut.valueChanged.connect(self._on_cut)
+        self.sl_cut.valueChanged.connect(lambda i: self.sp_cut.setValue(i / 100))
         for c in (self.chk_dn, self.chk_up):
             c.toggled.connect(self.redraw)
 
@@ -86,9 +94,16 @@ class PhasePage(QWidget):
     def _show_phi(self):
         res, key = self.res(), self._key()
         self.bar.set_value(float((res.hall_phi or {}).get(key, 0.0)) if res is not None and key else 0.0, emit=False)
-        self.sp_cut.blockSignals(True)
-        self.sp_cut.setValue(float(res.h_max_T or 0.0) if res is not None else 0.0)
-        self.sp_cut.blockSignals(False)
+        hmax = self._field_max(res)
+        for w in (self.sp_cut, self.sl_cut):
+            w.blockSignals(True)
+        value = float((res.h_max_T if res is not None else None) or hmax)
+        self.sp_cut.setRange(min(0.5, hmax), hmax)
+        self.sp_cut.setValue(value)
+        self.sl_cut.setRange(round(min(0.5, hmax) * 100), round(hmax * 100))
+        self.sl_cut.setValue(round(value * 100))
+        for w in (self.sp_cut, self.sl_cut):
+            w.blockSignals(False)
 
     def _on_target(self, sweep_changed: bool):
         res = self.res()
@@ -109,12 +124,23 @@ class PhasePage(QWidget):
             res.hall_phi[key] = float(phi)
         self.redraw()
 
+    @staticmethod
+    def _field_max(res) -> float:
+        """Largest |µ0H| of the measurement (all points), rounded up to 0.01 T."""
+        if res is None:
+            return 100.0
+        d = res.vloop_full if res.vloop_full is not None else res.vloop
+        return float(np.ceil(d[hh.FIELD_COL].abs().max() / hh.OE_PER_T * 100) / 100)
+
     def _on_cut(self, h):
         res = self.res()
         if res is None:
             return
+        self.sl_cut.blockSignals(True)
+        self.sl_cut.setValue(round(h * 100))
+        self.sl_cut.blockSignals(False)
         try:
-            self.tab.apply_cut(res, h or None)
+            self.tab.apply_cut(res, None if h >= self._field_max(res) - 1e-9 else h)
         except ValueError as e:
             show_error(self, "Cut high field", e)
             self._show_phi()
@@ -248,8 +274,8 @@ class PhasePage(QWidget):
         w = (np.abs(B) < h0) & np.isfinite(b)
         im, re = (float(np.mean(b[w])) if w.any() else float("nan")), (float(np.mean(a[w])) if w.any() else float("nan"))
         with hh.MPL_LOCK:
-            key = (str(res.path), "mr")
-            ax, ax2, keep = reim_axes(fig, key)
+            unit = "Ω" if res.resistive else "V"
+            ax, ax2 = reim_axes(fig)
             for brn, ls in (("down", "-"), ("up", "--")):
                 m = br == brn
                 ax.plot(B[m], a[m], ls, color="C0", lw=1.1)
@@ -257,12 +283,12 @@ class PhasePage(QWidget):
             for axx in (ax, ax2):
                 axx.axvspan(-h0, h0, color="tab:orange", alpha=0.15, label=f"|µ0H| < {h0:g} T")
             ax2.set_xlabel("µ0H (T)")
-            ax.set_ylabel("Re' sym (V)", color="C0")
-            ax2.set_ylabel("Im' sym (V)", color="C3")
-            ax.set_title(f"{res.path.stem}   φ = {phi:g}°   mean Im' in window = {im:.3g} V "
-                         f"(Re' = {re:.3g} V)", fontsize=9)
+            ax.set_ylabel(f"Re' sym ({unit})", color="C0")
+            ax2.set_ylabel(f"Im' sym ({unit})", color="C3")
+            ax.set_title(f"{res.path.stem}   φ = {phi:g}°   mean Im' in window = {im:.3g} {unit} "
+                         f"(Re' = {re:.3g} {unit})", fontsize=9)
             ax.legend(loc="best", fontsize=8)
-            reim_finish(fig, key, ax, ax2, keep)
+            reim_finish(ax, ax2)
         self.bar.set_info(f"Im'/Re' in the window: {100 * im / re:+.2f} %  (0 = Im Z vanishes around zero field)"
                           if re else "")
 
@@ -273,14 +299,13 @@ class PhasePage(QWidget):
         br = self.cb_branch.currentText()
         show = {n for n, c in (("down", self.chk_dn), ("up", self.chk_up)) if c.isChecked()}
         with hh.MPL_LOCK:
-            key = (str(res.path), "hall")
-            ax, ax2, keep = reim_axes(fig, key)
+            ax, ax2 = reim_axes(fig)
             txt, unit = plot_branches(res, pr, "rho", False, phi, show, br, (ax, ax2))
             ax2.set_xlabel("µ0H (T)")
             ax.set_ylabel(f"Re' antisym ({unit})")
             ax2.set_ylabel(f"Im' antisym ({unit})")
             ax.set_title(f"{res.path.stem}  φ = {phi:g}°   " + ",  ".join(txt), fontsize=9)
-            reim_finish(fig, key, ax, ax2, keep)
+            reim_finish(ax, ax2)
         try:
             sl = hf.pair_slopes(res, col, br, phi)
         except ValueError:
