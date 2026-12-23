@@ -8,14 +8,18 @@ code change. A new sample becomes an entry from the template; only entered cells
 from __future__ import annotations
 
 import html
+import os
+import re
+from datetime import date
 
-from PySide6.QtCore import QDate, Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QFormLayout, QHBoxLayout, QHeaderView,
-                               QInputDialog, QLineEdit, QMessageBox, QPushButton, QTableWidget, QVBoxLayout,
-                               QWidget)
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QFrame, QGridLayout, QGroupBox,
+                               QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
+                               QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from evalprog.db import elab, elab_users
 from evalprog.db import growth_import as G
+from evalprog.db import labbook_config as lcfg
 from evalprog.db import precursors as P
 from evalprog.db import resources as R
 
@@ -27,6 +31,25 @@ LAYERS = [("L2 ", "layer 2"), ("L3 ", "layer 3"), ("cap ", "capping layer")]
 # not taken over from another sample: these belong to one deposition only. Masses would also be
 # subtracted from the inventory a second time.
 NOT_COPIED = ("mass", "Sample Nr", "Substrate Nr")
+
+
+DATE_SHOWN = "%d.%m.%Y"
+NEEDED_CSS = "border: 1px solid #d99a00; border-radius: 3px; padding: 2px;"
+
+
+def parse_date(text: str) -> date | None:
+    """231226 (day, month, year), 23122026, 23.12.26, 23.12.2026 or 2026-12-23; None if it is no date."""
+    t = text.strip()
+    if m := re.fullmatch(r"(\d{4})-(\d\d?)-(\d\d?)", t):
+        y, mo, d = m.groups()
+    elif m := re.fullmatch(r"(\d\d)(\d\d)(\d\d|\d{4})", t) or re.fullmatch(r"(\d\d?)[./](\d\d?)[./](\d\d|\d{4})", t):
+        d, mo, y = m.groups()
+    else:
+        return None
+    try:
+        return date(int(y) + (2000 if len(y) == 2 else 0), int(mo), int(d))
+    except ValueError:
+        return None
 
 
 class MADGrowthTab(GrowthGridMixin, QWidget):
@@ -52,9 +75,11 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         self.ed_title = QLineEdit()
         self.ed_title.setPlaceholderText("sample name = title of the entry, e.g. CIO38_STO(001)")
         self.ed_title.returnPressed.connect(self.on_open)
-        self.ed_date = QDateEdit(QDate.currentDate())
-        self.ed_date.setCalendarPopup(True)
-        self.ed_date.setDisplayFormat("yyyy-MM-dd")
+        self.ed_date = QLineEdit(date.today().strftime(DATE_SHOWN))
+        self.ed_date.setMaximumWidth(120)
+        self.ed_date.setPlaceholderText("TTMMJJ")
+        self.ed_date.setToolTip("Growth date: 231226, 23.12.26 or 23.12.2026")
+        self.ed_date.editingFinished.connect(self._tidy_date)
 
         self.cb_substrate = QComboBox()
         self.cb_substrate.setMinimumWidth(260)
@@ -76,7 +101,7 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
             c = QCheckBox(name)
             c.toggled.connect(lambda _on: self._show_layers())
             self.layer_boxes[pre] = c
-        self.chk_all = QCheckBox("all resources (not only 'Chemicals')")
+        self.chk_all = QCheckBox("all resources (not only precursors)")
         self.chk_all.toggled.connect(lambda _on: self._rebuild())
         self.chk_over = QCheckBox("allow changing filled values")
         self.chk_over.toggled.connect(self._allow_changes)
@@ -85,14 +110,14 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         self.lbl = info_label("Press 'New sample' to enter a growth, or type a sample name and press "
                               "'Open existing …' to complete one.")
         self.lbl.setOpenExternalLinks(True)
-        self.table = QTableWidget(0, 0)
-        self.table.horizontalHeader().setVisible(False)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionMode(QTableWidget.NoSelection)
+        self.area = QScrollArea()
+        self.area.setWidgetResizable(True)
+        self.area.setFrameShape(QFrame.NoFrame)
+        self.cards: dict[str, QGroupBox] = {}        # layer prefix -> its block
 
         form = QFormLayout()
         form.addRow("elabFTW user", self.cb_user)
-        form.addRow("Sample", hbox(self.ed_title, "date", self.ed_date))
+        form.addRow("Sample", hbox(self.ed_title, "Date", self.ed_date))
         form.addRow("Substrate", hbox(self.cb_substrate))
         buttons = QHBoxLayout()
         for w in (b_new, b_open, self.b_copy, b_res):
@@ -110,10 +135,134 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         lay.addLayout(buttons)
         lay.addLayout(opts)
         lay.addWidget(self.lbl)
-        lay.addWidget(self.table, 1)
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.area)
+        split.addWidget(self._build_list(button))
+        split.setSizes([500, 320])
+        split.setChildrenCollapsible(False)
+        lay.addWidget(split, 1)
         lay.addLayout(bottom)
         self.b_save.setEnabled(False)
         self.b_copy.setEnabled(False)
+
+    def _build_list(self, button) -> QWidget:
+        """The grown films: copy one into a new sample, or open it."""
+        self.films: list[dict] = []
+        self._films_job = None
+        self.ed_filter = QLineEdit()
+        self.ed_filter.setPlaceholderText("search: sample, material, substrate, precursor …")
+        self.ed_filter.textChanged.connect(lambda _t: self._filter_films())
+        self.tbl_films = QTableWidget(0, 5)
+        self.tbl_films.setHorizontalHeaderLabels(["Sample", "Date", "Material", "Substrate", "Precursors"])
+        self.tbl_films.verticalHeader().setVisible(False)
+        self.tbl_films.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.tbl_films.setSelectionBehavior(QTableWidget.SelectRows)
+        self.tbl_films.setSelectionMode(QTableWidget.SingleSelection)
+        self.tbl_films.setAlternatingRowColors(True)
+        hh = self.tbl_films.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(4, QHeaderView.Stretch)
+        self.tbl_films.itemDoubleClicked.connect(lambda _i: self.on_open_film())
+        self.lbl_films = info_label("")
+        head = QHBoxLayout()
+        head.addWidget(QLabel("<b>Grown thin films</b>"))
+        head.addWidget(self.ed_filter, 1)
+        for w in (button("Copy to new sample", self.on_copy_film, "New sample with the values of the marked film "
+                         "(without weighed masses, sample and substrate number)"),
+                  button("Open", self.on_open_film, "Complete the entry of the marked film (also double click)"),
+                  button("Refresh list", self.load_films, "Read the lab book again")):
+            head.addWidget(w)
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 6, 0, 0)
+        lay.addLayout(head)
+        lay.addWidget(self.tbl_films, 1)
+        lay.addWidget(self.lbl_films)
+        return box
+
+    def read_films(self, client) -> list[dict]:
+        """Thin-film entries of the lab book, newest first."""
+        out = []
+        for e in client.entities("experiments"):
+            if not lcfg.is_thin_film(e.get("category_title")):
+                continue
+            body = e.get("body") or client._get(f"experiments/{int(e['id'])}").get("body") or ""
+            params = elab.parse_body(body)[0]
+            precs = []
+            for k, v in params.items():
+                if re.fullmatch(r"(L\d |cap )?Prec\d+", k):
+                    mass = params.get(k + " m")
+                    precs.append(f"{v} {_num_text(mass)} mg" if mass is not None else f"{v} (no mass)")
+            out.append({"id": int(e["id"]), "sample": elab._clean(e.get("title") or ""),
+                        "date": str(e.get("date") or "")[:10],
+                        "material": " / ".join(str(params[k]) for k in ("Material", "L2 Material", "L3 Material",
+                                                                        "cap Material") if params.get(k)),
+                        "substrate": P.substrate_of(body)[1], "precursors": ", ".join(precs)})
+        return sorted(out, key=lambda f: (f["date"], f["id"]), reverse=True)
+
+    def load_films(self):
+        """Read the list in the background."""
+        if self._films_job is not None:
+            return
+        try:
+            c = self.client()
+        except Exception as exc:
+            self.lbl_films.setText(str(exc))
+            return
+
+        def then(films, err):
+            self._films_job = None
+            if err is not None:
+                self.lbl_films.setText(f"Lab book not reached: {err}")
+                return
+            self.films = films
+            self.lbl_films.setText("")
+            self._filter_films()
+
+        self.lbl_films.setText("Reading the lab book …")
+        self._films_job = growth_booking._Job(lambda: self.read_films(c), then)
+
+    def _filter_films(self):
+        words = self.ed_filter.text().lower().split()
+        keys = ("sample", "date", "material", "substrate", "precursors")
+        rows = [f for f in self.films if all(w in " ".join(f[k] for k in keys).lower() for w in words)]
+        self.tbl_films.setRowCount(len(rows))
+        for i, f in enumerate(rows):
+            for j, k in enumerate(keys):
+                day = parse_date(f[k]) if k == "date" else None
+                item = QTableWidgetItem(day.strftime(DATE_SHOWN) if day else f[k])
+                item.setData(Qt.UserRole, f["id"])
+                item.setToolTip(f[k])
+                self.tbl_films.setItem(i, j, item)
+
+    def _marked_film(self) -> tuple[int, str] | None:
+        row = self.tbl_films.currentRow()
+        if row < 0 or self.tbl_films.item(row, 0) is None:
+            QMessageBox.information(self, "MAD growth", "Mark a film in the list first.")
+            return None
+        item = self.tbl_films.item(row, 0)
+        return int(item.data(Qt.UserRole)), item.text()
+
+    def on_open_film(self):
+        if (film := self._marked_film()) is None or not self._discard_ok():
+            return
+        try:
+            c = self.client()
+            if not self.resources:
+                self._load_resources(c)
+            self._open(c, film[0])
+        except Exception as exc:
+            show_error(self, "Open entry", exc)
+
+    def on_copy_film(self):
+        if (film := self._marked_film()) is None:
+            return
+        if not self.on_new():
+            return
+        try:
+            self._copy_from(self.client(), film[0], film[1])
+        except Exception as exc:
+            show_error(self, "Copy from sample", exc)
 
     def _fill_users(self):
         current = self.cb_user.currentText()
@@ -128,6 +277,8 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
     def showEvent(self, event):
         self._fill_users()            # a user may have been added in another tab
         super().showEvent(event)
+        if not self.films and self.cb_user.currentText() and not os.environ.get("EVALPROG_NO_SYNC"):
+            self.load_films()
 
     def database(self):
         if self._db is not None:
@@ -184,51 +335,117 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         return n
 
     def _rebuild(self, keep: bool = True):
+        """Blocks: one per layer (material, precursors, deposition), then process and sample numbers."""
         typed = self._typed() if keep else {}
-        self.table.clear()
-        self._editors, self._nmiss = [], 0
-        ncol = max((len(r) for r in self.grid), default=0)
-        self.table.setRowCount(len(self.grid))
-        self.table.setColumnCount(ncol)
+        self._editors, self._nmiss, self.cards = [], 0, {}
+        cells = [c for row in self.grid for c in row if c.kind != "text"]
+        for cell in cells:
+            box = self.layer_boxes.get(cell.layer)
+            cell.used = box is None or box.isChecked()
         choices = self._choices()
-        for i, row in enumerate(self.grid):
-            for cell in row:
-                # of a layer without material yet, the fields are marked only once it is ticked
-                box = self.layer_boxes.get(cell.layer)
-                cell.used = box is None or box.isChecked()
-                w, fields, combo = self._cell_widget(cell, choices)
-                self.table.setCellWidget(i, cell.col, w)
-                if fields or combo is not None:
-                    self._editors.append((cell, fields, combo))
+        page = QWidget()
+        columns = QHBoxLayout(page)
+        columns.setContentsMargins(0, 0, 0, 0)
+        left, right = QVBoxLayout(), QVBoxLayout()
+        columns.addLayout(left, 3)
+        columns.addLayout(right, 2)
+        columns.addStretch(1)
+
+        def card(title, column):
+            box = QGroupBox(title)
+            box.setMaximumWidth(620)
+            grid = QGridLayout(box)
+            grid.setHorizontalSpacing(10)
+            grid.setVerticalSpacing(8)
+            grid.setColumnStretch(1, 1)
+            column.addWidget(box)
+            return box, grid
+
+        def number(grid, cell, key, label):
+            row = grid.rowCount()
+            ed = self._field(cell, key, "", numeric=cell.kind != "kv")
+            ed.setMaximumWidth(140)
+            grid.addWidget(QLabel(label), row, 0)
+            unit = QWidget()                        # field with its unit right behind it
+            line = QHBoxLayout(unit)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.addWidget(ed)
+            line.addWidget(QLabel("sps" if key == "sps" else cell.unit))
+            line.addStretch(1)
+            grid.addWidget(unit, row, 1)
+            return ed
+
+        for pre, name in [("", "Layer 1")] + [(p, n.capitalize()) for p, n in LAYERS]:
+            own = [c for c in cells if c.layer == pre and (c.kind in ("prec", "dep", "solvent")
+                                                           or (c.kind == "kv" and c.label.lower() == "material"))]
+            if not own:
+                continue
+            box, grid = card(name, left)
+            self.cards[pre] = box
+            for cell in own:
+                if cell.kind == "kv":
+                    row = grid.rowCount()
+                    ed = self._field(cell, "value", "e.g. CaIrO3", numeric=False)
+                    grid.addWidget(QLabel("Material"), row, 0)
+                    grid.addWidget(ed, row, 1, 1, 3)
+                    self._editors.append((cell, {"value": ed}, None))
+                elif cell.kind == "prec":
+                    row = grid.rowCount()
+                    combo = self._chem_combo(cell, choices)
+                    mass = self._field(cell, "mass", "mass")
+                    mass.setMaximumWidth(90)
+                    grid.addWidget(QLabel(cell.label.replace("Prec", "Precursor ")), row, 0)
+                    grid.addWidget(combo, row, 1)
+                    grid.addWidget(mass, row, 2)
+                    grid.addWidget(QLabel("mg"), row, 3)
+                    self._editors.append((cell, {"mass": mass}, combo))
+                elif cell.kind == "dep":
+                    fields = {"volume": number(grid, cell, "volume", "Deposited volume"),
+                              "sps": number(grid, cell, "sps", "Speed")}
+                    self._editors.append((cell, fields, None))
+                else:
+                    label = f"Solvent ({cell.values.get('chem') or ''})"
+                    self._editors.append((cell, {"volume": number(grid, cell, "volume", label)}, None))
+
+        process = [c for c in cells if c.kind == "eq"]
+        numbers = [c for c in cells if c.kind == "kv" and c.label.lower() != "material"]
+        for title, group in (("Deposition", process), ("Numbers", numbers)):
+            if not group:
+                continue
+            _box, grid = card(title, right)
+            for cell in group:
+                label = f"{cell.layer}{cell.label}".replace("_", " ")
+                self._editors.append((cell, {"value": number(grid, cell, "value", label)}, None))
+        left.addStretch(1)
+        right.addStretch(1)
+        self.area.setWidget(page)                  # deletes the old blocks
         self._put(typed)
-        hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(QHeaderView.ResizeToContents)
-        if ncol:
-            hh.setSectionResizeMode(0, QHeaderView.Interactive)
-            self.table.setColumnWidth(0, 110)
         self._show_layers()
 
     def _show_layers(self):
-        for i, row in enumerate(self.grid):
-            box = self.layer_boxes.get(row[0].layer) if row else None
-            self.table.setRowHidden(i, box is not None and not box.isChecked())
-        self.table.resizeRowsToContents()
+        for pre, card in self.cards.items():
+            box = self.layer_boxes.get(pre)
+            card.setVisible(box is None or box.isChecked())
 
     def _allow_changes(self, on: bool):
         self._rebuild()
         self.cb_substrate.setEnabled(on or self.eid is None or not P.substrate_of(self.body)[1])
 
-    # "filled values" of a new sample are the defaults of the template: always editable
+    # only what every growth needs is marked; the rest is asked for before writing
     def _field(self, cell, key, placeholder, numeric=True):
         ed = super()._field(cell, key, placeholder, numeric)
-        if self.eid is None:
+        if self.eid is None:                       # template defaults are editable
             ed.setEnabled(cell.editable)
+        needed = key == "mass" and cell.label == "Prec1" or cell.label.lower() == "material"
+        ed.setStyleSheet(NEEDED_CSS if needed and not ed.text() and cell.used else "")
         return ed
 
     def _chem_combo(self, cell, choices):
         cb = super()._chem_combo(cell, choices)
         if self.eid is None:
             cb.setEnabled(cell.editable)
+        needed = cell.label == "Prec1" and cell.used and not cb.currentText()
+        cb.setStyleSheet(NEEDED_CSS if needed else "")
         return cb
 
     def _fill_substrates(self, pick: int | None = None, title: str = ""):
@@ -283,23 +500,25 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         return not self._has_input() or QMessageBox.question(
             self, "MAD growth", "Discard what you have entered and not written yet?") == QMessageBox.Yes
 
-    def on_new(self):
+    def on_new(self) -> bool:
         if not self._discard_ok():
-            return
+            return False
         try:
             c = self.client()
             body = G.template(c)[1]
         except Exception as exc:
             show_error(self, "Read the template", exc)
-            return
+            return False
         self.eid, self.entity = None, None
         if not self.resources:
             self._load_resources(c)
         self.ed_title.clear()
+        self.ed_date.setText(date.today().strftime(DATE_SHOWN))     # not the date of the entry open before
         self._show(body)
         self.lbl.setText("New sample. Only the fields you fill in are written into a new entry from the "
                          "template; the rest stays as in the template.")
         self.ed_title.setFocus()
+        return True
 
     def _load_resources(self, client):
         try:
@@ -343,12 +562,12 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         self.eid, self.entity = int(eid), ent
         title = elab._clean(ent.get("title") or "")
         self.ed_title.setText(title)
-        if (day := QDate.fromString(str(ent.get("date") or "")[:10], "yyyy-MM-dd")).isValid():
-            self.ed_date.setDate(day)
+        if day := parse_date(str(ent.get("date") or "")[:10]):
+            self.ed_date.setText(day.strftime(DATE_SHOWN))
         self._show(ent.get("body") or "")
         cfg = elab.load_config()
         link = elab.entry_link(cfg, "experiments", self.eid) if cfg.get("url") else ""
-        msg = (f"{self._nmiss} empty field(s) (yellow)." if self.grid
+        msg = ("empty fields can be filled in." if self.grid
                else "This entry has no growth table (template 'MAD Sample').")
         self.lbl.setText(f"Existing entry <b>#{self.eid} {html.escape(title)}</b> "
                          + (f"(<a href='{link}'>open in elabFTW</a>)" if link else "") + f": {msg}")
@@ -360,13 +579,14 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         try:
             c = self.client()
             eid = self._pick_entry(c, name.strip(), "Copy from sample")
-            if eid is None:
-                return
-            source_body = c._get(f"experiments/{int(eid)}").get("body") or ""
-            source = P.growth_table(source_body)
+            if eid is not None:
+                self._copy_from(c, eid, name.strip())
         except Exception as exc:
             show_error(self, "Copy from sample", exc)
-            return
+
+    def _copy_from(self, c, eid: int, name: str):
+        source_body = c._get(f"experiments/{int(eid)}").get("body") or ""
+        source = P.growth_table(source_body)
         by_key, used = {}, set()
         for row in source:
             for cell in row:
@@ -393,13 +613,52 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                                                 if k != "chem_id" and k not in NOT_COPIED}
         # in a new sample the template defaults give way to the other sample's values
         n = self._put(values, only_empty=self.eid is not None)
-        self.lbl.setText(f"{n} field(s) taken over from {html.escape(name.strip())}. Weighed masses, sample and "
+        self.lbl.setText(f"{n} field(s) taken over from {html.escape(name)}. Weighed masses, sample and "
                          "substrate number are not copied. Check the values before writing.")
+
+    def _tidy_date(self):
+        if day := parse_date(self.ed_date.text()):
+            self.ed_date.setText(day.strftime(DATE_SHOWN))
+
+    def missing(self) -> list[str]:
+        """Material, precursors and weighed masses that are not there, per shown layer."""
+        out = []
+        for pre, card in self.cards.items():
+            box = self.layer_boxes.get(pre)
+            if box is not None and not box.isChecked():
+                continue
+            name, any_prec = card.title(), False
+            for cell, fields, combo in self._editors:
+                if cell.layer != pre:
+                    continue
+                if cell.kind == "kv" and cell.label.lower() == "material" and not fields["value"].text().strip():
+                    out.append(f"{name}: material")
+                if cell.kind != "prec":
+                    continue
+                chem, mass = combo.currentText().strip(), fields["mass"].text().strip()
+                any_prec = any_prec or bool(chem or mass)
+                if chem and not mass:
+                    out.append(f"{name}: mass of {chem.split('  (#')[0]}")
+                elif mass and not chem:
+                    out.append(f"{name}: precursor for {cell.label} ({mass} mg)")
+            if not any_prec:
+                out.append(f"{name}: no precursor chosen")
+        return out
+
+    def _missing_ok(self) -> bool:
+        miss = self.missing()
+        return not miss or QMessageBox.warning(
+            self, "Something is missing", "Not filled in:\n\n" + "\n".join("• " + m for m in miss)
+            + "\n\nContinue anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
     def on_save(self):
         title = self.ed_title.text().strip()
         try:
             edits = self.edits()
+            if self.eid is None and parse_date(self.ed_date.text()) is None:
+                raise ValueError(f"'{self.ed_date.text()}' is not a date. Write it as 231226 or 23.12.2026.")
+            if not self._missing_ok():
+                return
             c = self.client()
             if self.eid is None:
                 self._create(c, title, edits)
@@ -434,7 +693,7 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
             return
         category = (c.get_json(f"experiments_templates/{tid}") or {}).get("category")
         eid = int(c.create_experiment(title, template=tid, category=category,
-                                      date=self.ed_date.date().toString("yyyy-MM-dd")))
+                                      date=parse_date(self.ed_date.text()).isoformat()))
         warn = []
         try:
             if edits or substrate is not None:
@@ -486,6 +745,8 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                 info.append(f"The entry could not be read again ({exc}).")
         QMessageBox.information(self, "MAD growth", "\n\n".join(i for i in info if i))
         growth_booking.check(self, force=True, quiet=True)      # the question about the stock
+        if self.films:
+            self.load_films()
 
     def _update_db(self, entity: dict, sample: str) -> str:
         db = self.database()

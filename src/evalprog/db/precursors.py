@@ -44,6 +44,7 @@ class Resource:
     id: int
     title: str
     category: str = ""
+    tags: str = ""          # elabFTW tags, joined with '|'
 
     @property
     def label(self) -> str:
@@ -55,7 +56,8 @@ def fetch_resources(client: elab.Client) -> list[Resource]:
     out = []
     for it in client.entities("items"):
         try:
-            out.append(Resource(int(it["id"]), elab._clean(it.get("title") or ""), it.get("category_title") or ""))
+            out.append(Resource(int(it["id"]), elab._clean(it.get("title") or ""), it.get("category_title") or "",
+                                it.get("tags") or ""))
         except (KeyError, TypeError, ValueError):
             continue
     return out
@@ -76,7 +78,7 @@ def load_cache(path=None) -> tuple[list[Resource], str]:
     p = path or CACHE_PATH
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
-        return [Resource(int(d["id"]), d["title"], d.get("category", "")) for d in data.get("items", [])], \
+        return [Resource(int(d["id"]), d["title"], d.get("category", ""), d.get("tags", "")) for d in data.get("items", [])], \
             data.get("fetched", "")
     except (OSError, ValueError, KeyError, TypeError):
         return [], ""
@@ -115,6 +117,16 @@ def refresh_in_background(on_done=None) -> threading.Thread | None:
 
 def chemicals(resources: list[Resource]) -> list[Resource]:
     return sorted([r for r in resources if r.category == CHEM_CATEGORY], key=lambda r: r.title.lower())
+
+
+# a precursor without the tag 'Precursor' is recognised by its name (metal-organic salts)
+RE_PRECURSOR_NAME = re.compile(r"acetylaceton|\bacac\b|\bthd\b|\btmhd\b", re.I)
+
+
+def precursors(resources: list[Resource]) -> list[Resource]:
+    """The chemicals that are precursors: tagged 'Precursor' in elabFTW, or acetylacetonates."""
+    return [r for r in chemicals(resources)
+            if "precursor" in r.tags.lower().split("|") or RE_PRECURSOR_NAME.search(r.title)]
 
 
 # ------------------------------------------------------------ the cells

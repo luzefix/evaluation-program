@@ -44,7 +44,7 @@ class GrowthGridMixin:
     def _choices(self) -> list[P.Resource]:
         if self.chk_all.isChecked():
             return sorted(self.resources, key=lambda r: (r.category.lower(), r.title.lower()))
-        return P.chemicals(self.resources)
+        return P.precursors(self.resources)
 
     def _field(self, cell: P.Cell, key: str, placeholder: str, numeric=True):
         ed = QLineEdit(_num_text((cell.values or {}).get(key)))
@@ -193,7 +193,7 @@ class PrecursorDialog(GrowthGridMixin, QDialog):
             self.cb_user.setCurrentText(self.users.last)
         self.cb_user.setToolTip("Writing needs a Read/Write API key of a user who may edit the entry "
                                 "(users: Planner tab → Users …)")
-        self.chk_all = QCheckBox("all resources (not only 'Chemicals')")
+        self.chk_all = QCheckBox("all resources (not only precursors)")
         self.chk_all.toggled.connect(self._fill_table)
         self.chk_unused = QCheckBox("show unused layers")
         self.chk_unused.toggled.connect(self._fill_table)
