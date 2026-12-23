@@ -537,6 +537,129 @@ def set_substrate(body: str, res: Resource) -> str:
     return body[:s] + f"Substrate: {link}" + body[e:]
 
 
+# ------------------------------------------------------- syringe, comment
+# two paragraphs below the growth table (not part of it, so parse_body is not affected)
+SYRINGE_LAYERS = {"": "Layer 1", "L2 ": "Layer 2", "L3 ": "Layer 3", "cap ": "Capping layer"}
+
+
+def _note_re(name: str):
+    return re.compile(rf"<p[^>]*>\s*<strong>\s*{name}\s*:?\s*</strong>\s*:?(.*?)</p>\n?", re.S | re.I)
+
+
+def _plain(fragment: str) -> str:
+    t = re.sub(r"<br\s*/?>\n?", "\n", fragment)
+    return html.unescape(re.sub(r"<[^>]+>", "", t)).replace("\xa0", " ").strip()
+
+
+def notes_of(body: str) -> tuple[dict, str]:
+    """({layer prefix: syringe number}, comment) as written below the growth table."""
+    syringes, comment = {}, ""
+    if m := _note_re("Spritze").search(body or ""):
+        text = _plain(m.group(1))
+        if re.fullmatch(r"[1-4]", text):
+            syringes[""] = int(text)
+        for pre, name in SYRINGE_LAYERS.items():
+            if found := re.search(rf"{name}\s*:\s*([1-4])", text):
+                syringes[pre] = int(found.group(1))
+    if m := _note_re("Kommentar").search(body or ""):
+        comment = _plain(m.group(1))
+    return syringes, comment
+
+
+def _table_end(body: str) -> int:
+    """End of the growth table (0 without one)."""
+    for tm, rows in zip(RE_TABLE.finditer(body), _cells(body)):
+        texts = [c[0] for r in rows for c in r]
+        if any(RE_PREC_CELL.match(t) or t.lower().startswith("material") for t in texts):
+            return tm.end()
+    return 0
+
+
+def set_notes(body: str, syringes: dict, comment: str) -> str:
+    """Body with the syringe and comment paragraphs replaced (an empty one is removed)."""
+    used = {k: v for k, v in syringes.items() if v}
+    if list(used) == [""]:
+        syr = str(used[""])
+    else:
+        syr = ", ".join(f"{name}: {used[pre]}" for pre, name in SYRINGE_LAYERS.items() if pre in used)
+    block = f"<p><strong>Spritze:</strong> {syr}</p>\n" if syr else ""
+    if comment.strip():
+        block += "<p><strong>Kommentar:</strong> " + "<br />".join(
+            html.escape(line) for line in comment.strip().split("\n")) + "</p>\n"
+    old_syr, old_com = notes_of(body)
+    # an unchanged paragraph keeps its formatting from elabFTW
+    for name, unchanged in (("Spritze", old_syr == used), ("Kommentar", old_com == comment.strip())):
+        found = _note_re(name).search(body)
+        if unchanged and found:
+            block = _note_re(name).sub(lambda _m: found.group(0).rstrip("\n") + "\n", block)
+        body = _note_re(name).sub("", body)
+    at = _table_end(body)
+    return body[:at] + ("\n" if at and block else "") + block + body[at:].lstrip("\n") if block else body
+
+
+# ------------------------------------------------------------ repetitions
+# the stacking of a heterostructure, e.g. 'Layer 1 + (Layer 2 + Layer 3) x5', in the cell next to
+# 'Repetitions:' of the growth table. Deposited volumes are per single deposition of a layer.
+def _reps_cell(body: str):
+    for rows in _cells(body):
+        for cells in rows:
+            if len(cells) > 1 and re.match(r"^repetitions\s*:", cells[0][0], re.I):
+                return cells[1]
+    return None
+
+
+def reps_of(body: str) -> str:
+    cell = _reps_cell(body)
+    return cell[0].replace("\xa0", " ").strip() if cell else ""
+
+
+def set_reps(body: str, text: str) -> str:
+    cell = _reps_cell(body)
+    if cell is None:
+        raise RuntimeError("The entry has no 'Repetitions:' row; write the stacking in elabFTW.")
+    _old, s, e, _inner = cell
+    return body[:s] + (html.escape(text.strip()) or "&nbsp;") + body[e:]
+
+
+def layer_counts(text: str) -> dict[str, int] | None:
+    """How often each layer (prefix) is deposited according to ``text``; None if not understood."""
+    tokens = re.findall(r"capping(?:\s*layer)?|cap\b|layer\s*\d|l\d|[x×*]\s*\d+|[()+]|\S", text, re.I)
+    pos = 0
+
+    def expr() -> dict:
+        nonlocal pos
+        total: dict = {}
+        while True:
+            tok = tokens[pos].lower()
+            pos += 1
+            if tok == "(":
+                part = expr()
+                if tokens[pos] != ")":
+                    raise ValueError
+                pos += 1
+            elif tok.startswith("cap"):
+                part = {"cap ": 1}
+            elif (m := re.fullmatch(r"(?:layer\s*|l)([1-3])", tok)):
+                part = {"" if m.group(1) == "1" else f"L{m.group(1)} ": 1}
+            else:
+                raise ValueError
+            times = 1
+            if pos < len(tokens) and (m := re.fullmatch(r"[x×*]\s*(\d+)", tokens[pos], re.I)):
+                times, pos = int(m.group(1)), pos + 1
+            for k, v in part.items():
+                total[k] = total.get(k, 0) + v * times
+            if pos < len(tokens) and tokens[pos] == "+":
+                pos += 1
+                continue
+            return total
+
+    try:
+        out = expr()
+    except (ValueError, IndexError):
+        return None
+    return out if pos == len(tokens) else None
+
+
 # ------------------------------------------------------------ elabFTW
 @dataclass
 class WriteResult:
@@ -548,7 +671,8 @@ class WriteResult:
 
 def write(client: elab.Client, kind: str, eid: int, fills: list[Fill] = (), dry_run: bool = False,
           overwrite: bool = False, expected_modified: str | None = None, edits: list[Edit] = (),
-          substrate: Resource | None = None) -> WriteResult:
+          substrate: Resource | None = None, notes: tuple[dict, str] | None = None,
+          reps: str | None = None) -> WriteResult:
     """Read the entry, fill the precursor cells, PATCH the main text and link the chemicals.
     ``expected_modified``: refuse if the entry was changed in elabFTW since it was read."""
     ent = client._get(f"{kind}/{int(eid)}")
@@ -566,6 +690,20 @@ def write(client: elab.Client, kind: str, eid: int, fills: list[Fill] = (), dry_
         new = set_substrate(new, substrate)
         changes.append(f"Substrate: {substrate.title}" + (f" (was {old})" if old else ""))
         links.append(substrate.id)
+    if notes is not None:
+        syringes, comment = {k: v for k, v in notes[0].items() if v}, notes[1].strip()
+        old_syr, old_com = notes_of(new)
+        if syringes != old_syr:
+            changes.append("Syringe: " + (", ".join(f"{SYRINGE_LAYERS[k]}: {v}" for k, v in syringes.items())
+                                          or "removed"))
+        if comment != old_com:
+            changes.append(f"Comment: {comment or 'removed'}" + (f" (was: {old_com})" if old_com else ""))
+        if syringes != old_syr or comment != old_com:
+            new = set_notes(new, syringes, comment)
+    if reps is not None and reps.strip() != reps_of(new):
+        old = reps_of(new)
+        new = set_reps(new, reps)
+        changes.append(f"Repetitions: {reps.strip() or 'removed'}" + (f" (was {old})" if old else ""))
     if dry_run or new == body:
         return WriteResult(changes, None, new, [])
     client._request("PATCH", f"{kind}/{int(eid)}", json.dumps({"body": new}).encode("utf-8"), "application/json")

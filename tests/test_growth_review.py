@@ -104,3 +104,27 @@ def test_check_flow(tmp_path, monkeypatch):
     monkeypatch.setattr(W.R, "refresh", lambda cfg=None: stock)
     assert W.read(lambda: Database(path))[1] == []
     assert R.load_settings(Database(path))["no_booking"] == ["RES1"]
+
+
+def test_syringe_and_comment():
+    """Written below the growth table, read back, and without effect on the growth parameters."""
+    from evalprog.db import elab
+    from evalprog.db import precursors as P
+    body = BODY + "\n<p>rest</p>"
+    new = P.set_notes(body, {"": 2}, "first <line>\nsecond")
+    assert P.notes_of(new) == ({"": 2}, "first <line>\nsecond")
+    assert new.index("Spritze") > new.index("</table>") and new.index("Kommentar") < new.index("<p>rest</p>")
+    assert elab.parse_body(new) == elab.parse_body(body)
+    again = P.set_notes(new, {"": 2, "cap ": 4}, "first <line>\nsecond")
+    assert P.notes_of(again)[0] == {"": 2, "cap ": 4} and again.count("Spritze") == 1
+    assert P.set_notes(again, {}, "").replace("\n", "") == body.replace("\n", "")
+
+
+def test_repetitions():
+    from evalprog.db import precursors as P
+    assert P.layer_counts("Layer 1 + (Layer 2 + Layer 3) x5 + Capping layer") == {"": 1, "L2 ": 5, "L3 ": 5, "cap ": 1}
+    assert P.layer_counts("(L1 + L2 x2) ×3") == {"": 3, "L2 ": 6}
+    assert P.layer_counts("LSCO then STO") is None and P.layer_counts("(Layer 1") is None
+    body = "<table><tr><td>Repetitions:</td><td>&nbsp;</td></tr></table>"
+    new = P.set_reps(body, "Layer 1 x3")
+    assert P.reps_of(body) == "" and P.reps_of(new) == "Layer 1 x3"

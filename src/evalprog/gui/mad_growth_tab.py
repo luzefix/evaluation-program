@@ -15,7 +15,7 @@ from datetime import date
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QFrame, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
-                               QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from evalprog.db import elab, elab_users
 from evalprog.db import growth_import as G
@@ -34,6 +34,9 @@ NOT_COPIED = ("mass", "Sample Nr", "Substrate Nr")
 
 
 DATE_SHOWN = "%d.%m.%Y"
+MAIN_CSS = ("QPushButton { background: #2f8ac6; color: white; border: none; border-radius: 5px; font-weight: bold;"
+            " font-size: 11pt; padding: 6px 18px; } QPushButton:hover { background: #2678ae; }"
+            " QPushButton:disabled { background: #b7c4cd; color: #eef2f5; }")
 NEEDED_CSS = "border: 1px solid #d99a00; border-radius: 3px; padding: 2px;"
 
 
@@ -114,26 +117,33 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         self.area.setWidgetResizable(True)
         self.area.setFrameShape(QFrame.NoFrame)
         self.cards: dict[str, QGroupBox] = {}        # layer prefix -> its block
+        self.syringes: dict[str, QComboBox] = {}     # layer prefix -> syringe 1-4
+        self.ed_comment: QPlainTextEdit | None = None
+        self.ed_reps: QLineEdit | None = None        # stacking of a heterostructure
 
         form = QFormLayout()
         form.addRow("elabFTW user", self.cb_user)
         form.addRow("Sample", hbox(self.ed_title, "Date", self.ed_date))
         form.addRow("Substrate", hbox(self.cb_substrate))
         buttons = QHBoxLayout()
-        for w in (b_new, b_open, self.b_copy, b_res):
+        for w in (b_open, self.b_copy, b_res):
             buttons.addWidget(w)
         buttons.addStretch(1)
         opts = QHBoxLayout()
         for w in (*self.layer_boxes.values(), self.chk_all, self.chk_over):
             opts.addWidget(w)
         opts.addStretch(1)
-        bottom = QHBoxLayout()
-        bottom.addStretch(1)
-        bottom.addWidget(self.b_save)
+        main = QHBoxLayout()                 # the two main actions, large and above the form
+        for b in (b_new, self.b_save):
+            b.setMinimumSize(240, 40)
+            b.setStyleSheet(MAIN_CSS)
+            main.addWidget(b)
+        main.addStretch(1)
         lay = QVBoxLayout(self)
         lay.addLayout(form)
         lay.addLayout(buttons)
         lay.addLayout(opts)
+        lay.addLayout(main)
         lay.addWidget(self.lbl)
         split = QSplitter(Qt.Vertical)
         split.addWidget(self.area)
@@ -141,7 +151,6 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         split.setSizes([500, 320])
         split.setChildrenCollapsible(False)
         lay.addWidget(split, 1)
-        lay.addLayout(bottom)
         self.b_save.setEnabled(False)
         self.b_copy.setEnabled(False)
 
@@ -337,7 +346,9 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
     def _rebuild(self, keep: bool = True):
         """Blocks: one per layer (material, precursors, deposition), then process and sample numbers."""
         typed = self._typed() if keep else {}
-        self._editors, self._nmiss, self.cards = [], 0, {}
+        syringes, comment = self._notes() if keep and self.ed_comment is not None else P.notes_of(self.body)
+        reps = self.ed_reps.text() if keep and self.ed_reps is not None else P.reps_of(self.body)
+        self._editors, self._nmiss, self.cards, self.syringes = [], 0, {}, {}
         cells = [c for row in self.grid for c in row if c.kind != "text"]
         for cell in cells:
             box = self.layer_boxes.get(cell.layer)
@@ -406,6 +417,34 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                 else:
                     label = f"Solvent ({cell.values.get('chem') or ''})"
                     self._editors.append((cell, {"volume": number(grid, cell, "volume", label)}, None))
+            row = grid.rowCount()
+            syr = QComboBox()
+            syr.addItems(["", "1", "2", "3", "4"])
+            syr.setMaximumWidth(140)
+            syr.setCurrentText(str(syringes.get(pre, "")))
+            grid.addWidget(QLabel("Syringe"), row, 0)
+            grid.addWidget(syr, row, 1, Qt.AlignLeft)
+            self.syringes[pre] = syr
+
+        # repetitions: only shown for a heterostructure (more than one layer ticked)
+        self.card_reps, grid = card("Repetitions (heterostructure)", left)
+        self.ed_reps = QLineEdit(reps)
+        self.ed_reps.setPlaceholderText("e.g. Layer 1 + (Layer 2 + Layer 3) x5")
+        self.ed_reps.textChanged.connect(lambda _t: self._update_reps())
+        self.sp_reps = QSpinBox()
+        self.sp_reps.setRange(1, 999)
+        self.sp_reps.setKeyboardTracking(False)
+        self.sp_reps.setToolTip("Writes the stacking of the ticked layers: everything above layer 1 repeated")
+        self.sp_reps.valueChanged.connect(self._compose_reps)
+        self.lbl_reps = info_label("")
+        grid.addWidget(QLabel("Stacking"), 0, 0)
+        grid.addWidget(self.ed_reps, 0, 1, 1, 2)
+        grid.addWidget(QLabel("Repeat"), 1, 0)
+        grid.addWidget(self.sp_reps, 1, 1, Qt.AlignLeft)
+        grid.addWidget(self.lbl_reps, 2, 0, 1, 3)
+        for cell, fields, _combo in self._editors:
+            if cell.kind == "dep":
+                fields["volume"].textChanged.connect(lambda _t: self._update_reps())
 
         process = [c for c in cells if c.kind == "eq"]
         numbers = [c for c in cells if c.kind == "kv" and c.label.lower() != "material"]
@@ -416,16 +455,87 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
             for cell in group:
                 label = f"{cell.layer}{cell.label}".replace("_", " ")
                 self._editors.append((cell, {"value": number(grid, cell, "value", label)}, None))
+        self.ed_comment = QPlainTextEdit(comment)
+        self.ed_comment.setPlaceholderText("Comment, written below the growth table in the lab book")
+        self.ed_comment.setFixedHeight(90)
+        _box, grid = card("Comment", right)
+        grid.addWidget(self.ed_comment, 0, 0, 1, 3)
         left.addStretch(1)
         right.addStretch(1)
         self.area.setWidget(page)                  # deletes the old blocks
         self._put(typed)
         self._show_layers()
 
+    def _notes(self) -> tuple[dict, str]:
+        """Syringes and comment as entered."""
+        return ({pre: int(c.currentText()) for pre, c in self.syringes.items() if c.currentText()},
+                self.ed_comment.toPlainText().strip())
+
+    def _new_notes(self) -> tuple[dict, str] | None:
+        """:meth:`_notes` if they differ from the entry (or template)."""
+        if self.ed_comment is None or self._notes() == P.notes_of(self.body):
+            return None
+        return self._notes()
+
     def _show_layers(self):
         for pre, card in self.cards.items():
             box = self.layer_boxes.get(pre)
             card.setVisible(box is None or box.isChecked())
+        self.card_reps.setVisible(self._hetero())
+        self._update_reps()
+
+    def _ticked(self) -> list[str]:
+        return [""] + [p for p, b in self.layer_boxes.items() if b.isChecked()]
+
+    def _hetero(self) -> bool:
+        return len(self._ticked()) > 1 and P._reps_cell(self.body) is not None
+
+    def _compose_reps(self, times: int):
+        """'Layer 1 + (Layer 2 + Layer 3) x5' from the ticked layers; the capping layer comes last."""
+        ticked = self._ticked()
+        inner = [P.SYRINGE_LAYERS[p] for p in ticked if p not in ("", "cap ")]
+        parts = ["Layer 1"]
+        if len(inner) == 1:
+            parts.append(f"{inner[0]} x{times}")
+        elif inner:
+            parts.append(f"({' + '.join(inner)}) x{times}")
+        else:                                        # only layer 1 and the cap
+            parts = [f"Layer 1 x{times}"]
+        if "cap " in ticked:
+            parts.append(P.SYRINGE_LAYERS["cap "])
+        self.ed_reps.setText(" + ".join(parts))
+
+    def _new_reps(self) -> str | None:
+        """The stacking if it differs from the entry; None without heterostructure."""
+        if self.ed_reps is None or not self._hetero() or self.ed_reps.text().strip() == P.reps_of(self.body):
+            return None
+        return self.ed_reps.text().strip()
+
+    def _update_reps(self):
+        """Total volume per layer according to the stacking, and what does not fit."""
+        if self.ed_reps is None:
+            return
+        text = self.ed_reps.text().strip()
+        counts = P.layer_counts(text) if text else {}
+        if counts is None:
+            self.lbl_reps.setText("Written as typed; no totals (use 'Layer 2', '+', brackets and 'x5').")
+            return
+        volumes = {c.layer: f["volume"].text().strip() for c, f, _ in self._editors if c.kind == "dep"}
+        lines = []
+        for pre, n in counts.items():
+            name = P.SYRINGE_LAYERS[pre]
+            if pre not in self._ticked():
+                lines.append(f"⚠ {name} is in the stacking but not ticked")
+                continue
+            try:
+                v = float(volumes.get(pre, "").replace(",", "."))
+            except ValueError:
+                lines.append(f"{name}: {n} ×")
+                continue
+            lines.append(f"{name}: {n} × {_num_text(v)} µl = {_num_text(n * v)} µl")
+        lines += [f"⚠ {P.SYRINGE_LAYERS[p]} is ticked but not in the stacking"
+                  for p in self._ticked() if counts and p not in counts]
+        self.lbl_reps.setText("\n".join(lines) or "Deposited volumes are per repetition.")
 
     def _allow_changes(self, on: bool):
         self._rebuild()
@@ -492,7 +602,8 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
     # -------------------------------------------------------------- actions
     def _has_input(self) -> bool:
         try:
-            return bool(self.grid and (self.edits() or self._new_substrate()))
+            return bool(self.grid and (self.edits() or self._new_substrate() or self._new_notes()
+                                       or self._new_reps() is not None))
         except ValueError:
             return True
 
@@ -611,6 +722,11 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                 src = by_key.get((cell.layer, cell.kind, cell.label), {})
                 values[(cell.row, cell.col)] = {k: _num_text(v) for k, v in src.items()
                                                 if k != "chem_id" and k not in NOT_COPIED}
+        for pre, number in P.notes_of(source_body)[0].items():
+            if pre in self.syringes and (self.eid is None or not self.syringes[pre].currentText()):
+                self.syringes[pre].setCurrentText(str(number))
+        if (stacking := P.reps_of(source_body)) and (self.eid is None or not self.ed_reps.text()):
+            self.ed_reps.setText(stacking)
         # in a new sample the template defaults give way to the other sample's values
         n = self._put(values, only_empty=self.eid is not None)
         self.lbl.setText(f"{n} field(s) taken over from {html.escape(name)}. Weighed masses, sample and "
@@ -643,6 +759,11 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                     out.append(f"{name}: precursor for {cell.label} ({mass} mg)")
             if not any_prec:
                 out.append(f"{name}: no precursor chosen")
+            if any(c.kind == "dep" and c.layer == pre and not f["volume"].text().strip()
+                   for c, f, _ in self._editors):
+                out.append(f"{name}: deposition volume")
+        if self._hetero() and not self.ed_reps.text().strip():
+            out.append("Heterostructure: repetitions (stacking order)")
         return out
 
     def _missing_ok(self) -> bool:
@@ -685,6 +806,13 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         if substrate is not None:
             P.set_substrate(body, substrate)
             changes.append(f"Substrate: {substrate.title}")
+        notes, reps = self._new_notes(), self._new_reps()
+        if reps:
+            changes.append(f"Repetitions: {reps}")
+        if notes is not None:
+            changes += [f"Syringe {P.SYRINGE_LAYERS[k]}: {v}" for k, v in notes[0].items()]
+            if notes[1]:
+                changes.append(f"Comment: {notes[1]}")
         text = "\n".join("• " + ch for ch in changes) or "(no values, the empty template)"
         if QMessageBox.question(self, "Create entry",
                                 f"Create the lab book entry '{title}' with these values?\n\n{text}\n\n"
@@ -696,8 +824,9 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                                       date=parse_date(self.ed_date.text()).isoformat()))
         warn = []
         try:
-            if edits or substrate is not None:
-                res = P.write(c, "experiments", eid, edits=edits, overwrite=True, substrate=substrate)
+            if edits or substrate is not None or notes is not None or reps:
+                res = P.write(c, "experiments", eid, edits=edits, overwrite=True, substrate=substrate,
+                              notes=notes, reps=reps)
                 warn += res.link_errors or []
             if substrate is not None and default_id:      # drop the link the template brought along
                 try:
@@ -713,9 +842,10 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
 
     def _change(self, c: elab.Client, edits: list):
         over = self.chk_over.isChecked()
-        substrate = self._new_substrate()
+        substrate, notes, reps = self._new_substrate(), self._new_notes(), self._new_reps()
         pre = P.write(c, "experiments", self.eid, edits=edits, dry_run=True, overwrite=over,
-                      substrate=substrate) if edits or substrate is not None else None
+                      substrate=substrate, notes=notes, reps=reps) \
+            if edits or substrate is not None or notes is not None or reps is not None else None
         if pre is None or not pre.changes:
             QMessageBox.information(self, "MAD growth", "Nothing to change.")
             return
@@ -724,7 +854,7 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         if QMessageBox.question(self, "Write to elabFTW",
                                 f"Write into the entry of {sample or self.eid}?\n\n{text}") != QMessageBox.Yes:
             return
-        res = P.write(c, "experiments", self.eid, edits=edits, overwrite=over, substrate=substrate,
+        res = P.write(c, "experiments", self.eid, edits=edits, overwrite=over, substrate=substrate, notes=notes, reps=reps,
                       expected_modified=(self.entity or {}).get("modified_at"))
         self._done(self.eid, sample, res.link_errors or [], c, created=False)
 
