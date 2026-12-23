@@ -152,7 +152,7 @@ def test_harmonics_tab(window, tmp_path):
     tab.on_rt_plot(save=True)
     tab.on_heating(all_=True)
     assert all(r.heating is not None for r in tab.sweeps.values())
-    tab.list_hall.selectAll()
+    tab.file_list.selectAll()      # the Hall fit works on the measurements marked in the left column
     tab.on_hall()
     assert all(r.hall for r in tab.sweeps.values())
     hf_ = tab.hall_fit                           # Hall fit (AHE/THE) sub-tab
@@ -959,17 +959,19 @@ def test_induction_workflow(window, tmp_path):
     twins = [r for k, r in tab.sweeps.items() if k != str(p) and r.path.name == p.name and r.T_K == mine.T_K]
     assert twins and len({r.label for r in tab.sweeps.values()}) == len(tab.sweeps)
     assert mine.label_suffix and "sw0" in mine.label
-    pg.lists.refresh()
-    ana = lambda: [pg.lists.lw_ana.item(i).data(256 + 1) for i in range(pg.lists.lw_ana.count())]
+    ana = lambda: [tab.ana_list.item(i).data(256 + 1) for i in range(tab.ana_list.count())]
     assert mine.label not in ana()                                             # nothing applied yet
-    pg.lists._clicked(next(pg.lists.lw_meas.item(i) for i in range(pg.lists.lw_meas.count())
-                           if pg.lists.lw_meas.item(i).data(256 + 1) == mine.label), pg.lists.lw_ana)
+    twins = [r for k, r in tab.sweeps.items() if k != str(p) and r.path.name == p.name and r.T_K == mine.T_K]
+    assert twins and len({r.label for r in tab.sweeps.values()}) == len(tab.sweeps)
+    assert mine.label_suffix and "sw0" in mine.label
+    tab.select_sweeps([mine])                                                  # as a click in the left column
     res = pg.phase.res()
     assert res is not None
+    tab.tabs.setCurrentWidget(pg.wrappers[0][1])        # Phase step
     pg.bar.set_value(1.5)
-    pg.methods.setCurrentIndex(1)                       # leaving the phase step without Apply: φ goes back
+    tab.tabs.setCurrentWidget(pg.wrappers[1][1])        # leaving the phase step without Apply: φ goes back
     assert not any(res.hall_phi.values())
-    pg.methods.setCurrentIndex(0)
+    tab.tabs.setCurrentWidget(pg.wrappers[0][1])
     pg.bar.set_value(2.0)
     pg.on_apply()
     f = tmp_path / "analyzed"
@@ -977,25 +979,25 @@ def test_induction_workflow(window, tmp_path):
     assert len(jf) == 1 and mine.label in ana()
     data = json.loads(jf[0].read_text(encoding="utf-8"))
     assert data["steps"]["phase"]["hall_phi"] and data["curves"]
-    pg.methods.setCurrentIndex(1)                       # inductance, apply
+    tab.tabs.setCurrentWidget(pg.wrappers[1][1])        # inductance, apply
     pg.on_apply()
-    pg.methods.setCurrentIndex(3)                       # Hall AHE + THE
+    tab.tabs.setCurrentWidget(pg.wrappers[3][1])        # Hall AHE + THE
     pg.on_apply()
     st = tab.records.status(tab.key_of(res))
     assert st["phase"] == "done" and st["inductance"] == "done" and st["hallfit"] == "done"
-    pg.methods.setCurrentIndex(0)
+    tab.tabs.setCurrentWidget(pg.wrappers[0][1])
     pg.bar.set_value(4.0)
     pg.on_apply()                                       # new phase → later steps outdated
     st = tab.records.status(tab.key_of(res))
     assert st["inductance"] == "stale" and st["hallfit"] == "stale"
-    assert any("⚠" in pg.lists.lw_ana.item(i).text() for i in range(pg.lists.lw_ana.count())
-               if pg.lists.lw_ana.item(i).data(256 + 1) == mine.label)
+    assert any("⚠" in tab.ana_list.item(i).text() for i in range(tab.ana_list.count())
+               if tab.ana_list.item(i).data(256 + 1) == mine.label)
     tab.records.data.clear()                            # as after a restart: read the file again
     res.hall_phi.clear()
     tab.sync_records()
     assert abs(next(v for v in res.hall_phi.values() if v) - 4.0) < 1e-6
-    tab.tabs.setCurrentWidget(tab.rh_page)
-    tab.rh_page.lists._clicked(next(tab.rh_page.lists.lw_meas.item(i) for i in range(tab.rh_page.lists.lw_meas.count()) if tab.rh_page.lists.lw_meas.item(i).data(256 + 1) == mine.label), None)
+    tab.tabs.setCurrentWidget(tab.rh_page.wrappers[1][1])
+    tab.rh_page.select([mine])
     from evalprog.gui import phase_page as pp_
     errs = []
     pp_.show_error = lambda parent, title, e: errs.append(str(e))
@@ -1003,6 +1005,5 @@ def test_induction_workflow(window, tmp_path):
     tab.rh_page.phase.cb_crit.setCurrentIndex(1)
     tab.rh_page.phase.on_auto()
     assert not errs, errs
-    tab.lists_prev.refresh()
     tab.list_cmp.selectAll()                            # Comparison after the Induction steps
     tab.on_compare()

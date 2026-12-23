@@ -25,8 +25,8 @@ SECTIONS = [("", ["Start"])] + registry.sections()
 # sidebar entries that show one tab with only some of its sub-tabs; all entries of the same
 # tab share its files, sample data and results (it is one widget)
 VIEWS = {
-    "R(H)": ("R(H) / Harmonics", ["Preview", "R(T)", "R(φ)", "Hall", "MR & Phase", "Comparison", "Orientation"]),
-    "Induction": ("R(H) / Harmonics", ["Preview", "Induction", "Comparison"]),
+    "R(H)": ("R(H) / Harmonics", ["Preview", "R(T)", "R(φ)", "Hall", "MR", "Phase (optional)", "Comparison", "Orientation"]),
+    "Induction": ("R(H) / Harmonics", ["Preview", "Phase", "MR inductance", "Hall − NHE", "Hall AHE + THE", "Comparison"]),
     "Higher harmonics": ("R(H) / Harmonics", ["Preview", "R(φ)", "Heating (3f)", "Comparison"]),
 }
 

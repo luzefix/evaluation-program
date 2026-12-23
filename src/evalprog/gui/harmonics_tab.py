@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QHBoxLayout,
                                QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QStackedWidget,
                                QLineEdit, QPushButton, QRadioButton, QSplitter, QTableWidget, QTableWidgetItem,
@@ -24,9 +25,7 @@ from evalprog.db.store import Curve, Measurement, Result
 from .common import PlotFontsDialog, evaluated_comparison, form, legend_menu, pair
 from .db_widgets import SaveToDB, file_date
 from . import analyzed as an
-from .induction_page import TITLE as IND_TITLE
 from .induction_page import InductionPage
-from .rh_page import TITLE as RH_TITLE
 from .rh_page import RHPage
 from .widgets import (PlotWidget, combo, fold_group, hbox, info_label, ispin, open_files, scroll_panel,
                       settings, show_error, spin)
@@ -114,6 +113,15 @@ class HarmonicsTab(QWidget):
         g = fold_group("1  Measurement files", [self.file_list, hbox(b_add, b_rem, b_clr),
                                            info_label("Field sweeps and R(T) curves are detected automatically.")])
         lay.addWidget(g)
+        self.ana_list = QListWidget()
+        self.ana_list.setMinimumHeight(90)
+        self.ana_list.setToolTip("Measurements whose phase was applied (Induction / MR & Phase page). The analysed "
+                                 "file is in the folder 'analyzed' next to the raw data. ⚠ = a later step was made "
+                                 "with an older phase.")
+        self.ana_list.currentItemChanged.connect(self._on_ana_selected)
+        lay.addWidget(fold_group("1b  Analyzed files", [self.ana_list, info_label(
+            "Only measurements with an applied phase. Select one here to continue with the later steps.")]))
+        self.file_list.itemSelectionChanged.connect(self._on_files_selected)
 
         self.rb_xx = QRadioButton("longitudinal   ρxx = R·w·t / L")
         self.rb_xy = QRadioButton("Hall   ρxy = R·t")
@@ -193,8 +201,9 @@ class HarmonicsTab(QWidget):
         self.ind_page = InductionPage(self)
         self.mr_fit = self.rh_page.mr_fit
         self.hall_fit, self.induction = self.ind_page.hall_fit, self.ind_page.induction
-        self.tabs.addTab(self.rh_page, RH_TITLE)
-        self.tabs.addTab(self.ind_page, IND_TITLE)
+        for title, w in self.rh_page.wrappers + self.ind_page.wrappers:      # one tab bar: no second row of sub-tabs
+            self.tabs.addTab(w, title)
+        self.tabs.currentChanged.connect(lambda *_: (self.ind_page.on_tab_changed(), self.rh_page.on_tab_changed()))
         self.tabs.addTab(self._compare_page(), "Comparison")
         self.tabs.addTab(self._build_orientation(), "Orientation")
         self._build_continue_menu()
@@ -251,7 +260,7 @@ class HarmonicsTab(QWidget):
         m = self._next_menu
         m.clear()
         cur = self.tabs.currentWidget()
-        names = [t for t, w in ((RH_TITLE, self.rh_page), (IND_TITLE, self.ind_page)) if w is not cur] + ["Comparison"]
+        names = [t for t, w in self.rh_page.wrappers + self.ind_page.wrappers if w is not cur] + ["Comparison"]
         for t in names:
             w = next((self.tabs.widget(i) for i in range(self.tabs.count()) if self.tabs.tabText(i) == t), None)
             if w is not None and w is not cur:
@@ -260,22 +269,21 @@ class HarmonicsTab(QWidget):
     def current_sweep_label(self) -> str | None:
         """Sweep the current sub-tab works on (None if it has no single one)."""
         cur = self.tabs.currentWidget()
-        if cur in (self.rh_page, self.ind_page):
-            return cur.current_sweep_label()
+        if cur in self.rh_page.widgets():
+            return self.rh_page.current_sweep_label()
+        if cur in self.ind_page.widgets():
+            return self.ind_page.current_sweep_label()
         if cur is self.tabs.widget(0) and self.cb_prev_file.currentText():
             return self.cb_prev_file.currentText()
-        sel = self._selected(self.list_hall) if self.tabs.currentIndex() == self.tabs.indexOf(
-            self.list_hall.parentWidget()) else []
-        res = self.sweeps.get(sel[0]) if sel else None
-        return res.label if res else None
+        sel = self._selected_left()
+        return sel[0].label if sel else None
 
     def continue_with(self, target):
         """Show ``target`` with the current sweep preselected."""
         label = self.current_sweep_label()
-        if label:
-            for cb in (getattr(target, "cb_sweep", None), getattr(target, "cb_xx", None)):
-                if cb is not None and cb.findText(label) >= 0:
-                    cb.setCurrentText(label)
+        res = self._sweep_by_label(label) if label else None
+        if res is not None:
+            self.select_sweeps([res])
         self.tabs.setCurrentWidget(target)
         self.log(f"→ {self.tabs.tabText(self.tabs.indexOf(target))}" + (f": sweep {label}" if label else ""))
 
@@ -307,17 +315,9 @@ class HarmonicsTab(QWidget):
         self.rb_sym.toggled.connect(self._update_preview)
         self.plot_prev = PlotWidget()
         self.rb_rh.setChecked(True)      # after plot_prev exists (the toggle redraws the preview)
-        from .sweep_lists import SweepLists
-        self.lists_prev = SweepLists(self, with_analyzed=False)       # the measurement is chosen in the list
-        self.lists_prev.chosen.connect(lambda t: self.cb_prev_file.setCurrentText(t))
-        main = self._tab([hbox("Signal", self.cb_prev_col, self.rb_sym, self.rb_raw, self.rb_rh),
-                          hbox("Quantity", self.cb_quant, "Harmonic", self.cb_harm, "Data", self.cb_data,
-                               self.chk_err)], self.plot_prev)
-        sp = QSplitter(Qt.Horizontal)
-        sp.addWidget(self.lists_prev)
-        sp.addWidget(main)
-        sp.setSizes([260, 900])
-        return sp
+        return self._tab([hbox("Signal", self.cb_prev_col, self.rb_sym, self.rb_raw, self.rb_rh),     # the measurement
+                          hbox("Quantity", self.cb_quant, "Harmonic", self.cb_harm, "Data", self.cb_data,   # is chosen
+                               self.chk_err)], self.plot_prev)                                              # in the left column
 
     def _build_rt(self):
         """R(T) curves compared like the R(H) comparison: any harmonic, colour by a parameter,
@@ -530,9 +530,7 @@ class HarmonicsTab(QWidget):
                                      "smallest field.")], self.plot_heat)
 
     def _build_hall(self):
-        self.list_hall = QListWidget()
-        self.list_hall.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.list_hall.setMaximumHeight(110)
+        self.list_hall = QListWidget()      # not shown: the measurements are chosen in the left column
         self.cb_hall_sig = combo([c for c in hh.VOLTAGE_COLS if c not in hh.MAG_COLS], hh.ROT_R)
         self.cb_hall_model = combo(hh.HALL_MODELS.values())
         self.sp_hall_bmin = spin(5.0, 0, 100, 2, 0.5, " T")
@@ -541,7 +539,7 @@ class HarmonicsTab(QWidget):
         b1.clicked.connect(self.on_hall)
         b2.clicked.connect(self.on_hall_clear)
         self.plot_hall = PlotWidget()
-        return self._tab([self.list_hall,
+        return self._tab([
                           hbox("Signal", self.cb_hall_sig, "Model", self.cb_hall_model, "Fit for |B| ≥",
                                self.sp_hall_bmin, "Quantity", self.cb_hall_q, b1, b2),
                           info_label("Fit to the antisymmetric part at high field; only R₀·B is subtracted "
@@ -1054,9 +1052,82 @@ class HarmonicsTab(QWidget):
             self._on_prev_file()
         self.rh_page.refresh()
         self.ind_page.refresh()
-        self.lists_prev.refresh()
-        if self.cb_prev_file.currentText():
-            self.lists_prev.set_current(self.cb_prev_file.currentText())
+        self.refresh_marks()
+
+    # ---------------------------------------------------------- choose the measurement in the left column
+    def sweeps_of_file(self, path) -> list:
+        """Evaluated sweeps that came from a raw file (one file can give several: one per lock-in)."""
+        p = Path(path)
+        out = [r for r in self._sorted_sweeps() if r.path == p]
+        if not out:
+            out = [r for r in self._sorted_sweeps() if r.path.name.startswith(p.stem)]
+        return sorted(out, key=lambda r: str(r.geometry).lower() != "xy")        # Hall first
+
+    def _selected_left(self) -> list:
+        """Sweeps of all raw files marked in the left column (Ctrl/Shift-click for several)."""
+        out = []
+        for i in sorted({i.row() for i in self.file_list.selectedIndexes()}):
+            if i < len(self.files):
+                out += [r for r in self.sweeps_of_file(self.files[i]) if r not in out]
+        return out
+
+    def _on_files_selected(self):
+        rows = sorted({i.row() for i in self.file_list.selectedIndexes()})
+        ress = []
+        for r in rows:
+            if r < len(self.files):
+                ress += self.sweeps_of_file(self.files[r])
+        if ress:
+            self.select_sweeps(ress)
+
+    def _on_ana_selected(self, item, _prev=None):
+        if item is None:
+            return
+        res = self._sweep_by_label(item.data(Qt.UserRole + 1))
+        if res is not None:
+            self.select_sweeps([res])
+
+    def select_sweeps(self, ress):
+        """The measurement(s) chosen in the left column: all pages and sub-tabs follow."""
+        if not ress:
+            return
+        label = ress[0].label
+        if self.cb_prev_file.findText(label) >= 0:
+            self.cb_prev_file.setCurrentText(label)
+        self.rh_page.select(ress)
+        self.ind_page.select(label)
+        for lw in (self.list_hall,):
+            for i in range(lw.count()):
+                lw.item(i).setSelected(lw.item(i).data(Qt.UserRole) in {str(r.path) for r in ress})
+
+    def refresh_marks(self):
+        """Left column: colour of the raw files by state and the list of analysed files."""
+        cur = self.ana_list.currentItem().data(Qt.UserRole + 1) if self.ana_list.currentItem() else None
+        self.ana_list.blockSignals(True)
+        self.ana_list.clear()
+        for r in self._sorted_sweeps():
+            if not self.records.has_phase(self.key_of(r)):
+                continue
+            st = self.records.status(self.key_of(r))
+            it = QListWidgetItem(f"{r.label}\n    {an.summary(st)}")
+            it.setData(Qt.UserRole + 1, r.label)
+            if "stale" in st.values():
+                it.setForeground(QBrush(QColor("#b36b00")))
+            self.ana_list.addItem(it)
+            if r.label == cur:
+                self.ana_list.setCurrentItem(it)
+        self.ana_list.blockSignals(False)
+        for i, p in enumerate(self.files):
+            it = self.file_list.item(i)
+            if it is None:
+                continue
+            sts = [self.records.status(self.key_of(r)) for r in self.sweeps_of_file(p)]
+            if sts and any("stale" in s.values() for s in sts):
+                it.setForeground(QBrush(QColor("#b36b00")))
+                it.setToolTip("A later step was made with a different phase.")
+            elif sts and all(s["phase"] == "done" for s in sts):
+                it.setForeground(QBrush(QColor("#1f7a1f")))
+                it.setToolTip("Phase applied (analysed file exists).")
 
     def key_of(self, res) -> str:
         return str(res.path)
@@ -1082,8 +1153,7 @@ class HarmonicsTab(QWidget):
                 show_error(self, "Apply", e)
                 return
             self.log(f"{an.TITLES[step]} of {r.path.name} applied → {p}")
-        for pg in (self.rh_page, self.ind_page):
-            pg.lists.refresh()
+        self.refresh_marks()
 
     def _sweep_by_label(self, label):
         return next((r for r in self.sweeps.values() if r.label == label), None)
@@ -1404,7 +1474,6 @@ class HarmonicsTab(QWidget):
                 n += self.hall_fit.restore(res, st)
         if n:
             self.log(f"Hall fit: {n} stored fit stage(s) restored (sub-tab 'Hall fit').")
-            self.tabs.setCurrentWidget(self.ind_page)
             self.ind_page.show_method(self.hall_fit)
         return n
 
@@ -1623,9 +1692,9 @@ class HarmonicsTab(QWidget):
 
     # ================================================================ Hall
     def on_hall(self):
-        sel = self._selected(self.list_hall)
+        sel = self._selected_left()
         if not sel:
-            show_error(self, "Hall", ValueError("Mark at least one measurement in the list."))
+            show_error(self, "Hall", ValueError("Mark at least one measurement in the left column (Measurement files)."))
             return
         col = self.cb_hall_sig.currentText()
         if col == hh.ROT_R and any(f"{col}_antisym" not in r.vloop.columns for r in sel):
@@ -1645,7 +1714,7 @@ class HarmonicsTab(QWidget):
 
     def on_hall_clear(self):
         col = self.cb_hall_sig.currentText()
-        for r in self._selected(self.list_hall):
+        for r in self._selected_left():
             r.hall.pop(col, None)
         self.refresh_lists()
 

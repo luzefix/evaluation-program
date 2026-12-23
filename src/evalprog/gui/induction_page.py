@@ -2,7 +2,7 @@
 
     Preview (separate tab) → 1 Phase → 2 MR inductance → 3 Hall − NHE → 4 Hall AHE + THE → Comparison
 
-The measurement is chosen in the two lists on the left.  Every step has its own *Apply* button
+The measurement is chosen in the left column (*Measurement files* and *Analyzed files*).  Every step has its own *Apply* button
 (corner of the step tabs): only then it is written to the analysed file of the measurement
 (folder ``analyzed`` next to the raw data) and the measurement shows up under *Analyzed files*.
 Steps 2–4 work on analysed measurements only (phase applied); if the phase is applied again
@@ -11,23 +11,22 @@ with another value, the later steps of that measurement are marked outdated (⚠
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .hall_fit_panel import HallFitPanel
 from .induction_panel import InductionPanel
 from .nhe_panel import NHEPanel
 from .phase_page import PhasePage
-from .sweep_lists import SweepLists
 
 TITLE = "Induction"
 
 
-class InductionPage(QWidget):
-    def __init__(self, tab, parent=None):
-        super().__init__(parent)
+class InductionPage:
+    """The steps are tabs of the R(H) tab bar (next to Preview and Comparison); this object holds their state."""
+
+    def __init__(self, tab):
         self.tab = tab
-        self.lists = SweepLists(tab, with_analyzed=True)
+        self.lb_sels = []
         self.phase = PhasePage(tab)
         self.bar = self.phase.bar
         self.cb_sweep, self.cb_sig = self.bar.cb_sweep, self.bar.cb_sig
@@ -36,27 +35,10 @@ class InductionPage(QWidget):
         self.hall_fit = HallFitPanel(tab, self.bar)
         self.steps = [("phase", self.phase), ("inductance", self.induction), ("nhe", self.nhe),
                       ("hallfit", self.hall_fit)]
-        self.methods = QTabWidget()
-        self.methods.addTab(self.phase, "1  Phase")
-        self.methods.addTab(self.induction, "2  MR inductance")
-        self.methods.addTab(self.nhe, "3  Hall − NHE")
-        self.methods.addTab(self.hall_fit, "4  Hall AHE + THE")
-        self.btn_apply = QPushButton("Apply this step")
-        self.btn_apply.setToolTip("Write this step of the selected measurement to its analysed file "
-                                  "(folder 'analyzed' next to the raw data).")
-        self.btn_apply.clicked.connect(self.on_apply)
-        self.methods.setCornerWidget(self.btn_apply, Qt.TopRightCorner)
-        sp = QSplitter(Qt.Horizontal)
-        sp.addWidget(self.lists)
-        sp.addWidget(self.methods)
-        sp.setStretchFactor(1, 1)
-        sp.setSizes([260, 900])
-        v = QVBoxLayout(self)
-        v.setContentsMargins(4, 4, 4, 4)
-        v.addWidget(sp, 1)
-        self.lists.chosen.connect(self._on_chosen)
-        self.methods.currentChanged.connect(self._on_method)
-        self._last = 0
+        self.wrappers = []          # (tab title, widget) of every step, in order
+        for (key, panel), title in zip(self.steps, ("Phase", "MR inductance", "Hall − NHE", "Hall AHE + THE")):
+            self.wrappers.append((title, self._wrap(panel)))
+        self._last = "phase"
         self.bar.changed.connect(self._on_phi)
         self.cb_sig.currentIndexChanged.connect(lambda *_: (self.hall_fit.on_phi(False), self.induction.on_phi()))
         self.phase.auto_hook = self._auto_hook
@@ -73,9 +55,56 @@ class InductionPage(QWidget):
             return True
         return False
 
+    def _wrap(self, panel):
+        """Step widget: the chosen measurement and the Apply button above the panel."""
+        w = QWidget()
+        lb = QLabel("–")
+        lb.setWordWrap(True)
+        self.lb_sels.append(lb)
+        btn = QPushButton("Apply this step")
+        btn.setToolTip("Write this step of the selected measurement to its analysed file "
+                       "(folder 'analyzed' next to the raw data).")
+        btn.clicked.connect(self.on_apply)
+        top = QHBoxLayout()
+        top.addWidget(lb, 1)
+        top.addWidget(btn)
+        v = QVBoxLayout(w)
+        v.setContentsMargins(4, 4, 4, 4)
+        v.addLayout(top)
+        v.addWidget(panel, 1)
+        w.panel = panel
+        return w
+
+    def widgets(self) -> list:
+        return [w for _t, w in self.wrappers]
+
+    def on_tab_changed(self):
+        """Called when the current tab of the page changed: leaving the phase step resets a φ not applied."""
+        cur = self.tab.tabs.currentWidget()
+        key = next((k for (k, _p), (_t, w) in zip(self.steps, self.wrappers) if w is cur), None)
+        if key is None:
+            if self._last == "phase":
+                self.phase.revert_if_dirty()
+            self._last = None
+            return
+        if self._last == "phase" and key != "phase":
+            self.phase.revert_if_dirty()
+        self._last = key
+        if key == "inductance" and self.phase._key() != "1st":
+            from evalprog.core import harmonics as hh
+            first = next((c for c in (self.cb_sig.itemText(k) for k in range(self.cb_sig.count()))
+                          if hh.pair_key(c) == "1st"), None)
+            if first:
+                self.cb_sig.setCurrentText(first)
+        self._show_sel()
+
     # ------------------------------------------------------------ selection
     def _step(self) -> str:
-        return self.steps[self.methods.currentIndex()][0]
+        cur = self.tab.tabs.currentWidget()
+        for (key, _p), (_t, w) in zip(self.steps, self.wrappers):
+            if w is cur:
+                return key
+        return self._last or "phase"
 
     def refresh(self):
         self.tab.sync_records()
@@ -89,43 +118,34 @@ class InductionPage(QWidget):
         if t in labels:
             self.cb_sweep.setCurrentText(t)
         self.cb_sweep.blockSignals(False)
-        self.lists.refresh()
         self.phase.refresh()
         self.hall_fit.refresh()
         self.induction.refresh()
+        self._show_sel()
 
-    def _on_chosen(self, label: str):
+    def _show_sel(self):
+        res = self.phase.res()
+        if res is None:
+            txt = "Choose a measurement in the left column (Measurement files / Analyzed files)."
+        else:
+            warn = ""
+            if self._step() != "phase" and not self.tab.records.has_phase(self.tab.key_of(res)):
+                warn = "   ⚠ phase not applied yet (Phase step) – the later steps should use analysed files"
+            txt = f"<b>{res.label}</b>{warn}"
+        for lb in self.lb_sels:
+            lb.setText(txt)
+
+    def select(self, label: str):
+        """The measurement was chosen in the left column."""
         res = self.tab._sweep_by_label(label)
         if res is None:
-            return
-        if self._step() != "phase" and not self.tab.records.has_phase(self.tab.key_of(res)):
-            self.tab.log(f"{res.path.name}: apply the phase (step 1) first – steps 2–4 use analysed files only.")
-            self.lists.set_current(self.cb_sweep.currentText())
             return
         self.phase.revert_if_dirty()
         self.cb_sweep.setCurrentText(label)         # panels follow the hidden combo of the bar
         self.phase._on_target(True)
         self.hall_fit.on_phi(False)
         self.induction._on_sweep()
-
-    def _on_method(self, i):
-        prev = self.steps[self._last][1]
-        if prev is self.phase:
-            self.phase.revert_if_dirty()
-        self._last = i
-        panel = self.steps[i][1]
-        if i > 0:
-            res = self.phase.res()
-            if res is not None and not self.tab.records.has_phase(self.tab.key_of(res)):
-                self.tab.log("Steps 2–4 use analysed files only: select a measurement under 'Analyzed files'.")
-            if panel is self.induction and self.bar.cb_sig.currentText() and \
-                    self.phase._key() != "1st":
-                from evalprog.core import harmonics as hh
-                first = next((c for c in (self.cb_sig.itemText(k) for k in range(self.cb_sig.count()))
-                              if hh.pair_key(c) == "1st"), None)
-                if first:
-                    self.cb_sig.setCurrentText(first)
-        self.lists.refresh()
+        self._show_sel()
 
     # ------------------------------------------------------------ apply
     def on_apply(self):
@@ -138,8 +158,8 @@ class InductionPage(QWidget):
             self.tab.log("Apply the phase first.")
             return
         self.tab.apply_step(step, [res], self.state_of(step, res))
-        self.lists.refresh()
         self.phase._update_state()
+        self._show_sel()
 
     def state_of(self, step: str, res) -> dict:
         if step == "phase":
@@ -155,6 +175,6 @@ class InductionPage(QWidget):
         return self.cb_sweep.currentText() or None
 
     def show_method(self, panel):
-        for i, (_k, w) in enumerate(self.steps):
-            if w is panel:
-                self.methods.setCurrentIndex(i)
+        for (_k, p), (_t, w) in zip(self.steps, self.wrappers):
+            if p is panel:
+                self.tab.tabs.setCurrentWidget(w)

@@ -212,17 +212,21 @@ class PhasePage(QWidget):
         with hh.MPL_LOCK:
             fig.clear()
             ax = fig.subplots(1, 1)
+            ax2 = ax.twinx()                      # Re' on the left axis, Im' on the right one
             for brn, ls in (("down", "-"), ("up", "--")):
                 m = br == brn
-                ax.plot(B[m], a[m], ls, color="C0", lw=1.1, label="Re'" if brn == "down" else None)
-                ax.plot(B[m], b[m], ls, color="C3", lw=1.1, label="Im'" if brn == "down" else None)
+                ax.plot(B[m], a[m], ls, color="C0", lw=1.1, label="Re' (left)" if brn == "down" else None)
+                ax2.plot(B[m], b[m], ls, color="C3", lw=1.1, label="Im' (right)" if brn == "down" else None)
             ax.axvspan(-h0, h0, color="tab:orange", alpha=0.15, label=f"|µ0H| < {h0:g} T")
-            ax.axhline(0, color="0.6", lw=0.6)
+            ax2.axhline(0, color="C3", lw=0.5, alpha=0.5)
             ax.set_xlabel("µ0H (T)")
-            ax.set_ylabel("sym (V)")
+            ax.set_ylabel("Re' sym (V)", color="C0")
+            ax2.set_ylabel("Im' sym (V)", color="C3")
             ax.set_title(f"{res.path.stem}   φ = {phi:g}°   mean Im' in window = {im:.3g} V "
                          f"(Re' = {re:.3g} V)", fontsize=9)
-            ax.legend(loc="best", fontsize=8)
+            h1, l1 = ax.get_legend_handles_labels()
+            h2, l2 = ax2.get_legend_handles_labels()
+            ax.legend(h1 + h2, l1 + l2, loc="best", fontsize=8)
             fig.tight_layout()
         self.bar.set_info(f"Im'/Re' in the window: {100 * im / re:+.2f} %  (0 = Im Z vanishes around zero field)"
                           if re else "")
@@ -237,21 +241,24 @@ class PhasePage(QWidget):
         with hh.MPL_LOCK:
             fig.clear()
             ax = fig.subplots(1, 1)
-            for (H, y, unit), col_, nm in zip(d, ("C0", "C3"), ("Re'", "Im'")):
-                ax.plot(H, y, ".", ms=2.5, color=col_, label=nm)
+            ax2 = ax.twinx()                      # Re' on the left axis, Im' on the right one
+            for (H, y, unit), col_, nm, axx in zip(d, ("C0", "C3"), ("Re'", "Im'"), (ax, ax2)):
+                axx.plot(H, y, ".", ms=2.5, color=col_, label=nm + (" (left)" if axx is ax else " (right)"))
                 st = hf.sat_step(H, y)
                 if st is not None:
                     A, (ap, bp, am, bm) = st
                     lim = 0.6 * np.nanmax(np.abs(H))
                     hp, hm = np.linspace(lim, np.nanmax(H), 2), np.linspace(np.nanmin(H), -lim, 2)
-                    ax.plot(hp, ap * hp + bp, "-", color=col_, lw=0.8)
-                    ax.plot(hm, am * hm + bm, "-", color=col_, lw=0.8)
+                    axx.plot(hp, ap * hp + bp, "-", color=col_, lw=0.8)
+                    axx.plot(hm, am * hm + bm, "-", color=col_, lw=0.8)
                     txt.append(f"{nm} step {A:.4g}")
-            ax.axhline(0, color="0.7", lw=0.6)
             ax.set_xlabel("µ0H (T)")
-            ax.set_ylabel(f"antisym ({d[0][2]})")
+            ax.set_ylabel(f"Re' antisym ({d[0][2]})", color="C0")
+            ax2.set_ylabel(f"Im' antisym ({d[1][2]})", color="C3")
             ax.set_title(f"{res.path.stem}  φ = {phi:g}°   " + ",  ".join(txt), fontsize=9)
-            ax.legend(loc="best", fontsize=8)
+            h1, l1 = ax.get_legend_handles_labels()
+            h2, l2 = ax2.get_legend_handles_labels()
+            ax.legend(h1 + h2, l1 + l2, loc="best", fontsize=8)
             fig.tight_layout()
         try:
             sl = hf.pair_slopes(res, col, br, phi)
