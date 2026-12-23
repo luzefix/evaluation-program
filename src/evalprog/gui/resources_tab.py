@@ -7,7 +7,6 @@ deliveries are booked by hand. See :mod:`evalprog.db.bookings`."""
 from __future__ import annotations
 
 import os
-import threading
 from datetime import datetime
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
@@ -21,6 +20,8 @@ from evalprog.db import bookings as B
 from evalprog.db import elab
 from evalprog.db import resources as R
 
+from . import growth_booking
+from .growth_booking import AUTO_KEY
 from .widgets import PlotWidget, combo, group, hbox, info_label, scroll_panel, settings, show_error
 
 SCOPES = ["Substrates + precursors + consumables", "Substrates", "Precursors (chemicals)", "Consumables",
@@ -31,7 +32,6 @@ COLS = ["Name", "Category", "Location", "eLab qty", "Unit", "Not booked yet", "G
         "CAS", "Status", "Min"]
 LEVEL_COLOR = {"empty": QColor(245, 190, 190), "low": QColor(255, 225, 160)}
 USE_COLS = ["Sample", "Date", "Amount", "Slot", "Booking"]
-AUTO_KEY = "resources/auto_book"
 
 
 def _n(v, unit=""):
@@ -63,7 +63,6 @@ class _Item(QTableWidgetItem):
 
 class _Done(QObject):
     fetched = Signal(object, object)
-    booked = Signal(object, object, object)       # done texts, [(booking, error)], booked keys
 
 
 # ---------------------------------------------------------------- dialogs
@@ -204,14 +203,9 @@ class ResourcesTab(QWidget):
         self._shown: list[R.Row] = []
         self._sig = _Done()
         self._sig.fetched.connect(self._fetched)
-        self._sig.booked.connect(self._booked)
         self._busy = False
         self._booking = False
-        self._failed: set[str] = set()       # bookings that failed in this session: not retried
-        self._ask_later: set[str] = set()    # substrate question put off ('Ask later') in this session
         self.client_factory = B.writer        # tests replace it
-        # automatic booking: not in tests / smoke runs (they set these variables)
-        self.auto_allowed = not (os.environ.get("EVALPROG_SMOKE") or os.environ.get("EVALPROG_NO_SYNC"))
 
         # left control panel, table on the right: same layout as the Database tab
         panel, lay = scroll_panel(400)
@@ -230,12 +224,11 @@ class ResourcesTab(QWidget):
         self.low_only = QCheckBox("only low / empty")
         lay.addWidget(group("Filter", [("Show", self.scope), ("Search", self.search), self.low_only]))
 
-        self.chk_auto = QCheckBox(f"book new growths automatically (from {_de(R.BOOKING_START)})")
+        self.chk_auto = QCheckBox(f"ask about new growths (from {_de(R.BOOKING_START)})")
         self.chk_auto.setChecked(str(settings().value(AUTO_KEY, "true")).lower() == "true")
-        self.chk_auto.setToolTip("Precursor masses (once weighed) and one substrate per growth entry dated on or "
-                                 "after the start are subtracted in elabFTW, each only once (marked by a "
-                                 "comment on the resource). Older growths are ignored. The substrate only "
-                                 "after a Yes for the sample (asked when it is created, or here).")
+        self.chk_auto.setToolTip("Opening this tab or the Database tab reads the lab book; growths dated from "
+                                 "the start on that are not booked yet are listed, and only what you confirm "
+                                 "there is subtracted. Older growths are ignored.")
         self.b_book = QPushButton("Book growths now …")
         self.status = info_label("")
         lay.addWidget(group("Booking of growths", [self.chk_auto, self.b_book, self.status]))
@@ -268,10 +261,9 @@ class ResourcesTab(QWidget):
                                              hbox(self.b_cancel, self.b_unmatched)]))
         lay.addWidget(group("How it works", [info_label(
             f"elabFTW stays the source. 'eLab qty' is what its containers say. Growths from "
-            f"{_de(R.BOOKING_START)} on are subtracted there automatically (precursors once weighed, one "
-            "substrate per growth, only if you said Yes to the question for that sample: No for old growths "
-            "entered later); 'Not booked yet' and 'Est. left' show what is still waiting. Older growths "
-            "are not counted. Every change leaves a comment on the resource in elabFTW. The inventory is kept "
+            f"{_de(R.BOOKING_START)} on that are not booked yet are listed when this tab or the Database tab is "
+            "opened, and only what you confirm there is subtracted there; 'Not booked yet' and 'Est. left' show "
+            "what is still waiting. Older growths are not counted. Every change leaves a comment on the resource in elabFTW. The inventory is kept "
             "in the sample database (on the chair drive when it is shared).")]))
 
         self.table = QTableWidget(0, len(COLS))
@@ -335,7 +327,7 @@ class ResourcesTab(QWidget):
         self.b_transfer.clicked.connect(lambda: self.change("transfer"))
         self.b_use.clicked.connect(lambda: self.change("use"))
         self.b_delivery.clicked.connect(lambda: self.change("delivery"))
-        self.b_book.clicked.connect(lambda: self.book_now(ask=True))
+        self.b_book.clicked.connect(lambda: self.book_now())
         self.b_min.clicked.connect(self.set_minimum)
         self.b_count.clicked.connect(self.count_stock)
         self.b_cancel.clicked.connect(self.cancel_booking)
@@ -356,7 +348,7 @@ class ResourcesTab(QWidget):
         self._load_stored()
         self.recompute()
         if not os.environ.get("EVALPROG_SMOKE") and not os.environ.get("EVALPROG_NO_SYNC"):
-            QTimer.singleShot(10000, self.reload)         # program start: inventory + automatic booking
+            QTimer.singleShot(10000, self.reload)         # program start: inventory
 
     # ------------------------------------------------------------ data
     def _database(self):
@@ -430,108 +422,18 @@ class ResourcesTab(QWidget):
         self._fetched_at = datetime.now().isoformat(timespec="seconds")
         self._store()
         self.recompute()
-        if auto:
-            self.book_now(ask=False)
 
     def _db_changed(self):
         self.recompute()
-        self.book_now(ask=False)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        growth_booking.check(self, client_factory=self.client_factory)
 
     # ------------------------------------------------------------ booking
-    def pending(self) -> list[B.Booking]:
-        try:
-            todo = B.pending(self._database(), self.stock)
-        except Exception:
-            return []
-        return [b for b in todo if b.key not in self._failed]
-
-    def book_now(self, ask: bool = True):
-        """Subtract the pending growths in elabFTW (automatic: only if switched on)."""
-        if self._booking or self._busy or not self.stock:
-            return
-        if not ask and not (self.auto_allowed and self.chk_auto.isChecked()):
-            return
-        try:
-            if self._database().readonly:
-                return
-        except Exception:
-            return
-        todo = self.pending()
-        todo = self._decide_substrates(todo)
-        if not todo:
-            if ask:
-                QMessageBox.information(self, "Book growths", "Nothing to book: every growth from "
-                                        f"{_de(R.BOOKING_START)} on is booked in elabFTW.")
-            return
-        if ask:
-            lst = "\n".join("• " + b.text() for b in todo[:30]) + ("\n…" if len(todo) > 30 else "")
-            if QMessageBox.question(self, "Book growths", f"Subtract in elabFTW:\n\n{lst}") != QMessageBox.Yes:
-                return
-        try:
-            client = self.client_factory()
-        except Exception as exc:
-            self.status.setText(f"Booking not possible: {exc}")
-            return
-        self._booking = True
-        self.status.setText(f"Booking {len(todo)} growth(s) in elabFTW …")
-
-        def run():
-            try:
-                self._sig.booked.emit(*B.book_all(client, todo))
-            except Exception as exc:
-                self._sig.booked.emit([], [(None, str(exc))], [])
-
-        threading.Thread(target=run, name="elab-booking", daemon=True).start()
-
-    def _decide_substrates(self, todo: list[B.Booking]) -> list[B.Booking]:
-        """Substrates of samples nobody was asked about (e.g. entries made directly in elabFTW): ask
-        before booking them (default: not ticked = no substrate, as for old growths entered later)."""
-        try:
-            db = self._database()
-            open_ = [b for b in B.undecided(db, todo) if b.key not in self._ask_later]
-        except Exception:
-            return [b for b in todo if b.slot != "substrate"]
-        if not open_:
-            return [b for b in todo if not (b.slot == "substrate" and b.key in self._ask_later)]
-        from .substrate_prompt import SubstrateDecisionDialog
-        dlg = SubstrateDecisionDialog(open_, self)
-        self._booking = True                 # no second question while this one is open
-        try:
-            ok = dlg.exec() == QDialog.Accepted
-        finally:
-            self._booking = False
-        if not ok:
-            self._ask_later.update(b.key for b in open_)
-            return [b for b in todo if not (b.slot == "substrate" and b.key in self._ask_later)]
-        ans = dlg.answers()
-        try:
-            st = R.load_settings(db)
-            for sample, yes in ans.items():
-                st["substrate"][sample] = R.SUB_YES if yes else R.SUB_NO
-            R.save_settings(db, st)
-            self.settings_data = st
-        except Exception as exc:
-            show_error(self, "Resources", exc)
-            self._ask_later.update(b.key for b in open_)
-            return [b for b in todo if not (b.slot == "substrate" and b.key in self._ask_later)]
-        self.recompute()
-        return [b for b in todo if not (b.slot == "substrate" and not ans.get(b.sample, True))]
-
-    def _booked(self, done, errors, keys):
-        self._booking = False
-        for b, _err in errors:              # not retried in this session
-            if b is not None:
-                self._failed.add(b.key)
-        B.mark_booked(self.stock, keys)      # right away; the reload confirms it
-        msg = f"Booked {len(done)} growth(s) in elabFTW."
-        if errors:
-            msg += f" {len(errors)} failed: " + " | ".join(
-                (f"{b.text()}: {e}" if b is not None else e) for b, e in errors[:3])
-        self._after_booking_msg = msg
-        self.recompute()
-        if done:                           # show the new quantities (pending is empty, no booking loop)
-            self._busy = True
-            R.refresh_in_background(lambda st, err: self._sig.fetched.emit(st, err))
+    def book_now(self):
+        """Read the lab book and ask about growths that are not booked yet."""
+        growth_booking.check(self, force=True, client_factory=self.client_factory)
 
     def change(self, mode: str):
         if not self.stock:

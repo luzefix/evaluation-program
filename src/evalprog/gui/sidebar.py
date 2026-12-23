@@ -55,6 +55,7 @@ DESCRIPTIONS = {
     "Planer": "Measurement plan per sample, synced with elabFTW",
     "To-dos": "To-dos and problems of samples, measurements and devices, kept in elabFTW",
     "Crystal growth": "Entry mask for crystal growers: furnace, starting materials, temperature program, push to the lab book",
+    "MAD growth": "Entry mask for thin films grown by MAD: the growth table of the lab book template",
     "Resources": "Substrates, precursors and consumables from the elabFTW inventory: place, quantity, bookings",
 }
 LOGO = Path(__file__).resolve().parents[3] / "assets" / "evalprog.png"
@@ -151,6 +152,10 @@ def _glyph_paths(name: str):
     if name == "To-dos":        # warning triangle with a tick list
         return [[(0.5, 0.9), (0.08, 0.14), (0.92, 0.14), (0.5, 0.9)], [(0.5, 0.64), (0.5, 0.36)],
                 [(0.5, 0.26), (0.5, 0.22)]]
+    if name == "MAD growth":    # nozzle spraying onto a heated substrate
+        return [[(0.38, 0.92), (0.62, 0.92), (0.54, 0.7), (0.46, 0.7), (0.38, 0.92)],
+                [(0.46, 0.6), (0.3, 0.32)], [(0.5, 0.6), (0.5, 0.32)], [(0.54, 0.6), (0.7, 0.32)],
+                [(0.18, 0.22), (0.82, 0.22), (0.82, 0.1), (0.18, 0.1), (0.18, 0.22)]]
     if name == "Crystal growth":     # crucible with a temperature ramp
         return [[(0.2, 0.85), (0.28, 0.2), (0.72, 0.2), (0.8, 0.85)], [(0.1, 0.85), (0.9, 0.85)],
                 [(0.36, 0.5), (0.5, 0.62), (0.64, 0.38)]]

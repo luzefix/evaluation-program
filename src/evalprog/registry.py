@@ -59,6 +59,7 @@ METHODS: list[Method] = [
     Method("heatcap", "Heat capacity", "Magnetism", "crystal", "heatcap_tab", "HeatCapacityTab"),
     Method("phase", "Phase diagram", "Magnetism", "both", "phase_tab", "PhaseDiagramTab"),
     # ---- Lab
+    Method("madgrowth", "MAD growth", "Lab", "film", "mad_growth_tab", "MADGrowthTab"),
     Method("database", "Database", "Lab", "both", "db_tab", "DatabaseTab"),
     Method("plan", "Planer", "Lab", "both", "plan_tab", "PlanTab"),
     Method("todos", "To-dos", "Lab", "both", "todo_tab", "TodoTab"),

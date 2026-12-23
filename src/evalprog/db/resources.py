@@ -383,6 +383,9 @@ def refresh_in_background(on_done) -> threading.Thread | None:
 
 # ------------------------------------------------------------ settings (minimum stock, manual assignments)
 SETTINGS_KEY = "resource_settings"
+# samples from which nothing is subtracted (old growths entered later); an own key, so that a program
+# version that does not know it keeps it when it saves the other settings
+NO_BOOKING_KEY = "resource_no_booking"
 
 
 def load_settings(db) -> dict:
@@ -392,13 +395,26 @@ def load_settings(db) -> dict:
         d = json.loads(db.get_meta(SETTINGS_KEY) or "{}")
     except (ValueError, AttributeError, TypeError):
         d = {}
-    return {"min": {str(k): v for k, v in (d.get("min") or {}).items()},
+    try:
+        off = [str(n) for n in json.loads(db.get_meta(NO_BOOKING_KEY) or "[]")]
+    except (ValueError, AttributeError, TypeError):
+        off = []
+    return {"no_booking": off,
+            "min": {str(k): v for k, v in (d.get("min") or {}).items()},
             "alias": dict(d.get("alias") or {}),
             "substrate": {str(k): str(v) for k, v in (d.get("substrate") or {}).items()}}
 
 
 def save_settings(db, settings: dict):
-    db.set_meta(SETTINGS_KEY, json.dumps(settings, ensure_ascii=False))
+    rest = {k: v for k, v in settings.items() if k != "no_booking"}
+    db.set_meta(SETTINGS_KEY, json.dumps(rest, ensure_ascii=False))
+
+
+def set_booking(db, sample: str, on: bool):
+    """Whether the growth of ``sample`` (substrate and precursors) is subtracted from the stock."""
+    off = set(load_settings(db)["no_booking"])
+    off = off - {sample} if on else off | {sample}
+    db.set_meta(NO_BOOKING_KEY, json.dumps(sorted(off), ensure_ascii=False))
 
 
 # --------------------------------------------- substrate of a new growth
@@ -422,9 +438,12 @@ def set_substrate_choice(db, sample: str, choice: str):
 
 
 def substrate_skip(settings: dict) -> set[str]:
-    """Booking keys of substrates that must not be booked automatically (answer No, or booked already)."""
-    return {booking_key(n, "substrate") for n, c in (settings.get("substrate") or {}).items()
-            if c in (SUB_NO, SUB_BOOKED)}
+    """Booking keys that must not be booked automatically: substrates answered No (or booked already),
+    and everything of the samples in ``no_booking``."""
+    slots = ["substrate"] + [f"{layer}Prec{n}" for layer in ("", "L2 ", "L3 ", "L4 ", "cap ") for n in range(1, 10)]
+    return ({booking_key(n, "substrate") for n, c in (settings.get("substrate") or {}).items()
+             if c in (SUB_NO, SUB_BOOKED)}
+            | {booking_key(n, s) for n in settings.get("no_booking") or [] for s in slots})
 
 
 def default_substrate(stock: list[StockItem]) -> StockItem | None:

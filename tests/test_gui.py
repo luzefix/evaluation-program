@@ -843,21 +843,7 @@ def test_resources_tab(window):
               for i in range(tab.use_table.rowCount())}
     assert states["RES1"] == "not booked yet"
     tab.low_only.setChecked(False)
-    # automatic booking with a fake elabFTW
-    fc = FakeClient(UNITS)
-    tab.client_factory = lambda: fc
-    tab.auto_allowed = True
-    tab.chk_auto.setChecked(True)
-    R.set_substrate_choice(db, "RES1", R.SUB_YES)        # answered 'Yes' to the substrate question
-    tab.book_now(ask=False)
-    t0 = time.time()
-    while tab._booking and time.time() - t0 < 10:
-        QApplication.processEvents()
-        time.sleep(0.02)
-    QApplication.processEvents()
-    assert any("RES1/substrate" in c for c in fc.comments.get(231, []))
-    assert any("RES1/Prec1" in c for c in fc.comments.get(241, []))
-    tab.auto_allowed = False
+    # opening tabs books nothing: in tests the labbook check is off (EVALPROG_NO_SYNC)
     tab._fetched(None, RuntimeError("offline"))          # keeps what is shown
     assert "not reachable" in tab.status.text() and tab.table.rowCount() == 6
 

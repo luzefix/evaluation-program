@@ -493,6 +493,38 @@ def apply_edits(body: str, edits: list[Edit], overwrite: bool = False) -> tuple[
     return body, changes, links
 
 
+# ------------------------------------------------------------ substrate
+def _substrate_cell(body: str):
+    for rows in _cells(body):
+        for cells in rows:
+            for text, s, e, inner in cells:
+                if re.match(r"^substrate\s*:", text, re.I):
+                    return text, s, e, inner
+    return None
+
+
+def substrate_of(body: str) -> tuple[int | None, str]:
+    """(resource id, title) in the 'Substrate:' cell of the growth table; (None, '') without one."""
+    cell = _substrate_cell(body)
+    if cell is None:
+        return None, ""
+    text, _s, _e, inner = cell
+    ids = RE_HREF_ID.findall(inner)
+    title = re.sub(r"^substrate\s*:\s*(substrate\s+-\s+)?", "", text, flags=re.I).strip()
+    return (int(ids[0]) if ids else None), title
+
+
+def set_substrate(body: str, res: Resource) -> str:
+    """Body with ``res`` linked in the 'Substrate:' cell."""
+    cell = _substrate_cell(body)
+    if cell is None:
+        raise RuntimeError("The entry has no 'Substrate:' cell; set the substrate in elabFTW.")
+    _text, s, e, _inner = cell
+    link = (f'<a href="database.php?mode=view&amp;id={int(res.id)}">'
+            f'{html.escape(res.category or "Substrate")} - {html.escape(res.title)}</a>')
+    return body[:s] + f"Substrate: {link}" + body[e:]
+
+
 # ------------------------------------------------------------ elabFTW
 @dataclass
 class WriteResult:
@@ -503,7 +535,8 @@ class WriteResult:
 
 
 def write(client: elab.Client, kind: str, eid: int, fills: list[Fill] = (), dry_run: bool = False,
-          overwrite: bool = False, expected_modified: str | None = None, edits: list[Edit] = ()) -> WriteResult:
+          overwrite: bool = False, expected_modified: str | None = None, edits: list[Edit] = (),
+          substrate: Resource | None = None) -> WriteResult:
     """Read the entry, fill the precursor cells, PATCH the main text and link the chemicals.
     ``expected_modified``: refuse if the entry was changed in elabFTW since it was read."""
     ent = client._get(f"{kind}/{int(eid)}")
@@ -516,6 +549,11 @@ def write(client: elab.Client, kind: str, eid: int, fills: list[Fill] = (), dry_
     if edits:
         new, ch2, l2 = apply_edits(new, list(edits), overwrite)
         changes, links = changes + ch2, links + l2
+    if substrate is not None and substrate_of(new)[0] != substrate.id:
+        old = substrate_of(new)[1]
+        new = set_substrate(new, substrate)
+        changes.append(f"Substrate: {substrate.title}" + (f" (was {old})" if old else ""))
+        links.append(substrate.id)
     if dry_run or new == body:
         return WriteResult(changes, None, new, [])
     client._request("PATCH", f"{kind}/{int(eid)}", json.dumps({"body": new}).encode("utf-8"), "application/json")

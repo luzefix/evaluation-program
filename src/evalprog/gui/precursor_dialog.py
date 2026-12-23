@@ -37,7 +37,138 @@ def _parse(text: str, numeric: bool):
         return t
 
 
-class PrecursorDialog(QDialog):
+class GrowthGridMixin:
+    """Cell editors of the growth table, shared with the MAD growth tab. Needs ``chk_all``,
+    ``chk_over``, ``resources``, ``_nmiss`` and ``_editors``."""
+
+    def _choices(self) -> list[P.Resource]:
+        if self.chk_all.isChecked():
+            return sorted(self.resources, key=lambda r: (r.category.lower(), r.title.lower()))
+        return P.chemicals(self.resources)
+
+    def _field(self, cell: P.Cell, key: str, placeholder: str, numeric=True):
+        ed = QLineEdit(_num_text((cell.values or {}).get(key)))
+        ed.setPlaceholderText(placeholder)
+        ed.setMinimumWidth(FIELD_W if numeric else 2 * FIELD_W)
+        filled = (cell.values or {}).get(key) not in (None, "")
+        ed.setEnabled(cell.editable and (not filled or self.chk_over.isChecked()))
+        if not filled and cell.used and cell.editable:
+            ed.setStyleSheet(MISSING_CSS)
+            self._nmiss += 1
+        ed.setProperty("numeric", numeric)
+        return ed
+
+    def _chem_combo(self, cell: P.Cell, choices):
+        cb = QComboBox()
+        cb.setEditable(True)
+        cb.setInsertPolicy(QComboBox.NoInsert)
+        cb.setMinimumWidth(190)
+        cb.addItem("", None)
+        for r in choices:
+            cb.addItem(r.label if not self.chk_all.isChecked() else f"{r.category}: {r.label}", r)
+        comp = QCompleter(cb.model(), cb)
+        comp.setFilterMode(Qt.MatchContains)
+        comp.setCaseSensitivity(Qt.CaseInsensitive)
+        cb.setCompleter(comp)
+        chem = (cell.values or {}).get("chem")
+        if chem:
+            cur = next((k for k in range(cb.count()) if cb.itemData(k) is not None
+                        and cb.itemData(k).id == cell.values.get("chem_id")), -1)
+            if cur >= 0:
+                cb.setCurrentIndex(cur)
+            else:
+                cb.setEditText(chem)
+            cb.setEnabled(cell.editable and self.chk_over.isChecked())
+        else:
+            cb.setEnabled(cell.editable)
+            if cell.used:
+                cb.setStyleSheet(MISSING_CSS)
+                self._nmiss += 1
+        return cb
+
+    def _cell_widget(self, cell: P.Cell, choices):
+        w = QWidget()
+        g = QGridLayout(w)
+        g.setContentsMargins(3, 2, 3, 2)
+        g.setHorizontalSpacing(4)
+        g.setVerticalSpacing(2)
+        fields, combo = {}, None
+        name = QLabel(f"<b>{cell.label}</b>")
+        if cell.kind == "text":
+            lab = QLabel(cell.text)
+            lab.setWordWrap(True)
+            lab.setStyleSheet("color: gray;")
+            g.addWidget(lab, 0, 0)
+        elif cell.kind == "prec":
+            combo = self._chem_combo(cell, choices)
+            fields["mass"] = self._field(cell, "mass", "m")
+            g.addWidget(name, 0, 0)
+            g.addWidget(combo, 0, 1, 1, 2)
+            g.addWidget(QLabel("m"), 1, 0)
+            g.addWidget(fields["mass"], 1, 1)
+            g.addWidget(QLabel("mg"), 1, 2)
+            if not cell.editable:
+                w.setToolTip("Cell with an 'ideal' mass: change it in elabFTW")
+        elif cell.kind == "dep":
+            fields["volume"] = self._field(cell, "volume", "volume")
+            fields["sps"] = self._field(cell, "sps", "sps")
+            g.addWidget(name, 0, 0)
+            g.addWidget(fields["volume"], 0, 1)
+            g.addWidget(QLabel("µl"), 0, 2)
+            g.addWidget(QLabel("in"), 1, 0)
+            g.addWidget(fields["sps"], 1, 1)
+            g.addWidget(QLabel("sps"), 1, 2)
+        elif cell.kind == "solvent":
+            fields["volume"] = self._field(cell, "volume", "volume")
+            g.addWidget(fields["volume"], 0, 0)
+            g.addWidget(QLabel("ml"), 0, 1)
+            g.addWidget(QLabel(cell.values.get("chem") or ""), 1, 0, 1, 2)
+        else:   # eq / kv
+            numeric = cell.kind == "eq" or isinstance((cell.values or {}).get("value"), (int, float))
+            fields["value"] = self._field(cell, "value", "", numeric=cell.kind == "eq")
+            if cell.kind == "kv" and not numeric:
+                fields["value"].setMinimumWidth(2 * FIELD_W)
+            g.addWidget(name, 0, 0)
+            g.addWidget(fields["value"], 0, 1)
+            if cell.unit:
+                g.addWidget(QLabel(cell.unit), 0, 2)
+        return w, fields, combo
+
+    def edits(self) -> list[P.Edit]:
+        out = []
+        for c, fields, combo in self._editors:
+            name = (c.layer + c.label).strip()
+            vals, chem = {}, None
+            for k, ed in fields.items():
+                if not ed.isEnabled():
+                    continue
+                try:
+                    v = _parse(ed.text(), bool(ed.property("numeric")))
+                except ValueError:
+                    raise ValueError(f"{name}: '{ed.text()}' is not a number") from None
+                old = (c.values or {}).get(k)
+                if v is None or v == old:
+                    continue
+                if isinstance(v, float) and k in ("mass", "volume") and not 0 < v < 1e5:
+                    raise ValueError(f"{name}: {v:g} is not plausible")
+                vals[k] = v
+            if combo is not None and combo.isEnabled():
+                chem = combo.currentData()
+                txt = combo.currentText().strip()
+                if chem is None and txt and txt != (c.values or {}).get("chem"):
+                    match = [r for r in self.resources if txt in (r.title, r.label)]
+                    if not match:
+                        raise ValueError(f"{name}: '{txt}' is not an elabFTW resource. Pick one from the list "
+                                         f"(or 'Update chemicals list' if it is new).")
+                    chem = match[0]
+                if chem is not None and chem.id == (c.values or {}).get("chem_id"):
+                    chem = None
+            if vals or chem is not None:
+                out.append(P.Edit(c.row, c.col, c.text, vals, chem))
+        return out
+
+
+class PrecursorDialog(GrowthGridMixin, QDialog):
     """Growth table of the entry as a grid of the same rows and columns as in elabFTW. Empty
     values can be entered (filled ones only with 'allow changing filled values'); only the
     edited cells are written, each read back and checked."""
@@ -141,100 +272,6 @@ class PrecursorDialog(QDialog):
                 show_error(self, "Update chemicals list", exc)
         self._fill_table()
 
-    def _choices(self) -> list[P.Resource]:
-        if self.chk_all.isChecked():
-            return sorted(self.resources, key=lambda r: (r.category.lower(), r.title.lower()))
-        return P.chemicals(self.resources)
-
-    # --------------------------------------------------------------- table
-    def _field(self, cell: P.Cell, key: str, placeholder: str, numeric=True):
-        ed = QLineEdit(_num_text((cell.values or {}).get(key)))
-        ed.setPlaceholderText(placeholder)
-        ed.setMinimumWidth(FIELD_W if numeric else 2 * FIELD_W)
-        filled = (cell.values or {}).get(key) not in (None, "")
-        ed.setEnabled(cell.editable and (not filled or self.chk_over.isChecked()))
-        if not filled and cell.used and cell.editable:
-            ed.setStyleSheet(MISSING_CSS)
-            self._nmiss += 1
-        ed.setProperty("numeric", numeric)
-        return ed
-
-    def _chem_combo(self, cell: P.Cell, choices):
-        cb = QComboBox()
-        cb.setEditable(True)
-        cb.setInsertPolicy(QComboBox.NoInsert)
-        cb.setMinimumWidth(190)
-        cb.addItem("", None)
-        for r in choices:
-            cb.addItem(r.label if not self.chk_all.isChecked() else f"{r.category}: {r.label}", r)
-        comp = QCompleter(cb.model(), cb)
-        comp.setFilterMode(Qt.MatchContains)
-        comp.setCaseSensitivity(Qt.CaseInsensitive)
-        cb.setCompleter(comp)
-        chem = (cell.values or {}).get("chem")
-        if chem:
-            cur = next((k for k in range(cb.count()) if cb.itemData(k) is not None
-                        and cb.itemData(k).id == cell.values.get("chem_id")), -1)
-            if cur >= 0:
-                cb.setCurrentIndex(cur)
-            else:
-                cb.setEditText(chem)
-            cb.setEnabled(cell.editable and self.chk_over.isChecked())
-        else:
-            cb.setEnabled(cell.editable)
-            if cell.used:
-                cb.setStyleSheet(MISSING_CSS)
-                self._nmiss += 1
-        return cb
-
-    def _cell_widget(self, cell: P.Cell, choices):
-        w = QWidget()
-        g = QGridLayout(w)
-        g.setContentsMargins(3, 2, 3, 2)
-        g.setHorizontalSpacing(4)
-        g.setVerticalSpacing(2)
-        fields, combo = {}, None
-        name = QLabel(f"<b>{cell.label}</b>")
-        if cell.kind == "text":
-            lab = QLabel(cell.text)
-            lab.setWordWrap(True)
-            lab.setStyleSheet("color: gray;")
-            g.addWidget(lab, 0, 0)
-        elif cell.kind == "prec":
-            combo = self._chem_combo(cell, choices)
-            fields["mass"] = self._field(cell, "mass", "m")
-            g.addWidget(name, 0, 0)
-            g.addWidget(combo, 0, 1, 1, 2)
-            g.addWidget(QLabel("m"), 1, 0)
-            g.addWidget(fields["mass"], 1, 1)
-            g.addWidget(QLabel("mg"), 1, 2)
-            if not cell.editable:
-                w.setToolTip("Cell with an 'ideal' mass: change it in elabFTW")
-        elif cell.kind == "dep":
-            fields["volume"] = self._field(cell, "volume", "volume")
-            fields["sps"] = self._field(cell, "sps", "sps")
-            g.addWidget(name, 0, 0)
-            g.addWidget(fields["volume"], 0, 1)
-            g.addWidget(QLabel("µl"), 0, 2)
-            g.addWidget(QLabel("in"), 1, 0)
-            g.addWidget(fields["sps"], 1, 1)
-            g.addWidget(QLabel("sps"), 1, 2)
-        elif cell.kind == "solvent":
-            fields["volume"] = self._field(cell, "volume", "volume")
-            g.addWidget(fields["volume"], 0, 0)
-            g.addWidget(QLabel("ml"), 0, 1)
-            g.addWidget(QLabel(cell.values.get("chem") or ""), 1, 0, 1, 2)
-        else:   # eq / kv
-            numeric = cell.kind == "eq" or isinstance((cell.values or {}).get("value"), (int, float))
-            fields["value"] = self._field(cell, "value", "", numeric=cell.kind == "eq")
-            if cell.kind == "kv" and not numeric:
-                fields["value"].setMinimumWidth(2 * FIELD_W)
-            g.addWidget(name, 0, 0)
-            g.addWidget(fields["value"], 0, 1)
-            if cell.unit:
-                g.addWidget(QLabel(cell.unit), 0, 2)
-        return w, fields, combo
-
     def _fill_table(self, *_):
         if self.entity is None:
             return
@@ -271,39 +308,6 @@ class PrecursorDialog(QDialog):
                          + (f", updated {self.fetched}." if self.fetched else ", not loaded yet."))
 
     # --------------------------------------------------------------- write
-    def edits(self) -> list[P.Edit]:
-        out = []
-        for c, fields, combo in self._editors:
-            name = (c.layer + c.label).strip()
-            vals, chem = {}, None
-            for k, ed in fields.items():
-                if not ed.isEnabled():
-                    continue
-                try:
-                    v = _parse(ed.text(), bool(ed.property("numeric")))
-                except ValueError:
-                    raise ValueError(f"{name}: '{ed.text()}' is not a number") from None
-                old = (c.values or {}).get(k)
-                if v is None or v == old:
-                    continue
-                if isinstance(v, float) and k in ("mass", "volume") and not 0 < v < 1e5:
-                    raise ValueError(f"{name}: {v:g} is not plausible")
-                vals[k] = v
-            if combo is not None and combo.isEnabled():
-                chem = combo.currentData()
-                txt = combo.currentText().strip()
-                if chem is None and txt and txt != (c.values or {}).get("chem"):
-                    match = [r for r in self.resources if txt in (r.title, r.label)]
-                    if not match:
-                        raise ValueError(f"{name}: '{txt}' is not an elabFTW resource. Pick one from the list "
-                                         f"(or 'Update chemicals list' if it is new).")
-                    chem = match[0]
-                if chem is not None and chem.id == (c.values or {}).get("chem_id"):
-                    chem = None
-            if vals or chem is not None:
-                out.append(P.Edit(c.row, c.col, c.text, vals, chem))
-        return out
-
     def on_write(self, dry: bool):
         try:
             edits = self.edits()

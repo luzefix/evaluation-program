@@ -2,16 +2,15 @@
 
 Old growths that are entered later must not lower the substrate count, so nothing is subtracted
 without a Yes. The answer is kept per sample in the resource settings of the sample database
-(:func:`evalprog.db.resources.substrate_choice`); the automatic booking of the Resources tab
-follows it and asks the same question for growths it finds that nobody was asked about.
+(:func:`evalprog.db.resources.substrate_choice`); the list of new growths
+(:mod:`evalprog.gui.growth_booking`) follows it.
 """
 
 from __future__ import annotations
 
 from datetime import date
 
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QLabel, QMessageBox, QScrollArea,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QMessageBox
 
 from evalprog.db import bookings as B
 from evalprog.db import resources as R
@@ -75,41 +74,3 @@ def ask_new_sample(parent, sample: str, client=None) -> str:
         except Exception as exc:  # noqa: BLE001
             msg += f"; answer not saved ({exc})"
     return msg
-
-
-class SubstrateDecisionDialog(QDialog):
-    """Growths found by the automatic booking whose substrate nobody decided on: tick the ones that
-    took a substrate from the stock (all unticked = old data)."""
-
-    def __init__(self, todo: list[B.Booking], parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Substrates of new growths")
-        lay = QVBoxLayout(self)
-        lab = QLabel("These growths would subtract one substrate each from the stock in elabFTW. "
-                     "Tick only the ones that really took a substrate now; leave old growths (entered "
-                     "later) unticked. The answer is kept for each sample.")
-        lab.setWordWrap(True)
-        lay.addWidget(lab)
-        inner = QWidget()
-        il = QVBoxLayout(inner)
-        self.checks: list[tuple[QCheckBox, B.Booking]] = []
-        for b in todo:
-            c = QCheckBox(f"{b.sample}  ({b.date}): 1 × {b.title}")
-            il.addWidget(c)
-            self.checks.append((c, b))
-        il.addStretch(1)
-        sa = QScrollArea()
-        sa.setWidgetResizable(True)
-        sa.setWidget(inner)
-        lay.addWidget(sa)
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("Save answer")
-        bb.button(QDialogButtonBox.Cancel).setText("Ask later")
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-        self.resize(520, min(420, 160 + 26 * len(todo)))
-
-    def answers(self) -> dict[str, bool]:
-        """{sample: subtract a substrate?}"""
-        return {b.sample: c.isChecked() for c, b in self.checks}

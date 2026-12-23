@@ -521,6 +521,8 @@ class DatabaseTab(QWidget):
         super().showEvent(ev)
         if self._stale:
             self.reload()
+        from . import growth_booking      # here: growth_booking imports from the GUI modules
+        growth_booking.check(self)
 
     # ------------------------------------------------------------------ UI
     def _build(self):
