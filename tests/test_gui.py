@@ -1035,6 +1035,63 @@ def test_induction_workflow(window, tmp_path):
     tab.on_compare()
 
 
+def test_nhe_uses_turned_phase_and_analyzed_click(window, tmp_path):
+    """Hall − NHE works on the rotated signal (known φ, R0, A) and follows a click under 'Analyzed files'."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from evalprog.core import hall_fit as hf_, harmonics as hh_
+    R0, A = 0.8, 2.0                                    # Ω/T, Ω
+    H = np.r_[np.arange(60000, -60001, -200.0), np.arange(-60000, 60001, 200.0)]
+    hc = np.where(np.arange(H.size) < H.size // 2, -0.4, 0.4)
+    paths = []
+    for name, phi in (("phaseA", 40), ("phaseB", -65)):
+        z = (R0 * H / 1e4 + A * np.tanh((H / 1e4 - hc) / 0.15) + 5) * np.exp(1j * np.radians(phi))
+        p = tmp_path / f"{name}.txt"
+        p.write_text("1.000,_Harm_,1000.000,_Hz_,5.0,_V_,j= ,4.8e7,_Tc=_,1.1,0.000,°,A=,2.0,I=,0.0001,R=,0.000\n"
+                     "Feld [Oe],ReZ [V],ImZ [V],Tempertur [K]\n"
+                     + "\n".join(f"{h:.4f},{v.real:.10f},{v.imag:.10f},2.0" for h, v in zip(H, z)), encoding="utf-8")
+        paths.append(p)
+    tab = window.harmonics
+    tab.on_clear()
+    tab.rb_xy.setChecked(True)
+    tab.chk_plots.setChecked(False)
+    tab.add_files(paths)
+    tab.on_run()
+    pg = tab.ind_page
+    window.sidebar.select("Induction")
+
+    def shown():                    # value at the highest field after the subtraction, as plotted
+        line = pg.nhe.plot.figure.axes[1].get_lines()[0]
+        return float(np.asarray(line.get_ydata())[np.argmax(line.get_xdata())])
+    for p, phi in zip(paths, (40, -65)):
+        res = tab.sweeps[str(p)]
+        tab.tabs.setCurrentWidget(pg.wrappers[0][1])
+        tab.select_sweeps([res])
+        pg.phase.on_auto()
+        assert pg.bar.value() == pytest.approx(phi, abs=0.1)
+        tab.tabs.setCurrentWidget(pg.wrappers[2][1])
+        pg.nhe.on_fit()
+        assert shown() == pytest.approx(A, rel=1e-3)
+        B, br, y, _u = hh_.get_curve(res, hh_.RE1, "hall", "R")
+        assert y[np.argmax(B)] == pytest.approx(A, rel=1e-3)
+        _h, y, _u = hf_.branch_data(res, hh_.RE1, "up", "R", True, phi)     # the AHE step stays in the signal
+        assert y[-1] == pytest.approx(A, rel=1e-3)
+        pg.on_apply()
+    assert len(tab.db_record()) == 2                    # saving to the database works with the rotated fit
+    for r in tab.sweeps.values():
+        r.hall.clear()                                  # as after a restart: only the analysed files know the fit
+    for row in (0, 1, 1, 0):
+        it = tab.ana_list.item(row)
+        QTest.mouseClick(tab.ana_list.viewport(), Qt.LeftButton, pos=tab.ana_list.visualItemRect(it).center())
+        QApplication.processEvents()
+        assert pg.phase.res().path == paths[row] and [r.path for r in tab._selected_left()] == [paths[row]]
+        assert paths[row].stem in pg.nhe.plot.figure.axes[0].get_legend().get_texts()[0].get_text()
+        assert shown() == pytest.approx(A, rel=1e-3)
+    tab.tabs.setCurrentWidget(tab.tabs.widget(0))
+    tab._on_ana_open(tab.ana_list.item(1))              # double-click: first open step
+    assert tab.tabs.currentWidget() is pg.wrappers[3][1]
+
+
 def test_first_open_of_induction_shows_its_own_tabs(tmp_path, window):
     """Building the R(H) tab on first use must not leave the sidebar on 'R(H)' (with R(T), R(φ) ...)."""
     from evalprog.gui import app as app_mod

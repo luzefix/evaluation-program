@@ -917,10 +917,10 @@ def _comp_values(res: FileResult, col: str, comp: str, B):
     """Volts of one signal for the component ``comp`` (raw / sym / antisym / hall)."""
     v = res.vloop
     if comp == "hall":
-        h = res.hall.get(col)
-        if not h:
+        slope = unrotated_hall_slope(res, col)
+        if slope is None:
             raise ValueError("no normal Hall fit for this signal (Hall tab)")
-        return v[f"{col}_antisym"].to_numpy(float) - h["slope_V_per_Oe"] * B
+        return v[f"{col}_antisym"].to_numpy(float) - slope * B
     key = f"{col}_{comp}"
     if key not in v.columns:
         raise ValueError("signal not present")
@@ -1387,11 +1387,15 @@ def plot_hall(fig: Figure, items: list, unit: str, bmin_T: float, col: str):
             B = c["B"][m] / OE_PER_T
             lab = f"{res.path.stem} {br}" if len(items) == 1 else (res.path.stem if br == "down" else None)
             ax1.plot(B, c["anti"][m], ls, color=color, lw=1.3, label=lab)
-            ax2.plot(B, c["corr"][m], ls, color=color, lw=1.3, label=lab)
+            if c["corr"] is not None:
+                ax2.plot(B, c["corr"][m], ls, color=color, lw=1.3, label=lab)
+        bmax = max(bmax, float(np.nanmax(np.abs(c["B"]))) / OE_PER_T)
+        if c["fit"] is None:                     # nothing fitted yet: only the signal
+            ax2.text(0.5, 0.5, "no normal Hall fit yet", ha="center", va="center", transform=ax2.transAxes)
+            continue
         m = c[BRANCH] == "up"
         ax1.plot(c["B"][m] / OE_PER_T, c["fit"][m], ":", color="k", lw=1.1,
                  label="fit normal Hall" if k == 0 else None)
-        bmax = max(bmax, float(np.nanmax(np.abs(c["B"]))) / OE_PER_T)
     if bmax > bmin_T:
         for ax in (ax1, ax2):
             ax.axvspan(bmin_T, bmax, color="C3", alpha=0.07, lw=0)
@@ -1403,9 +1407,11 @@ def plot_hall(fig: Figure, items: list, unit: str, bmin_T: float, col: str):
     ax2.axhline(0, color="0.7", lw=0.8, zorder=0)
     for ax in (ax1, ax2):
         ax.grid(True, alpha=0.3)
-        if len(items) <= 10:
+        if len(items) <= 10 and ax.get_legend_handles_labels()[0]:
             ax.legend(fontsize=8)
-    ax1.set_title(f"fit range |B| ≥ {bmin_T:g} T (shaded red)", fontsize=9)
+    phis = sorted({c.get("phi", 0.0) for _r, c in items})
+    ax1.set_title("φ = " + ", ".join(f"{p:g}°" for p in phis[:6]) + (" …" if len(phis) > 6 else "")
+                  + f"   fit range |B| ≥ {bmin_T:g} T (shaded red)", fontsize=9)
 
 
 def plot_comparison(fig: Figure, curves: list, unit: str, ylabel: str, param: str, offset: float,

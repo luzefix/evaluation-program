@@ -12,6 +12,46 @@ from evalprog.core.harmonics import _clean  # noqa: F401
 # Hall: subtract the normal Hall effect
 # ============================================================
 def fit_normal_hall(res: FileResult, col: str, bmin_T: float, model: str) -> dict:
+    """Normal Hall fit of ``col`` as measured (φ = 0). The Re/Im partner is fitted too (``partner_*``):
+    the fit is linear in the signal, so :func:`rotated_hall_fit` gives the fit at any phase φ."""
+    fit = _fit_normal_hall(res, col, bmin_T, model)
+    pr = pair_cols(col)
+    other = next((c for c in pr if c != col), None) if pr else None
+    if other and f"{other}_antisym" in res.vloop.columns:
+        try:
+            o = _fit_normal_hall(res, other, bmin_T, model)
+            fit["partner_slope_V_per_Oe"], fit["partner_A_V"] = o["slope_V_per_Oe"], o["A_V"]
+        except ValueError:          # partner without enough valid points: only φ = 0 is possible
+            pass
+    return fit
+
+
+def unrotated_hall_slope(res: FileResult, col: str) -> float | None:
+    """Slope (V/Oe) of the normal Hall fit of ``col`` as measured; also if only its partner was chosen."""
+    if col in res.hall:
+        return res.hall[col]["slope_V_per_Oe"]
+    other = next((c for c in pair_cols(col) or () if c != col), None)
+    return (res.hall.get(other) or {}).get("partner_slope_V_per_Oe")
+
+
+def rotated_hall_fit(res: FileResult, col: str, phi_deg: float | None = None) -> dict:
+    """Normal Hall fit of ``col`` in the phase φ of the measurement (default: ``hall_phi``)."""
+    fit = dict(res.hall[col])
+    if phi_deg is None:
+        phi_deg = res.hall_phi.get(pair_key(col), 0.0) if pair_cols(col) else 0.0
+    if phi_deg:
+        if "partner_slope_V_per_Oe" not in fit:
+            raise ValueError("Phase rotation needs a Re/Im (or in-phase/quadrature) signal with its partner.")
+        c, s = np.cos(np.radians(phi_deg)), np.sin(np.radians(phi_deg))
+        sgn = 1.0 if col == pair_cols(col)[0] else -1.0         # Re' = Re·c + Im·s, Im' = Im·c − Re·s
+        for k in ("slope_V_per_Oe", "A_V"):
+            fit[k] = float(fit[k] * c + sgn * fit[f"partner_{k}"] * s)
+        fit.pop("rms_V", None)                                  # belongs to the unrotated signal
+    fit["phi_deg"] = float(phi_deg)
+    return {k: v for k, v in fit.items() if not k.startswith("partner_")}
+
+
+def _fit_normal_hall(res: FileResult, col: str, bmin_T: float, model: str) -> dict:
     v = res.vloop
     key = f"{col}_antisym"
     if key not in v.columns:
@@ -55,6 +95,25 @@ def hall_thickness(res: FileResult, t_um: float | None):
     return t_um * 1e-6 if t_um else None
 
 
+def hall_item(res: FileResult, col: str, quantity: str):
+    """Curves for :func:`plot_hall` in the phase of the measurement: (c, unit, quantity used).
+    Without a normal Hall fit only the signal itself (``fit`` and ``corr`` are None)."""
+    for q in (quantity, "R", "V"):
+        try:
+            sc, u = unit_scale(res, q)
+            break
+        except ValueError:
+            continue
+    B, br, anti, _ = get_curve(res, col, "antisym", q)
+    c = {"B": B, BRANCH: br, "anti": anti, "fit": None, "corr": None,
+         "phi": res.hall_phi.get(pair_key(col), 0.0) if pair_cols(col) else 0.0}
+    if col in res.hall:
+        f = rotated_hall_fit(res, col)
+        c["fit"] = (f["slope_V_per_Oe"] * B + f["A_V"] * np.sign(B)) * sc
+        c["corr"] = anti - f["slope_V_per_Oe"] * B * sc
+    return c, u, q
+
+
 def run_hall(sel: list, col: str, bmin: float, model: str, quantity: str, t_um=None,
              dpi: int = 200, log=print):
     """Fit and subtract the normal Hall effect for several sweeps; writes CSVs and a
@@ -65,30 +124,22 @@ def run_hall(sel: list, col: str, bmin: float, model: str, quantity: str, t_um=N
             log(f"  Note: {res.path.name} was evaluated with longitudinal geometry "
                 f"(evaluate as Hall for rho_xy).")
         try:
-            fit = fit_normal_hall(res, col, bmin, model)
+            res.hall[col] = fit_normal_hall(res, col, bmin, model)
+            fit = rotated_hall_fit(res, col)        # in the phase φ set for this measurement
+            c, u, q = hall_item(res, col, quantity)
         except ValueError as e:
+            res.hall.pop(col, None)
             log(f"Hall {res.path.name}: ✗ {e}")
             continue
-        res.hall[col] = fit
-        for q in (quantity, "R", "V"):
-            try:
-                sc, u = unit_scale(res, q)
-                break
-            except ValueError:
-                continue
+        sc = unit_scale(res, q)[0]
         if q != quantity:
             log(f"  WARNING: {res.path.name}: {QUANTITIES[quantity]} not possible, showing {QUANTITIES[q]}")
-        v = res.vloop
-        B = v[FIELD_COL].to_numpy(float)
-        anti = v[f"{col}_antisym"].to_numpy(float)
-        c = {"B": B, BRANCH: v[BRANCH].to_numpy(), "anti": anti * sc,
-             "fit": (fit["slope_V_per_Oe"] * B + fit["A_V"] * np.sign(B)) * sc,
-             "corr": (anti - fit["slope_V_per_Oe"] * B) * sc}
-
+        B = c["B"]
         nums = hall_numbers(res, fit, hall_thickness(res, t_um))
         name = short_name(col)
         meta = {**res.meta,
                 "Content": f"Hall: {name} antisym; normal Hall effect R0·B subtracted",
+                "Phase rotation [deg]": f"{c['phi']:g}" if c["phi"] else None,
                 "Fit model": f"{HALL_MODELS[model]} for |B| ≥ {bmin:g} T ({fit['n_fit']} points)",
                 f"R0 slope [{u}/T]": f"{fit['slope_V_per_Oe'] * OE_PER_T * sc:.6g}",
                 f"A saturation anomalous [{u}]": f"{fit['A_V'] * sc:.6g}" if model == "sat" else None,
@@ -101,7 +152,7 @@ def run_hall(sel: list, col: str, bmin: float, model: str, quantity: str, t_um=N
                                          (f"{name} antisym", unit_o, res.tag, c["anti"]),
                                          ("Fit R0·B + A·sgn(B)", unit_o, res.tag, c["fit"]),
                                          (f"{name} antisym − R0·B", unit_o, res.tag, c["corr"])])
-        line = (f"Hall {res.path.name} ({name}, {HALL_MODELS[model]}, |B| ≥ {bmin:g} T, {fit['n_fit']} points): "
+        line = (f"Hall {res.path.name} ({name}, φ = {c['phi']:g}°, {HALL_MODELS[model]}, |B| ≥ {bmin:g} T, {fit['n_fit']} points): "
                 f"R₀ slope = {fit['slope_V_per_Oe'] * OE_PER_T * sc:.4g} {u}/T")
         if model == "sat":
             line += f", A (saturation, anomalous) = {fit['A_V'] * sc:.4g} {u}"

@@ -120,9 +120,16 @@ class HarmonicsTab(QWidget):
         self.ana_list.setToolTip("Measurements whose phase was applied (Induction / MR & Phase page). The analysed "
                                  "file is in the folder 'analyzed' next to the raw data. ⚠ = a later step was made "
                                  "with an older phase.")
-        self.ana_list.currentItemChanged.connect(self._on_ana_selected)
+        self._ana_timer = QTimer(self)               # a click gives up to two signals: handled once
+        self._ana_timer.setSingleShot(True)
+        self._ana_timer.setInterval(0)
+        self._ana_timer.timeout.connect(self._on_ana_selected)
+        self.ana_list.currentItemChanged.connect(lambda *_: self._ana_timer.start())
+        self.ana_list.itemClicked.connect(lambda *_: self._ana_timer.start())     # also the item that is current already
+        self.ana_list.itemDoubleClicked.connect(self._on_ana_open)
         lay.addWidget(fold_group("1b  Analyzed files", [self.ana_list, info_label(
-            "Only measurements with an applied phase. Select one here to continue with the later steps.")]))
+            "Only measurements with an applied phase. Click: show it with its φ and fits. Double-click: go to its "
+            "next step.")]))
         self.file_list.itemSelectionChanged.connect(self._on_files_selected)
 
         self.rb_xx = QRadioButton("longitudinal   ρxx = R·w·t / L")
@@ -1084,12 +1091,27 @@ class HarmonicsTab(QWidget):
         if ress:
             self.select_sweeps(ress)
 
-    def _on_ana_selected(self, item, _prev=None):
-        if item is None:
+    def _on_ana_selected(self):
+        """Analysed file clicked: the measurement with its phase and the fits of its later steps."""
+        item = self.ana_list.currentItem()
+        res = self._sweep_by_label(item.data(Qt.UserRole + 1)) if item is not None else None
+        if res is None:
             return
+        self.file_list.blockSignals(True)           # both lists show the same measurement
+        for i, p in enumerate(self.files):
+            self.file_list.item(i).setSelected(any(r is res for r in self.sweeps_of_file(p)))
+        self.file_list.blockSignals(False)
+        self.select_sweeps([res])
+        self.ind_page.restore_steps(res)
+        phi = ", ".join(f"{v:g}° ({k})" for k, v in res.hall_phi.items() if v) or "0°"
+        self.log(f"{res.path.name}: φ = {phi};  {an.summary(self.records.status(self.key_of(res)))}")
+
+    def _on_ana_open(self, item):
         res = self._sweep_by_label(item.data(Qt.UserRole + 1))
         if res is not None:
-            self.select_sweeps([res])
+            self._ana_timer.stop()
+            self._on_ana_selected()
+            self.ind_page.open_next(res)
 
     def select_sweeps(self, ress):
         """The measurement(s) chosen in the left column: all pages and sub-tabs follow."""
@@ -1100,6 +1122,10 @@ class HarmonicsTab(QWidget):
             self.cb_prev_file.setCurrentText(label)
         self.rh_page.select(ress)
         self.ind_page.select(label)
+        self.ana_list.blockSignals(True)            # mark the same measurement among the analysed files
+        self.ana_list.setCurrentRow(next((i for i in range(self.ana_list.count())
+                                          if self.ana_list.item(i).data(Qt.UserRole + 1) == label), -1))
+        self.ana_list.blockSignals(False)
         for lw in (self.list_hall,):
             for i in range(lw.count()):
                 lw.item(i).setSelected(lw.item(i).data(Qt.UserRole) in {str(r.path) for r in ress})
@@ -1300,8 +1326,8 @@ class HarmonicsTab(QWidget):
         return [step("phase rotation", phi_deg=float(phi))] if phi else []
 
     @staticmethod
-    def _hall_step(r, col) -> dict:
-        h = r.hall[col]
+    def _hall_step(r, col, phi=None) -> dict:
+        h = hh.rotated_hall_fit(r, col, phi)
         return step("normal Hall subtracted", signal=hh.short_name(col), B_min_T=h.get("bmin_T"),
                     model=hh.HALL_MODELS.get(h.get("model"), h.get("model")),
                     slope_V_per_T=h["slope_V_per_Oe"] * hh.OE_PER_T)
@@ -1347,7 +1373,7 @@ class HarmonicsTab(QWidget):
                     main = c
         for col in r.hall:
             c = add(col, "hall", f"{hh.short_name(col)} antisym - normal Hall",
-                    self._sweep_steps(r, "antisym") + [self._hall_step(r, col)], rotate=False)
+                    self._sweep_steps(r, "antisym") + self._rotation(r, col) + [self._hall_step(r, col)])
             main = c or main
         if self.induction.evaluated(r):
             for col, name in (("Ind R [Ohm]", "R corrected"), ("Ind L [H]", "L")):
@@ -1379,7 +1405,8 @@ class HarmonicsTab(QWidget):
                    Result("geometry", r.geometry)]
             res += [Result(k, v) for k, v in hh.orientation_results(r.orientation)]
             res += self.hall_fit.db_results(r) + self.mr_fit.db_results(r) + self.induction.db_results(r)
-            for col, fit in r.hall.items():
+            for col in r.hall:
+                fit = hh.rotated_hall_fit(r, col)
                 for k, v in hh.hall_numbers(r, fit, hh.hall_thickness(r, t_um)).items():
                     key, unit = (k.split(" [", 1) + [""])[:2]
                     res.append(Result(key, v, None, unit.rstrip("]"), hh.short_name(col)))

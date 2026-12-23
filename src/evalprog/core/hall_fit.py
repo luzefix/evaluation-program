@@ -346,12 +346,11 @@ def _anti_branch(res, part, col, nhe):
     """Antisymmetrised signal of ``col`` on ``part`` in volts, optionally minus the normal Hall fit."""
     y_v = part[f"{col}_antisym"].to_numpy(float)
     if nhe:     # normal Hall effect of the Hall tab ('Hall' sub-tab fit) subtracted
-        h = res.hall.get(col)
-        if not h:
+        slope = hh.unrotated_hall_slope(res, col)
+        if slope is None:
             raise ValueError("no normal Hall fit for this signal yet (sub-tab 'Hall': fit and subtract the "
                              "normal Hall effect first).")
-        B_oe = part[hh.FIELD_COL].to_numpy(float)
-        y_v = y_v - h["slope_V_per_Oe"] * B_oe - h.get("A_V", 0.0) * np.sign(B_oe)
+        y_v = y_v - slope * part[hh.FIELD_COL].to_numpy(float)      # only R0·B: the AHE step stays
     return y_v
 
 

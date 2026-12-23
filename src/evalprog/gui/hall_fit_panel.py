@@ -152,7 +152,7 @@ class HallFitPanel(QWidget):
             self.cb_sig.blockSignals(False)
         key = self._key(res)
         run = self.runs.get(key)
-        if run is None and create:
+        if create and (run is None or (key[4] and not run["stages"])):     # the normal Hall fit may be a new one
             H, y, unit = hf.branch_data(res, key[1], key[2], key[3], key[4], key[5])
             if res.geometry != "xy":
                 self.tab.log(f"Hall fit: note: {res.path.name} was evaluated with longitudinal geometry "
@@ -428,10 +428,10 @@ class HallFitPanel(QWidget):
             how = self.tab._sweep_steps(res, "antisym")
             if u == "µΩ cm" and res.unit != u:          # the fit converts itself, the loop is in volt
                 how.insert(-1, step("resistivity", geometry=res.geometry, factor=res.rho_factor))
-            if nhe:
-                how.append(self.tab._hall_step(res, col))
             if phi:
                 how.append(step("phase rotation", phi_deg=float(phi)))
+            if nhe and col in res.hall:
+                how.append(self.tab._hall_step(res, col, phi))
             data = f"{nm} data"
             out.append(Curve(data, H, y, "µ0H (T)", f"ρxy antisym ({u})", single=True, kind="Hall signal",
                              part=f"{hh.short_name(col)} {branch}", main=not out, steps=how))

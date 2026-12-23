@@ -39,6 +39,7 @@ class InductionPage:
         for (key, panel), title in zip(self.steps, ("Phase", "MR inductance", "Hall − NHE", "Hall AHE + THE")):
             self.wrappers.append((title, self._wrap(panel)))
         self._last = "phase"
+        self._sig_before = None     # signal chosen before the inductance step switched to the 1st harmonic
         self.bar.changed.connect(self._on_phi)
         self.cb_sig.currentIndexChanged.connect(lambda *_: (self.hall_fit.on_phi(False), self.induction.on_phi()))
         self.phase.auto_hook = self._auto_hook
@@ -81,6 +82,7 @@ class InductionPage:
     def on_tab_changed(self):
         """Called when the current tab of the page changed: leaving the phase step applies a changed φ."""
         cur = self.tab.tabs.currentWidget()
+        self._signal_back(cur)
         key = next((k for (k, _p), (_t, w) in zip(self.steps, self.wrappers) if w is cur), None)
         if key is None:
             if self._last == "phase":
@@ -95,8 +97,23 @@ class InductionPage:
             first = next((c for c in (self.cb_sig.itemText(k) for k in range(self.cb_sig.count()))
                           if hh.pair_key(c) == "1st"), None)
             if first:
+                res, before = self.phase.res(), self.cb_sig.currentText()
+                phi = res.hall_phi if res is not None else {}
+                if phi.get(hh.pair_key(before)) and not phi.get("1st"):
+                    self.tab.log(f"Inductance uses ReZ/ImZ of the 1st harmonic: its φ is still 0 "
+                                 f"(φ was turned for '{hh.short_name(before)}').")
+                self._sig_before = before
                 self.cb_sig.setCurrentText(first)
         self._show_sel()
+
+    def _signal_back(self, cur):
+        """Leaving the inductance step: back to the signal (and its φ) the Hall steps work with."""
+        if self._sig_before is None or cur is self.wrappers[1][1]:
+            return
+        sig, self._sig_before = self._sig_before, None
+        res = self.phase.res()
+        if res is not None and f"{sig}_antisym" in res.vloop.columns:
+            self.cb_sig.setCurrentText(sig)
 
     # ------------------------------------------------------------ selection
     def _step(self) -> str:
@@ -134,6 +151,8 @@ class InductionPage:
             txt = f"<b>{res.label}</b>{warn}"
         for lb in self.lb_sels:
             lb.setText(txt)
+        if self._step() == "nhe":
+            self.nhe.redraw()           # always the chosen measurement in its present phase
 
     def select(self, label: str):
         """The measurement was chosen in the left column."""
@@ -146,6 +165,29 @@ class InductionPage:
         self.hall_fit.on_phi(False)
         self.induction._on_sweep()
         self._show_sel()
+
+    def restore_steps(self, res):
+        """Later steps of an analysed file (as applied, also in an earlier session): settings and fits."""
+        key = self.tab.key_of(res)
+        rec = self.tab.records
+        nhe, ind, fit = (rec.get(key, s) for s in ("nhe", "inductance", "hallfit"))
+        if nhe:
+            self.nhe.restore(res, nhe)
+        if ind and ind.get("induction") and str(res.path) not in self.induction.params:
+            phi = float(res.hall_phi.get("1st") or 0.0)             # the phase step decides φ
+            self.induction.restore(res, {**ind["induction"], "phi": phi})
+        if fit and rec.status(key)["hallfit"] == "done" and not any(k[0] == str(res.path) for k in self.hall_fit.runs):
+            self.hall_fit.restore(res, fit.get("hall_fit"))
+        self._show_sel()
+
+    def open_next(self, res):
+        """Go to the first step of the measurement that is still open (all done: the last one)."""
+        st = self.tab.records.status(self.tab.key_of(res))
+        order = ("nhe", "hallfit") if str(res.geometry).lower() == "xy" else ("inductance",)
+        step = next((s for s in order if st[s] != "done"), order[-1])
+        w = next(w for (k, _p), (_t, w) in zip(self.steps, self.wrappers) if k == step)
+        if self.tab.tabs.isTabVisible(self.tab.tabs.indexOf(w)):
+            self.tab.tabs.setCurrentWidget(w)
 
     # ------------------------------------------------------------ apply
     def on_apply(self):
