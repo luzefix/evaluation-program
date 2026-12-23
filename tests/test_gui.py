@@ -992,6 +992,14 @@ def test_induction_workflow(window, tmp_path):
     assert st["inductance"] == "stale" and st["hallfit"] == "stale"
     assert any("⚠" in tab.ana_list.item(i).text() for i in range(tab.ana_list.count())
                if tab.ana_list.item(i).data(256 + 1) == mine.label)
+    n = len(res.vloop)
+    pg.phase.sp_cut.setValue(5.0)                       # cut the high-field points and apply it
+    assert len(res.vloop) < n and float(res.vloop["Field [Oe]"].abs().max()) <= 5.0 * 1e4 + 1
+    pg.on_apply()
+    pg.phase.sp_cut.setValue(0.0)
+    assert len(res.vloop) == n
+    pg.phase.sp_cut.setValue(5.0)
+    pg.on_apply()
     tab.records.data.clear()                            # as after a restart: read the file again
     res.hall_phi.clear()
     tab.sync_records()

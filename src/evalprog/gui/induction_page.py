@@ -163,7 +163,7 @@ class InductionPage:
 
     def state_of(self, step: str, res) -> dict:
         if step == "phase":
-            return {"hall_phi": {k: float(v) for k, v in res.hall_phi.items()}}
+            return {"hall_phi": {k: float(v) for k, v in res.hall_phi.items()}, "h_max_T": res.h_max_T}
         if step == "inductance":
             return {"induction": self.induction.state(res)}
         if step == "nhe":

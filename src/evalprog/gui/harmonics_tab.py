@@ -1140,6 +1140,26 @@ class HarmonicsTab(QWidget):
             ap = self.records.load(self.key_of(r), r).get("phase")
             if ap and not any(r.hall_phi.values()):
                 r.hall_phi.update(ap.get("hall_phi", {}))
+            if ap and ap.get("h_max_T") and r.h_max_T is None and r.vloop_full is None:
+                try:
+                    r.cut_field(ap["h_max_T"])
+                except ValueError as e:
+                    self.log(f"{r.path.name}: stored high-field cut not applied – {e}")
+
+    def apply_cut(self, res, h_max_T):
+        """Leave out the high-field points of a measurement; fits made with the old points are dropped."""
+        if h_max_T == res.h_max_T:
+            return
+        res.cut_field(h_max_T)
+        path = str(res.path)
+        for k in [k for k in self.hall_fit.runs if k[0] == path]:
+            del self.hall_fit.runs[k]
+        for k in [k for k in self.mr_fit.runs if k[1] == path]:
+            del self.mr_fit.runs[k]
+        self.log(f"{res.path.name}: " + (f"points above |µ0H| = {h_max_T:g} T left out." if h_max_T
+                                         else "all field points used again."))
+        self.hall_fit.on_phi(False)
+        self.induction._on_sweep()
 
     def apply_step(self, step: str, ress, state: dict):
         """'Apply': write the step to the analysed file of every measurement (never the raw data)."""
@@ -1266,6 +1286,8 @@ class HarmonicsTab(QWidget):
                                                           if r.geometry == "xx" else {})}
             out.append(step("resistivity", geometry=r.geometry, **dim,
                             current=None if s is None or r.resistive else s.current_source))
+        if r.h_max_T:
+            out.append(step("high-field points removed", above_T=r.h_max_T))
         if part:
             out.append(step({"sym": "symmetrised", "antisym": "antisymmetrised"}[part]))
         return out

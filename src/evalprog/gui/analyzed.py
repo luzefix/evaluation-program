@@ -60,6 +60,7 @@ class Records:
         if step in NEEDS_PHASE:
             ph = steps.get("phase")
             rec["phase_ref"] = dict(ph["hall_phi"]) if ph else None
+            rec["cut_ref"] = ph.get("h_max_T") if ph else None
         steps[step] = rec
         p = file_for(res)
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -80,7 +81,7 @@ class Records:
             r = steps.get(s)
             if not r:
                 out[s] = None
-            elif ph is None or r.get("phase_ref") != ph.get("hall_phi"):
+            elif ph is None or r.get("phase_ref") != ph.get("hall_phi") or r.get("cut_ref") != ph.get("h_max_T"):
                 out[s] = "stale"
             else:
                 out[s] = "done"

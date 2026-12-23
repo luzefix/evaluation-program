@@ -301,6 +301,27 @@ class FileResult:
     label_suffix: str = ""    # folder name, set by the tab when two sweeps would have the same label
     resistive: bool = False   # old LabVIEW file: the "voltage" columns are already resistance (Ω), current unknown
 
+    h_max_T: float | None = None          # points above this |µ0H| are left out (lock-in drift at high field)
+    loop_full: "pd.DataFrame | None" = None
+    vloop_full: "pd.DataFrame | None" = None
+
+    def cut_field(self, h_max_T: float | None):
+        """Leave out the points with |µ0H| > h_max_T (None / 0: all points again). Sym/antisym values at
+        ±H belong together, so the cut is symmetric in the field. Raw data are not touched."""
+        if self.vloop_full is None:
+            self.loop_full, self.vloop_full = self.loop, self.vloop
+        if h_max_T:
+            parts = []
+            for d in (self.loop_full, self.vloop_full):
+                parts.append(d[np.abs(d[FIELD_COL].to_numpy(float)) <= h_max_T * OE_PER_T + 1.0].reset_index(drop=True))
+            if len(parts[1]) < 10:
+                raise ValueError(f"Fewer than 10 points are left below |µ0H| = {h_max_T:g} T.")
+            self.loop, self.vloop = parts
+        else:
+            self.loop, self.vloop = self.loop_full, self.vloop_full
+        self.h_max_T = h_max_T or None
+        self.heating, self.hall = None, {}          # belong to the old set of points
+
     @property
     def tag(self) -> str:
         return tag_of(self.T_K, self.current_A, self.f_Hz, self.angle)

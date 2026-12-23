@@ -20,6 +20,7 @@ from evalprog.core import harmonics as hh
 from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Result
 
+from .reim_plot import reim_axes, reim_finish
 from .widgets import PlotWidget, ResultsTable, combo, hbox, ispin, show_error, spin
 
 TABLE_COLS = ["stage", "n ch", "excluded [T]", "N", "RMS", "AIC", "BIC", "AICc", "cond", "warnings"]
@@ -152,7 +153,7 @@ class HallFitPanel(QWidget):
             self._on_data()
 
     def redraw_preview(self):
-        """Re' and Im' of the antisymmetrised signal at the current φ (Re' on the left axis, Im' on the right one)
+        """Re' and Im' of the antisymmetrised signal at the current φ (Re' on top, Im' below)
         with the saturation lines: Im' step → 0 is the criterion for φ."""
         fig = self.prev.figure
         res = self._res()
@@ -171,11 +172,10 @@ class HallFitPanel(QWidget):
             return
         txt = []
         with hh.MPL_LOCK:
-            fig.clear()
-            ax = fig.subplots(1, 1)
-            ax2 = ax.twinx()                      # Im' gets its own scale on the right
+            key = (str(res.path), br, q)
+            ax, ax2, keep = reim_axes(fig, key)
             for (H, y, unit), c, col, nm, axx in zip(d, pr, ("C0", "C3"), ("Re'", "Im'"), (ax, ax2)):
-                axx.plot(H, y, ".", ms=2.5, color=col, label=nm + (" (left)" if axx is ax else " (right)"))
+                axx.plot(H, y, ".", ms=2.5, color=col)
                 st = hf.sat_step(H, y)
                 if st is not None:
                     A, (ap, bp, am, bm) = st
@@ -184,14 +184,11 @@ class HallFitPanel(QWidget):
                     axx.plot(hp, ap * hp + bp, "-", color=col, lw=0.8)
                     axx.plot(hm, am * hm + bm, "-", color=col, lw=0.8)
                     txt.append(f"{nm} step {A:.4g}")
-            ax.set_xlabel("µ0H (T)")
+            ax2.set_xlabel("µ0H (T)")
             ax.set_ylabel(f"Re' antisym ({d[0][2]})", color="C0")
             ax2.set_ylabel(f"Im' antisym ({d[1][2]})", color="C3")
             ax.set_title(f"φ = {phi:g}°   " + ",  ".join(txt) + f" {d[0][2]}", fontsize=9)
-            h1, l1 = ax.get_legend_handles_labels()
-            h2, l2 = ax2.get_legend_handles_labels()
-            ax.legend(h1 + h2, l1 + l2, loc="best", fontsize=8)
-            fig.tight_layout()
+            reim_finish(fig, key, ax, ax2, keep)
         self.prev.draw()
 
     def _on_data(self, *_):
