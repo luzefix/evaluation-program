@@ -1007,3 +1007,15 @@ def test_induction_workflow(window, tmp_path):
     assert not errs, errs
     tab.list_cmp.selectAll()                            # Comparison after the Induction steps
     tab.on_compare()
+
+
+def test_first_open_of_induction_shows_its_own_tabs(tmp_path, window):
+    """Building the R(H) tab on first use must not leave the sidebar on 'R(H)' (with R(T), R(φ) ...)."""
+    from evalprog.gui import app as app_mod
+    w = app_mod.MainWindow()
+    w.sidebar.select("Induction")
+    h = w.harmonics.tabs
+    assert w.sidebar.current_name() == "Induction"
+    assert [h.tabText(i) for i in range(h.count()) if h.isTabVisible(i)] == [
+        "Preview", "Phase", "MR inductance", "Hall − NHE", "Hall AHE + THE", "Comparison"]
+    w.close()

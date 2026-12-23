@@ -203,6 +203,8 @@ class HarmonicsTab(QWidget):
         self.hall_fit, self.induction = self.ind_page.hall_fit, self.ind_page.induction
         for title, w in self.rh_page.wrappers + self.ind_page.wrappers:      # one tab bar: no second row of sub-tabs
             self.tabs.addTab(w, title)
+        # R(H) view: the optional phase comes right after Preview, before Hall and MR
+        self.tabs.tabBar().moveTab(self.tabs.indexOf(self.rh_page.wrappers[1][1]), 1)
         self.tabs.currentChanged.connect(lambda *_: (self.ind_page.on_tab_changed(), self.rh_page.on_tab_changed()))
         self.tabs.addTab(self._compare_page(), "Comparison")
         self.tabs.addTab(self._build_orientation(), "Orientation")
@@ -1531,7 +1533,7 @@ class HarmonicsTab(QWidget):
             self.list_phi.selectAll()
             self.on_rphi(False, quiet=True)
         elif self.rts and not self.sweeps:
-            self.tabs.setCurrentIndex(1)
+            self.tabs.setCurrentWidget(self.list_rt.parentWidget())
             self.on_rt_plot(False)
 
     def on_open_output(self):
