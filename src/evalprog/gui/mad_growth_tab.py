@@ -79,10 +79,14 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         self.ed_title.setPlaceholderText("sample name = title of the entry, e.g. CIO38_STO(001)")
         self.ed_title.returnPressed.connect(self.on_open)
         self.ed_date = QLineEdit(date.today().strftime(DATE_SHOWN))
-        self.ed_date.setMaximumWidth(120)
+        self.ed_date.setFixedSize(170, 40)
+        self.ed_date.setAlignment(Qt.AlignCenter)
         self.ed_date.setPlaceholderText("TTMMJJ")
         self.ed_date.setToolTip("Growth date: 231226, 23.12.26 or 23.12.2026")
         self.ed_date.editingFinished.connect(self._tidy_date)
+        self.ed_date.textChanged.connect(lambda _t: self._mark_date())
+        self.lbl_today = QLabel("")
+        self.lbl_today.setStyleSheet("color: #c77700; font-weight: bold;")
 
         self.cb_substrate = QComboBox()
         self.cb_substrate.setMinimumWidth(260)
@@ -123,7 +127,7 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
 
         form = QFormLayout()
         form.addRow("elabFTW user", self.cb_user)
-        form.addRow("Sample", hbox(self.ed_title, "Date", self.ed_date))
+        form.addRow("Sample", self.ed_title)
         form.addRow("Substrate", hbox(self.cb_substrate))
         buttons = QHBoxLayout()
         for w in (b_open, self.b_copy, b_res):
@@ -137,7 +141,11 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         for b in (b_new, self.b_save):
             b.setMinimumSize(240, 40)
             b.setStyleSheet(MAIN_CSS)
-            main.addWidget(b)
+        day = QLabel("<b>Growth date</b>")
+        for w in (b_new, day, self.ed_date, self.lbl_today, self.b_save):   # the date right before 'Create'
+            main.addWidget(w)
+        main.setSpacing(12)
+        self._mark_date()
         main.addStretch(1)
         lay = QVBoxLayout(self)
         lay.addLayout(form)
@@ -595,6 +603,7 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         self.cb_substrate.setEnabled(new or not title or self.chk_over.isChecked())
         self.chk_over.setEnabled(not new)
         self.ed_date.setEnabled(new)
+        self._mark_date()
         self.b_save.setText("Create entry in the lab book …" if new else "Write changes to the lab book …")
         self.b_save.setEnabled(bool(self.grid))
         self.b_copy.setEnabled(bool(self.grid))
@@ -732,6 +741,17 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         self.lbl.setText(f"{n} field(s) taken over from {html.escape(name)}. Weighed masses, sample and "
                          "substrate number are not copied. Check the values before writing.")
 
+    def _mark_date(self):
+        """A new sample with today's date is pointed out: old growths need their own date."""
+        today = self.eid is None and parse_date(self.ed_date.text()) == date.today()
+        self.lbl_today.setText("today: correct?" if today else "")
+        self.ed_date.setStyleSheet("font-size: 13pt; font-weight: bold; border-radius: 5px; border: 2px solid "
+                                   + ("#e08a00; background: #fff4e0; color: black;" if today else "#2f8ac6;"))
+
+    def _date_text(self) -> str:
+        day = parse_date(self.ed_date.text())
+        return day.strftime(DATE_SHOWN) + (" (today)" if day == date.today() else "")
+
     def _tidy_date(self):
         if day := parse_date(self.ed_date.text()):
             self.ed_date.setText(day.strftime(DATE_SHOWN))
@@ -815,7 +835,8 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                 changes.append(f"Comment: {notes[1]}")
         text = "\n".join("• " + ch for ch in changes) or "(no values, the empty template)"
         if QMessageBox.question(self, "Create entry",
-                                f"Create the lab book entry '{title}' with these values?\n\n{text}\n\n"
+                                f"Create the lab book entry '{title}' with these values?\n\n"
+                                f"GROWTH DATE: {self._date_text()}\n\n{text}\n\n"
                                 "Nothing is subtracted from the stock without asking you next.") \
                 != QMessageBox.Yes:
             return
