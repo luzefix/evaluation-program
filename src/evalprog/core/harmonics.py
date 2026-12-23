@@ -1370,11 +1370,12 @@ def plot_hall(fig: Figure, items: list, unit: str, bmin_T: float, col: str):
     ax1, ax2 = fig.subplots(2, 1, sharex=True)
     bmax = 0.0
     for k, (res, c) in enumerate(items):
-        color = f"C{k % 10}"
         for br, ls in (("down", "-"), ("up", "--")):
+            # one measurement: down and up in two colours; several: one colour each, up dashed
+            color = ({"down": "C0", "up": "C1"}[br]) if len(items) == 1 else f"C{k % 10}"
             m = c[BRANCH] == br
             B = c["B"][m] / OE_PER_T
-            lab = res.path.stem if br == "down" else None
+            lab = f"{res.path.stem} {br}" if len(items) == 1 else (res.path.stem if br == "down" else None)
             ax1.plot(B, c["anti"][m], ls, color=color, lw=1.3, label=lab)
             ax2.plot(B, c["corr"][m], ls, color=color, lw=1.3, label=lab)
         m = c[BRANCH] == "up"

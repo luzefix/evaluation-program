@@ -16,13 +16,13 @@ file of the measurement.
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from evalprog.core import hall_fit as hf
 from evalprog.core import harmonics as hh
 
 from .phase_bar import PhaseBar
-from .reim_plot import reim_axes, reim_finish
+from .reim_plot import plot_branches, reim_axes, reim_finish
 from .widgets import PlotWidget, combo, hbox, show_error, spin
 
 CRITERIA = ["Hall: high-field slope real", "MR: Im Z = 0 around zero field"]
@@ -45,6 +45,10 @@ class PhasePage(QWidget):
         self.sp_cut.setToolTip("Leave out the points above this |µ0H| (e.g. a drift of the lock-in at high field). "
                                "Symmetric in ±H; applies to all later steps of this measurement. 'off' = all points.")
         self.cb_branch = combo(["up", "down"])
+        self.chk_dn, self.chk_up = QCheckBox("down"), QCheckBox("up")
+        for c in (self.chk_dn, self.chk_up):
+            c.setChecked(True)
+            c.setToolTip("Show this sweep in the Hall plot")
         self.cb_branch.setToolTip("Branch used for the Hall criterion")
         self.btn_apply = QPushButton("Apply phase")
         self.btn_apply.setToolTip("Store this φ in the analysed file of the measurement. Only then it is "
@@ -54,7 +58,7 @@ class PhasePage(QWidget):
         self.plot = PlotWidget()
         v = QVBoxLayout(self)
         v.addWidget(self.bar)
-        v.addWidget(hbox("Criterion", self.cb_crit, "H₀", self.sp_h0, "Branch (Hall)", self.cb_branch,
+        v.addWidget(hbox("Criterion", self.cb_crit, "H₀", self.sp_h0, "Show", self.chk_dn, self.chk_up, "Branch for Auto φ / step", self.cb_branch,
                          "Cut |µ0H| >", self.sp_cut,
                          self.btn_apply, self.lb_state))
         v.addWidget(self.plot, 1)
@@ -66,6 +70,8 @@ class PhasePage(QWidget):
             w.currentIndexChanged.connect(self.redraw)
         self.sp_h0.valueChanged.connect(self.redraw)
         self.sp_cut.valueChanged.connect(self._on_cut)
+        for c in (self.chk_dn, self.chk_up):
+            c.toggled.connect(self.redraw)
 
     # ------------------------------------------------------------ selection
     def res(self):
@@ -265,24 +271,14 @@ class PhasePage(QWidget):
         if pr is None:
             raise ValueError("Hall criterion needs a signal with antisymmetrised Re/Im partner.")
         br = self.cb_branch.currentText()
-        d = [hf.branch_data(res, c, br, "rho", False, phi) for c in pr]
-        txt = []
+        show = {n for n, c in (("down", self.chk_dn), ("up", self.chk_up)) if c.isChecked()}
         with hh.MPL_LOCK:
-            key = (str(res.path), "hall", br)
+            key = (str(res.path), "hall")
             ax, ax2, keep = reim_axes(fig, key)
-            for (H, y, unit), col_, nm, axx in zip(d, ("C0", "C3"), ("Re'", "Im'"), (ax, ax2)):
-                axx.plot(H, y, ".", ms=2.5, color=col_)
-                st = hf.sat_step(H, y)
-                if st is not None:
-                    A, (ap, bp, am, bm) = st
-                    lim = 0.6 * np.nanmax(np.abs(H))
-                    hp, hm = np.linspace(lim, np.nanmax(H), 2), np.linspace(np.nanmin(H), -lim, 2)
-                    axx.plot(hp, ap * hp + bp, "-", color=col_, lw=0.8)
-                    axx.plot(hm, am * hm + bm, "-", color=col_, lw=0.8)
-                    txt.append(f"{nm} step {A:.4g}")
+            txt, unit = plot_branches(res, pr, "rho", False, phi, show, br, (ax, ax2))
             ax2.set_xlabel("µ0H (T)")
-            ax.set_ylabel(f"Re' antisym ({d[0][2]})", color="C0")
-            ax2.set_ylabel(f"Im' antisym ({d[1][2]})", color="C3")
+            ax.set_ylabel(f"Re' antisym ({unit})")
+            ax2.set_ylabel(f"Im' antisym ({unit})")
             ax.set_title(f"{res.path.stem}  φ = {phi:g}°   " + ",  ".join(txt), fontsize=9)
             reim_finish(fig, key, ax, ax2, keep)
         try:

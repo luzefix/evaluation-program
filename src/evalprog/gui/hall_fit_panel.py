@@ -13,14 +13,14 @@ from __future__ import annotations
 import numpy as np
 from matplotlib.widgets import SpanSelector
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QLineEdit, QMessageBox, QPushButton, QSplitter, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QLineEdit, QMessageBox, QPushButton, QSplitter, QToolButton, QVBoxLayout, QWidget
 
 from evalprog.core import hall_fit as hf
 from evalprog.core import harmonics as hh
 from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Result
 
-from .reim_plot import reim_axes, reim_finish
+from .reim_plot import BRANCH_COLORS, plot_branches, reim_axes, reim_finish
 from .widgets import PlotWidget, ResultsTable, combo, hbox, ispin, show_error, spin
 
 TABLE_COLS = ["stage", "n ch", "excluded [T]", "N", "RMS", "AIC", "BIC", "AICc", "cond", "warnings"]
@@ -41,6 +41,11 @@ class HallFitPanel(QWidget):
     def _build(self):
         self.cb_sweep, self.cb_sig = self.bar.cb_sweep, self.bar.cb_sig      # shared selection
         self.cb_branch = combo(["up", "down"])
+        self.chk_dn, self.chk_up = QCheckBox("down"), QCheckBox("up")
+        for c in (self.chk_dn, self.chk_up):
+            c.setChecked(True)
+            c.setToolTip("Show this sweep in the plots (the fit uses the branch chosen under 'Branch')")
+            c.toggled.connect(self._show_toggled)
         self.cb_q = combo(hh.HALL_QUANT.values(), hh.HALL_QUANT["rho"])
         self.cb_nhe = combo(self.NHE_MODES, self.NHE_MODES[0])
         self.cb_nhe.setToolTip("Antisymmetrised signal as it is (R0·H is fitted), or with the normal Hall "
@@ -102,7 +107,7 @@ class HallFitPanel(QWidget):
         info.clicked.connect(lambda: QMessageBox.information(self, "Hall fit", tip))
 
         v = QVBoxLayout(self)
-        v.addWidget(hbox("Branch", self.cb_branch, "Quantity", self.cb_q, "Data", self.cb_nhe))
+        v.addWidget(hbox("Show", self.chk_dn, self.chk_up, "Branch (fit)", self.cb_branch, "Quantity", self.cb_q, "Data", self.cb_nhe))
         v.addWidget(hbox("Channels", self.sp_n, "Excluded", self.ed_win, self.btn_pick, b_clrwin))
         v.addWidget(hbox("tight", self.sp_tight, "Bounds", self.ed_bounds, "Starts", self.sp_starts,
                          "Seed", self.sp_seed))
@@ -166,28 +171,15 @@ class HallFitPanel(QWidget):
             return
         q = next(k for k, v in hh.HALL_QUANT.items() if v == self.cb_q.currentText())
         phi, br = self._phi(), self.cb_branch.currentText()
-        try:
-            d = [hf.branch_data(res, c, br, q, False, phi) for c in pr]
-        except ValueError:
-            return
-        txt = []
+        show = {n for n, c in (("down", self.chk_dn), ("up", self.chk_up)) if c.isChecked()}
         with hh.MPL_LOCK:
-            key = (str(res.path), br, q)
+            key = (str(res.path), q)
             ax, ax2, keep = reim_axes(fig, key)
-            for (H, y, unit), c, col, nm, axx in zip(d, pr, ("C0", "C3"), ("Re'", "Im'"), (ax, ax2)):
-                axx.plot(H, y, ".", ms=2.5, color=col)
-                st = hf.sat_step(H, y)
-                if st is not None:
-                    A, (ap, bp, am, bm) = st
-                    lim = 0.6 * np.nanmax(np.abs(H))
-                    hp, hm = np.linspace(lim, np.nanmax(H), 2), np.linspace(np.nanmin(H), -lim, 2)
-                    axx.plot(hp, ap * hp + bp, "-", color=col, lw=0.8)
-                    axx.plot(hm, am * hm + bm, "-", color=col, lw=0.8)
-                    txt.append(f"{nm} step {A:.4g}")
+            txt, unit = plot_branches(res, pr, q, False, phi, show, br, (ax, ax2))
             ax2.set_xlabel("µ0H (T)")
-            ax.set_ylabel(f"Re' antisym ({d[0][2]})", color="C0")
-            ax2.set_ylabel(f"Im' antisym ({d[1][2]})", color="C3")
-            ax.set_title(f"φ = {phi:g}°   " + ",  ".join(txt) + f" {d[0][2]}", fontsize=9)
+            ax.set_ylabel(f"Re' antisym ({unit})")
+            ax2.set_ylabel(f"Im' antisym ({unit})")
+            ax.set_title(f"φ = {phi:g}°   " + ",  ".join(txt) + f" {unit}", fontsize=9)
             reim_finish(fig, key, ax, ax2, keep)
         self.prev.draw()
 
@@ -279,11 +271,30 @@ class HallFitPanel(QWidget):
         with hh.MPL_LOCK:
             ax = hf.plot_fit(fig, run["H"], run["y"], f, run["unit"], title, run["stages"],
                              windows=windows)
+            self._add_other_branch(ax, res)
         self._span = None
         if self.btn_pick.isChecked():
             self._span = SpanSelector(ax, self._on_span, "horizontal", useblit=True, interactive=False,
                                       props=dict(alpha=0.2, facecolor="tab:orange"))
         self.plot.draw()
+
+    def _show_toggled(self, *_):
+        self.redraw_preview()
+        self.redraw()
+
+    def _add_other_branch(self, ax, res):
+        """The sweep that is not being fitted, for comparison (same signal, quantity and φ)."""
+        br = self.cb_branch.currentText()
+        other = "down" if br == "up" else "up"
+        if not (self.chk_dn if other == "down" else self.chk_up).isChecked():
+            return
+        key = self._key(res)
+        try:
+            H, y, _u = hf.branch_data(res, key[1], other, key[3], key[4], key[5])
+        except ValueError:
+            return
+        ax.plot(H, y, ".", ms=2, color=BRANCH_COLORS[other], alpha=0.5, label=f"{other} sweep (not fitted)", zorder=1)
+        ax.legend(fontsize=8)
 
     def _on_span(self, lo, hi):
         if abs(hi - lo) <= 0:
