@@ -20,6 +20,7 @@ from evalprog.core import harmonics as hh
 from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Result
 
+from .common import run_async
 from .reim_plot import BRANCH_COLORS, plot_branches, reim_axes, reim_finish
 from .widgets import PlotWidget, ResultsTable, combo, hbox, ispin, show_error, spin
 
@@ -92,6 +93,7 @@ class HallFitPanel(QWidget):
         b_seq = QPushButton("Fit 1, 2, 3 channels")
         b_seq.setToolTip("Three stages in sequence with the same window (warm start).")
         b_seq.clicked.connect(self.on_sequence)
+        self._fit_buttons = [b_stage, b_seq]
         b_reset = QPushButton("Reset stages")
         b_reset.clicked.connect(self.on_reset)
         b_save = QPushButton("Save CSV + PNG")
@@ -315,7 +317,8 @@ class HallFitPanel(QWidget):
         self.redraw()
 
     # ------------------------------------------------------------ fitting
-    def _fit(self, n_list):
+    def _fit(self, n_list, wait=False):
+        """Fit stages with ``n_list`` channels, in the background unless ``wait``."""
         try:
             res, run = self._current()
             if run is None:
@@ -326,18 +329,42 @@ class HallFitPanel(QWidget):
             show_error(self, "Hall fit", e)
             return
         H, y = run["H"], run["y"]
-        for n in n_list:
-            prev = run["stages"][-1].p if run["stages"] else None
-            try:
-                f = hf.fit_branch(H, y, hf.make_mask(H, windows), n, self.sp_starts.value(),
-                                  self.sp_seed.value(), p_init=prev,
-                                  tight=self.sp_tight.value() if prev is not None else 0.0, bounds=bounds)
-            except ValueError as e:
-                show_error(self, "Hall fit", e)
-                break
-            f.exclude = list(windows)
+        starts, seed, tight = self.sp_starts.value(), self.sp_seed.value(), self.sp_tight.value()
+        key, before = self._key(res), list(run["stages"])
+
+        def fit_stages():
+            out, prev = [], before[-1].p if before else None
+            for n in n_list:
+                try:
+                    f = hf.fit_branch(H, y, hf.make_mask(H, windows), n, starts, seed, p_init=prev,
+                                      tight=tight if prev is not None else 0.0, bounds=bounds)
+                except ValueError as e:
+                    return out, e
+                f.exclude = list(windows)
+                out.append(f)
+                prev = f.p
+            return out, None
+
+        def done(result):
+            # data or φ changed, stages reset: the fit belongs to something that is gone
+            cur_res, cur = self._current(create=False)
+            if cur is None or cur_res is not res or self._key(res) != key or not np.array_equal(cur["y"], y, equal_nan=True) \
+                    or [id(s) for s in cur["stages"]] != [id(s) for s in before]:
+                self.tab.log("Hall fit discarded: sweep, signal or φ was changed meanwhile.")
+                return
+            self._stages_done(res, cur, *result)
+
+        if wait:
+            done(fit_stages())
+        else:
+            run_async(self, fit_stages, done, buttons=self._fit_buttons)
+
+    def _stages_done(self, res, run, stages, error):
+        for f in stages:
             run["stages"].append(f)
             self._log_stage(res, run, f)
+        if error is not None:
+            show_error(self, "Hall fit", error)
         if not hf.comparable(run["stages"]):
             self.tab.log("  NOTE: stages use different fit ranges → AIC/BIC/RMS not comparable between them.")
         self._fill_table()

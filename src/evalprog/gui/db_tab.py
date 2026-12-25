@@ -451,6 +451,8 @@ class PushWorker(QObject):
         db = None
         reports, err = [], ""
         try:
+            from evalprog.core.export import wait_exports
+            wait_exports()                # figures still being written belong to the pushed files
             db = self.opener()            # own connection: sqlite objects are per thread
             t = push.FolderTransport(self.root)
             write_loc = str(_settings().value("archive_write_location", "true")).lower() == "true"
@@ -727,6 +729,8 @@ class DatabaseTab(QWidget):
         df = self.full
         if df.empty:
             return df
+        df = df.copy(deep=False)
+        df.attrs = {}          # pandas copies attrs with every selection; the groups stay in self.full.attrs
         if not self.per_sample_mode():
             df = df[df["id"].notna()]               # rows of samples without measurements
             if self.only_sample:

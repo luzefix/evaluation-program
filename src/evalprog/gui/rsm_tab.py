@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from evalprog import errlog
 
+import copy
 from pathlib import Path
 
 import matplotlib.tri as mtri
@@ -25,7 +26,7 @@ from evalprog.db.store import Curve, Measurement, Result
 from evalprog.core.export import MAP_SIZE, now, save_canvas, write_frame
 
 from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced,
-                     output_dir, pair, remember, tab_page)
+                     output_dir, pair, remember, run_async, tab_page)
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
                       open_files, scroll_panel, show_error, spin)
@@ -439,14 +440,32 @@ class RSMTab(QWidget):
                 qx, qz = self.rsm.q()
                 x1, x2, z1, z2 = self.roi
                 m = (qx >= x1) & (qx <= x2) & (qz >= z1) & (qz <= z2)
-                self.rsm.d_two_theta = self.rsm.d_omega = 0.0
-                qx0, qz0 = self.rsm.q()
+                raw = copy.copy(self.rsm)
+                raw.d_two_theta = raw.d_omega = 0.0
+                qx0, qz0 = raw.q()
                 roi = (qx0[m].min(), qx0[m].max(), qz0[m].min(), qz0[m].max())
-            self.offset = ra.correct_offset(self.rsm, self.substrate(), self._hkl_sub(), self.direction(),
-                                            roi=roi, **self._fit_kw())
+            rsm, args, kw = self.rsm, (self.substrate(), self._hkl_sub(), self.direction()), self._fit_kw()
         except Exception as exc:
             show_error(self, "Offset correction failed", exc)
             return
+        work = copy.copy(rsm)            # the fit moves the offsets of its map: not those on screen
+        before = (rsm.d_two_theta, rsm.d_omega)
+
+        def fit_offset():
+            return ra.correct_offset(work, *args, roi=roi, **kw)
+
+        def done(offset):
+            if self.rsm is not rsm or (rsm.d_two_theta, rsm.d_omega) != before:
+                self.log("Offset correction discarded: another map or correction was chosen meanwhile.")
+                return
+            rsm.d_two_theta, rsm.d_omega = offset.d_two_theta, offset.d_omega
+            self.offset = offset
+            self._offset_done()
+
+        if run_async(self, fit_offset, done, buttons=[self.btn_offset, self.btn_offset_roi]):
+            self.lbl_offset.setText("Fitting the substrate peak …")
+
+    def _offset_done(self):
         pk = self.offset.peak
         self.lbl_offset.setText(
             f"Δ2θ = {self.offset.d_two_theta:+.4f}°, Δω = {self.offset.d_omega:+.4f}°<br>"

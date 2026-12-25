@@ -533,6 +533,19 @@ def usage(db, stock: list[StockItem], aliases: dict | None = None,
     out: dict[int, list[Use]] = {}
     con = db.con
     samples = {r["id"]: dict(r) for r in con.execute("SELECT id, name, substrate, orientation FROM samples")}
+    chems: dict[str, StockItem | None] = {}       # the same few names come up in every growth
+    subs: dict[tuple, StockItem | None] = {}
+
+    def chemical(name):
+        if name not in chems:
+            chems[name] = match_chemical(name, stock)
+        return chems[name]
+
+    def substrate(*texts):
+        if texts not in subs:
+            subs[texts] = match_substrate(list(texts), stock)
+        return subs[texts]
+
     params: dict[int, dict] = {}
     for r in con.execute("SELECT sample_id, key, value, num FROM sample_params"):
         params.setdefault(r["sample_id"], {})[r["key"]] = (r["value"], r["num"])
@@ -546,7 +559,7 @@ def usage(db, stock: list[StockItem], aliases: dict | None = None,
             if not m or not val:
                 continue
             mass = p.get(key + " m", (None, None))[1]
-            chem = by_id.get(aliases.get(alias_key("chem", str(val)))) or match_chemical(str(val), stock)
+            chem = by_id.get(aliases.get(alias_key("chem", str(val)))) or chemical(str(val))
             if chem is not None:
                 out.setdefault(chem.id, []).append(Use(s["name"], date, float(mass or 0.0), key))
             elif missing is not None and counts(Use(s["name"], date, 0.0, key)):
@@ -557,9 +570,9 @@ def usage(db, stock: list[StockItem], aliases: dict | None = None,
             txt = sub_txt or " ".join(x for x in (s["substrate"], s["orientation"]) if x)
             sub = by_id.get(aliases.get(alias_key("sub", txt))) if txt else None
             if sub is None and sub_txt:
-                sub = match_substrate([sub_txt], stock)
+                sub = substrate(sub_txt)
             if sub is None:
-                sub = match_substrate([s["substrate"] or "", s["orientation"] or ""], stock) \
+                sub = substrate(s["substrate"] or "", s["orientation"] or "") \
                     if s["substrate"] else None
             if sub is not None:
                 out.setdefault(sub.id, []).append(Use(s["name"], date, 1.0, "substrate"))

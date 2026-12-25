@@ -46,7 +46,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import ScalarFormatter
 
 from .export import (MAX_PATH_LEN, MPL_LOCK, ORIGIN_NOTE, _clean, fit_path, img_dir, now, out_dir,  # noqa: F401
-                     safe_name, save_figure, split_unit, stamp, write_origin)
+                     safe_name, save_figure, save_figure_later, split_unit, stamp, write_origin)
 
 # colour maps, line styles, legend and right axis: shared with all tabs (core/plotstyle.py)
 from . import plotstyle as ps
@@ -254,6 +254,7 @@ class Settings:
     make_plots: bool = True
     write_files: bool = True
     dpi: int = 200
+    plots_later: bool = False       # write the figures in a background thread (GUI)
     orientation: "Orientation | None" = None    # crystal axes along j and H (this file)
     # lock-in program files: chosen conversion per lock-in {serial: "xx" (MR) | "xy" (Hall) | "skip"};
     # lock-ins not listed use the role from the file, else ``geometry``
@@ -1875,12 +1876,14 @@ def process_sweep(path: Path, df: pd.DataFrame, header: dict, s: Settings, log=p
                      field_columns(loop[FIELD_COL]) + df_columns(loop, tag))
         if s.make_plots:
             plotdir = img_dir(path)
+            save, data = (save_figure_later, loop.copy()) if s.plots_later else (save_figure, loop)
             for c in cols:
-                save_figure(plotdir / f"{path.stem}_{safe_name(c)}_sym_antisym.png", s.dpi,
-                            plot_sym_antisym, loop, c, "°" if c in PHI_COLS else unit, f"{path.stem}   ({tag})"
+                save(plotdir / f"{path.stem}_{safe_name(c)}_sym_antisym.png", s.dpi,
+                            plot_sym_antisym, data, c, "°" if c in PHI_COLS else unit, f"{path.stem}   ({tag})"
                             + (f"\nfilter delay corrected: {meta['Filter delay corrected']}"
                                if meta.get("Filter delay corrected") else ""))
-            log(f"  {len(cols)} plots saved in output/figures/{plotdir.name}/")
+            log(f"  {len(cols)} plots {'are being written to' if s.plots_later else 'saved in'} "
+                f"output/figures/{plotdir.name}/")
 
     keep = [FIELD_COL] + cols + [c for c in down.columns if " sem [" in c]
     return FileResult(

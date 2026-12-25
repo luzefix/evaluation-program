@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QPushButton, QSpi
 
 from evalprog.core.rt import fits as rf
 
+from .common import run_async
 from .widgets import PlotWidget, ResultsTable, combo, group, hbox, info_label, save_file, show_error, spin
 
 MODEL_KEYS = list(rf.MODELS)
@@ -234,10 +235,14 @@ class RTFitStudio(QDialog):
         T, _ = self.fit_data()
         return self.sp_t1.value() or float(np.nanmax(T))
 
-    def _meta(self, r, name):
-        r.meta = {"label": f"{rf.MODELS[r.model][1]} {r.t_min:.4g}–{r.t_max:.4g} K", "curve": self.label,
-                  "quantity": self.tab.cb_qty.currentText(), "branch": self.tab.cb_branch.currentText(),
-                  "source": name}
+    def _meta_of(self, name) -> dict:
+        return {"curve": self.label, "quantity": self.tab.cb_qty.currentText(),
+                "branch": self.tab.cb_branch.currentText(), "source": name, "key": getattr(self, "key", None)}
+
+    def _meta(self, r, meta):
+        meta = self._meta_of(meta) if isinstance(meta, str) else meta
+        r.meta = {"label": f"{rf.MODELS[r.model][1]} {r.t_min:.4g}–{r.t_max:.4g} K",
+                  **{k: v for k, v in meta.items() if k != "key"}}
 
     def on_single(self):
         try:
@@ -252,14 +257,7 @@ class RTFitStudio(QDialog):
         self._refresh(select=len(self.series) - 1)
 
     def on_series(self):
-        from PySide6.QtGui import QGuiApplication
-        QGuiApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            self._do_series()
-        finally:
-            QGuiApplication.restoreOverrideCursor()
-
-    def _do_series(self):
+        """Fits all windows in the background (a series can take a minute)."""
         try:
             T, y = self.fit_data()
             wins = rf.series_windows(self._start(), self._stop(), self.sp_width.value(), self.sp_step.value(),
@@ -267,12 +265,24 @@ class RTFitStudio(QDialog):
                                      self.sp_sfac.value(), self.sp_wfac.value(), self.sp_wadd.value())
             if not wins:
                 raise ValueError("no window fits between start and stop – reduce width or step")
-            res, bad = rf.fit_series(T, y, self.model(), wins, self._n(), self.unit)
         except Exception as exc:
             show_error(self, "Fit series", exc)
             return
+        T, y, model, n, unit = np.array(T), np.array(y), self.model(), self._n(), self.unit
+        meta = self._meta_of("series")            # curve and settings of this moment
+
+        def fit_series():
+            return rf.fit_series(T, y, model, wins, n, unit)
+
+        if run_async(self, fit_series, lambda out: self._series_done(*out, meta), buttons=[self.b_series]):
+            self.lbl.setText(f"Fitting {len(wins)} windows …")
+
+    def _series_done(self, res, bad, meta):
+        if meta["curve"] != self.label or meta["key"] != getattr(self, "key", None):
+            self.lbl.setText("Fit series discarded: another curve was chosen meanwhile.")
+            return
         for r in res:
-            self._meta(r, "series")
+            self._meta(r, meta)
         self.series = [r for r in self.series if r.meta.get("source") != "series"] + res
         self._refresh()
         self.tab.db.auto()

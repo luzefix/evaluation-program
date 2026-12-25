@@ -8,6 +8,7 @@ code change. A new sample becomes an entry from the template; only entered cells
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 from datetime import date
@@ -22,6 +23,7 @@ from evalprog.db import growth_import as G
 from evalprog.db import labbook_config as lcfg
 from evalprog.db import precursors as P
 from evalprog.db import resources as R
+from evalprog.materials import USER_DIR
 
 from . import growth_booking
 from .pictures import Picture
@@ -39,6 +41,27 @@ MAIN_CSS = ("QPushButton { background: #2f8ac6; color: white; border: none; bord
             " font-size: 11pt; padding: 6px 18px; } QPushButton:hover { background: #2678ae; }"
             " QPushButton:disabled { background: #b7c4cd; color: #eef2f5; }")
 NEEDED_CSS = "border: 1px solid #d99a00; border-radius: 3px; padding: 2px;"
+
+
+FILM_CACHE = USER_DIR / "mad_films_cache.json"
+FILM_CACHE_VERSION = 1        # raise it when _film_row reads entries differently
+
+
+def _read_film_cache(source: str) -> dict:
+    """{entry id: {modified_at, row}} of the last film list from the lab book at ``source``."""
+    try:
+        d = json.loads(FILM_CACHE.read_text(encoding="utf-8"))
+        return d["films"] if (d["version"], d["source"]) == (FILM_CACHE_VERSION, source) else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _write_film_cache(source: str, films: dict):
+    try:
+        FILM_CACHE.write_text(json.dumps({"version": FILM_CACHE_VERSION, "source": source, "films": films},
+                                         ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass                  # only slower next time
 
 
 def parse_date(text: str) -> date | None:
@@ -202,24 +225,37 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         return box
 
     def read_films(self, client) -> list[dict]:
-        """Thin-film entries of the lab book, newest first."""
-        out = []
-        for e in client.entities("experiments"):
-            if not lcfg.is_thin_film(e.get("category_title")):
-                continue
-            body = e.get("body") or client._get(f"experiments/{int(e['id'])}").get("body") or ""
-            params = elab.parse_body(body)[0]
-            precs = []
-            for k, v in params.items():
-                if re.fullmatch(r"(L\d |cap )?Prec\d+", k):
-                    mass = params.get(k + " m")
-                    precs.append(f"{v} {_num_text(mass)} mg" if mass is not None else f"{v} (no mass)")
-            out.append({"id": int(e["id"]), "sample": elab._clean(e.get("title") or ""),
-                        "date": str(e.get("date") or "")[:10],
-                        "material": " / ".join(str(params[k]) for k in ("Material", "L2 Material", "L3 Material",
-                                                                        "cap Material") if params.get(k)),
-                        "substrate": P.substrate_of(body)[1], "precursors": ", ".join(precs)})
-        return sorted(out, key=lambda f: (f["date"], f["id"]), reverse=True)
+        """Thin-film entries of the lab book, newest first. Only entries that changed since the last
+        time are read in full (``FILM_CACHE``), several at once."""
+        from concurrent.futures import ThreadPoolExecutor
+        films = [e for e in client.entities("experiments") if lcfg.is_thin_film(e.get("category_title"))]
+        source = str((getattr(client, "cfg", None) or {}).get("url") or "")
+        old = _read_film_cache(source)
+        new = [e for e in films if not e.get("modified_at") or
+               old.get(str(e["id"]), {}).get("modified_at") != e["modified_at"]]
+        with ThreadPoolExecutor(4) as pool:
+            rows = dict(zip((str(e["id"]) for e in new), pool.map(lambda e: self._film_row(client, e), new)))
+        keep = {str(e["id"]): {"modified_at": e.get("modified_at"),
+                               "row": rows.get(str(e["id"])) or old[str(e["id"])]["row"]} for e in films}
+        if source and (new or len(keep) != len(old)):
+            _write_film_cache(source, keep)
+        return sorted((k["row"] for k in keep.values()), key=lambda f: (f["date"], f["id"]), reverse=True)
+
+    @staticmethod
+    def _film_row(client, e: dict) -> dict:
+        """One line of the film list (reads the entry if the list came without its text)."""
+        body = e.get("body") or client._get(f"experiments/{int(e['id'])}").get("body") or ""
+        params = elab.parse_body(body)[0]
+        precs = []
+        for k, v in params.items():
+            if re.fullmatch(r"(L\d |cap )?Prec\d+", k):
+                mass = params.get(k + " m")
+                precs.append(f"{v} {_num_text(mass)} mg" if mass is not None else f"{v} (no mass)")
+        return {"id": int(e["id"]), "sample": elab._clean(e.get("title") or ""),
+                "date": str(e.get("date") or "")[:10],
+                "material": " / ".join(str(params[k]) for k in ("Material", "L2 Material", "L3 Material",
+                                                                "cap Material") if params.get(k)),
+                "substrate": P.substrate_of(body)[1], "precursors": ", ".join(precs)}
 
     def load_films(self):
         """Read the list in the background."""

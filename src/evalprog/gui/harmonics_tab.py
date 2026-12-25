@@ -1554,7 +1554,7 @@ class HarmonicsTab(QWidget):
                 self.log(f"[{i}/{len(self.files)}] {path.name}")
                 try:
                     o = self.orient.get(path)
-                    sp = replace(s, orientation=o if o and not o.is_empty() else None,
+                    sp = replace(s, plots_later=True, orientation=o if o and not o.is_empty() else None,
                                  device_geometry=self.zi_geo.get(path))
                     for res in hh.process_path(path, sp, self.log):
                         res.used = sp           # settings of this evaluation (analysis steps)
@@ -1577,6 +1577,7 @@ class HarmonicsTab(QWidget):
             self.progress.setValue(len(self.files))
             self.btn_run.setEnabled(True)
         self.log(f"=== Done: {ok}/{len(self.files)} files evaluated ===")
+        self._watch_exports()
         self.refresh_lists()
         self.db.auto()
         if self.rphis and not self.sweeps and not self.rts:
@@ -1586,6 +1587,26 @@ class HarmonicsTab(QWidget):
         elif self.rts and not self.sweeps:
             self.tabs.setCurrentWidget(self.list_rt.parentWidget())
             self.on_rt_plot(False)
+
+    def _watch_exports(self):
+        """The figures are written in the background: say when they are done, or what failed."""
+        from evalprog.core import export
+        if getattr(self, "_export_timer", None) is None:
+            self._export_timer = QTimer(self)
+            self._export_timer.setInterval(500)
+            self._export_timer.timeout.connect(self._watch_exports)
+            self._exported = 0
+        n, bad, waiting = export.finished_exports()
+        self._exported += n
+        for p, exc in bad:
+            self.log(f"  ✗ figure {p.name} not saved: {exc}")
+        if waiting:
+            self._export_timer.start()
+            return
+        self._export_timer.stop()
+        if self._exported:
+            self.log(f"  ✓ {self._exported} figures saved in output/figures/")
+        self._exported = 0
 
     def on_open_output(self):
         r = self._sweep_by_label(self.cb_prev_file.currentText())

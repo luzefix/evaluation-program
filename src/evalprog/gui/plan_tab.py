@@ -19,6 +19,7 @@ from evalprog.db import elab, elab_users, messplan
 from evalprog.db import messplan_schema as schema
 from evalprog.db.messplan_schema import Task
 
+from .common import run_async
 from .widgets import combo, group, info_label, settings, show_error
 
 FILM_SCOPES = ["thin films: mine", "thin films: my group", "thin films: all", "thin films: none"]
@@ -487,8 +488,8 @@ class PlanTab(QWidget):
         top.addWidget(b)
         self.cb_scope = combo(FILM_SCOPES, settings().value("plan/scope", FILM_SCOPES[1]))
         top.addWidget(self.cb_scope)
-        b = QPushButton("Load from elabFTW")
-        b.clicked.connect(lambda: self.on_load())
+        b = self.b_load = QPushButton("Load from elabFTW")
+        b.clicked.connect(lambda: self.on_load(wait=False))
         top.addWidget(b)
         b = QPushButton("Checklist settings …")
         b.clicked.connect(self.on_settings)
@@ -691,7 +692,7 @@ class PlanTab(QWidget):
                           + (f" (now {cur['kind'][:-1]} {cur['id']})" if cur else ""), cands)
         if ref is not None:
             self.users.set_library(user, ref)
-            self.on_load()
+            self.on_load(wait=False)
 
     def on_settings(self):
         if self.planner is None:
@@ -706,47 +707,116 @@ class PlanTab(QWidget):
 
     def auto_reload(self):
         if self.planner is not None and not self.dirty():
-            self.on_load(quiet=True)
+            self.on_load(quiet=True, wait=False)
 
-    def on_load(self, quiet=False):
+    def on_load(self, quiet=False, wait=True):
+        """Read the plans. ``wait=False``: in the background, the window stays usable; plans that
+        were changed meanwhile are kept (the result is dropped)."""
         if not quiet and self.dirty() and QMessageBox.question(
                 self, "Planer", "Unsaved changes are discarded. Load anyway?") != QMessageBox.Yes:
             return
         scope = self.cb_scope.currentText()
         settings().setValue("plan/scope", scope)
-        notes = []
-        try:
-            user, client = self._client()
-            lib = self.users.library(user)
-            with _Wait():
-                planner = messplan.Planner(client)
-                me = planner.me()
-                planner.users()
-                samples = planner.library_samples(lib) if lib else []
-                if scope != FILM_SCOPES[3]:
-                    # new samples of the group get their standard checklist first
-                    new = messplan.auto_checklists(planner, planner.film_samples("group"), notes.append)
-                    if new:
-                        notes.insert(0, "checklist created: " + ", ".join(new))
-                    samples += planner.film_samples({FILM_SCOPES[0]: "mine", FILM_SCOPES[1]: "group",
-                                                     FILM_SCOPES[2]: "all"}[scope])
-                for s in samples:                  # plan entries referenced from the library
-                    planner.target(s.target)
-                g = planner.group_sample()
-                if g is not None:
-                    samples.insert(0, g)
-        except Exception as exc:
+
+        def failed(exc):
             if quiet:
                 self.lbl.setText(f"elabFTW: {exc}")
             else:
                 show_error(self, "elabFTW", exc)
+
+        cur = (self.cur.source, self.cur.probe) if self.cur else None
+        try:
+            user, client = self._client()
+            lib = self.users.library(user)
+            if wait or (not quiet and self.dirty()):       # dirty: the user agreed to discard the changes
+                with _Wait():
+                    self._loaded(user, lib, self._read_plans(client, lib, scope, cur))
+                return
+        except Exception as exc:
+            failed(exc)
             return
-        self.planner = planner
+        before = self._plan_state()
+
+        def load_plans():
+            try:
+                return self._read_plans(client, lib, scope, cur), None
+            except Exception as exc:
+                return None, exc
+
+        def done(out):
+            res, exc = out
+            if exc is not None:
+                failed(exc)
+            elif self._plan_changed(before):
+                if not quiet:
+                    self.lbl.setText("Not reloaded: a plan was changed or saved while loading. Load again.")
+            else:
+                self._loaded(user, lib, res)
+
+        if run_async(self, load_plans, done, buttons=[self.b_load], busy_cursor=not quiet) and not quiet:
+            self.lbl.setText("Reading elabFTW …")
+
+    def _plan_state(self) -> tuple:
+        """Planner and the metadata objects of its entries; every read, edit and save replaces them."""
+        p = self.planner
+        return p, {k: (t.base, t.local) for k, t in p.targets.items()} if p is not None else {}
+
+    def _plan_changed(self, before: tuple) -> bool:
+        planner, old = before
+        if self.planner is not planner:
+            return True
+        now = self._plan_state()[1]
+        return self.dirty() or any(k in old and (b is not old[k][0] or loc is not old[k][1])
+                                   for k, (b, loc) in now.items()) or any(k not in old for k in now)
+
+    @staticmethod
+    def _read_plans(client, lib, scope: str, cur) -> dict:
+        """Everything the tab shows, read from elabFTW (no widgets: runs in a background thread).
+        ``cur``: (source, probe) of the selected sample, its linked entries are read as well."""
+        notes = []
+        planner = messplan.Planner(client)
+        me = planner.me()
+        planner.users()
+        samples = planner.library_samples(lib) if lib else []
+        if scope != FILM_SCOPES[3]:
+            # one pass over the lab book for all scopes
+            known = set(planner.targets)       # entries the library refers to
+            films = planner.film_samples("all")
+            mine, group = {planner.userid()}, planner.group_ids()
+            # new samples of the group get their standard checklist first
+            new = messplan.auto_checklists(planner, [s for s in films if s.owner_id in group], notes.append)
+            if new:
+                notes.insert(0, "checklist created: " + ", ".join(new))
+            ids = {FILM_SCOPES[0]: mine, FILM_SCOPES[1]: group}.get(scope)
+            films_shown = films if ids is None else [s for s in films if s.owner_id in ids]
+            keep = known | {s.target for s in films_shown} | {s.target for s in films if s.owner_id in group}
+            for s in films:                    # entries of others are not part of this view
+                if s.target not in keep:
+                    planner.targets.pop(s.target, None)
+            samples += films_shown
+        for s in samples:                      # plan entries referenced from the library
+            planner.target(s.target)
+        g = planner.group_sample()
+        if g is not None:
+            samples.insert(0, g)
+        measured = {}
+        sel = next((s for s in samples if (s.source, s.probe) == cur), samples[0] if samples else None)
+        if sel is not None and sel.source != "group":
+            try:
+                measured[(sel.source, sel.probe)] = planner.measured(sel, sel.tasks(planner.target(sel.target)))
+            except Exception:                  # read again (with a message) when it is shown
+                pass
+        return {"planner": planner, "me": me, "samples": samples, "notes": notes, "measured": measured}
+
+    def _loaded(self, user, lib, res: dict):
+        """Show what :meth:`_read_plans` has read."""
+        samples, notes, me = res["samples"], res["notes"], res["me"]
+        self.planner = res["planner"]
         self.users.last = user
         cur = (self.cur.source, self.cur.probe) if self.cur else None
         self.samples = samples
         self.cur = next((s for s in samples if (s.source, s.probe) == cur), None)
-        self._measured.clear()
+        self._measured = dict(res["measured"])
         self._fill_user_filter()
         self._fill_proj_filter()
         if not lib:

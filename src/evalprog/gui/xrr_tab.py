@@ -12,9 +12,9 @@ from pathlib import Path
 
 import numpy as np
 from matplotlib.widgets import SpanSelector
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QHeaderView, QPushButton, QSplitter,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHeaderView, QPushButton, QSplitter,
                                QTableWidget, QTableWidgetItem, QTabWidget, QWidget)
 
 from evalprog.core import export as ex
@@ -23,10 +23,15 @@ from evalprog.core.xrd import io as xio
 from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
-from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced, pair, remember
+from .common import ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced, pair, remember, run_async
 from .db_widgets import SaveToDB, file_date
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin, open_files, scroll_panel,
                       show_error, spin)
+
+class _Progress(QObject):
+    """Progress text of the fit thread (delivered queued in the GUI thread)."""
+    text = Signal(str)
+
 
 P_COLS = ["Parameter", "Value", "Fit", "Min", "Max", "±"]
 
@@ -212,6 +217,7 @@ class XRRTab(QWidget):
         self.cb_x.currentIndexChanged.connect(lambda *_: self.redraw())
         b_fit = QPushButton("▶  Fit")
         b_fit.clicked.connect(self.on_fit)
+        self.b_fit = b_fit
         b_undo = QPushButton("Undo fit")
         b_undo.clicked.connect(self.on_undo)
         b_k = QPushButton("Thickness from fringes")
@@ -677,32 +683,39 @@ class XRRTab(QWidget):
         except ValueError as exc:
             show_error(self, "XRR fit", exc)
             return
-        self._undo = (copy.deepcopy(self.model), dict(self.errors), self.fitted)
         glob = self.cb_method.currentIndex() == 1
         lo, hi = self._range()
         self.log(f"XRR fit ({'global' if glob else 'local'}) of {self._title()}, 2θ = {lo:.3f} … {hi:.3f}°, "
                  f"{len(free)} free parameters …")
         gen = [0]
+        prog = _Progress(self)
+        prog.text.connect(self.log)
 
         def tick(*_a, speed=None, **_k):
             gen[0] += 1
             if gen[0] % 5 == 0:
-                self.log(f"  generation {gen[0]} …" + (f"  speed {speed:.0f} evaluations/s" if speed else ""))
-            QApplication.processEvents()
+                prog.text.emit(f"  generation {gen[0]} …" + (f"  speed {speed:.0f} evaluations/s" if speed else ""))
 
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        self._busy = True
-        try:
-            res = xrr.fit(self.model, s.two_theta, s.intensity, free, lo, hi, "global" if glob else "local",
-                          maxiter=self.sp_gen.value(), callback=tick if glob else None, **self._weighting())
-        except Exception as exc:  # noqa: BLE001
-            self.model = self._undo[0]
-            self._busy = False
-            QApplication.restoreOverrideCursor()
-            show_error(self, "XRR fit", exc)
-            return
-        self._busy = False
-        QApplication.restoreOverrideCursor()
+        # the thread fits a copy: the model on screen stays usable
+        start, work = copy.deepcopy(self.model), copy.deepcopy(self.model)
+        maxiter, weighting = self.sp_gen.value(), self._weighting()
+
+        def fit_model():
+            return xrr.fit(work, s.two_theta, s.intensity, free, lo, hi, "global" if glob else "local",
+                           maxiter=maxiter, callback=tick if glob else None, **weighting)
+
+        def done(res):
+            prog.deleteLater()
+            if self._scan() is not s or self.model != start:
+                self.log("XRR fit discarded: scan or layer model was changed meanwhile.")
+                return
+            self._undo = (start, dict(self.errors), self.fitted)
+            self.model = work
+            self._fit_done(res)
+
+        run_async(self, fit_model, done, buttons=[self.b_fit])
+
+    def _fit_done(self, res):
         self.errors = dict(zip(res.names, res.errors))
         self.fitted = True
         self.last_fit = res

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -14,10 +13,7 @@ import pandas as pd
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure  # noqa: F401  (type hints / re-export)
 
-from .plotstyle import FontFigure, apply_fonts
-
-# matplotlib is not thread-safe: background plotting and GUI drawing are serialised.
-MPL_LOCK = threading.Lock()
+from .plotstyle import MPL_LOCK, FontFigure, apply_fonts
 
 
 def safe_name(s: str) -> str:
@@ -232,9 +228,10 @@ def save_main_axes(fig, ax, path, dpi: int, lines=(), size=None, **kw) -> Path:
             fig.canvas.draw_idle()
 
 
-def save_figure(path: Path, dpi: int, draw, *args, figsize=None, **kw):
+def save_figure(path: Path, dpi: int, draw, *args, figsize=None, png_meta: dict | None = None, **kw):
     """Draw ``draw(fig, *args, **kw)`` into an off-screen figure and save it; the size is
-    ``figsize`` or, by default, :func:`export_size` of the drawn layout."""
+    ``figsize`` or, by default, :func:`export_size` of the drawn layout. ``png_meta``: text
+    chunks of the PNG if they were collected before (see :func:`save_figure_later`)."""
     fig = FontFigure(figsize=figsize or EXPORT_SIZE, layout="constrained")
     FigureCanvasAgg(fig)
     with MPL_LOCK:
@@ -242,7 +239,39 @@ def save_figure(path: Path, dpi: int, draw, *args, figsize=None, **kw):
         if figsize is None:
             fig.set_size_inches(*export_size(fig), forward=False)
         path = fit_path(path)
-        fig.savefig(path, dpi=dpi, bbox_inches="tight", **_png_meta(path, kw={}))
+        fig.savefig(path, dpi=dpi, bbox_inches="tight",
+                    **(_png_meta(path, kw={}) if png_meta is None else png_meta))
+
+
+# ------------------------------------------------------------- figures in the background
+_EXPORTER = None            # one worker thread: the figures are written one after the other
+_EXPORTS: list = []         # (path, future) that nobody has collected yet
+
+
+def save_figure_later(path: Path, dpi: int, draw, *args, **kw):
+    """:func:`save_figure` in a background thread. The data must not be changed afterwards. The
+    program does not end before all figures are written; errors: :func:`finished_exports`."""
+    from concurrent.futures import ThreadPoolExecutor
+    global _EXPORTER
+    if _EXPORTER is None:
+        _EXPORTER = ThreadPoolExecutor(1, thread_name_prefix="figure-export")
+    meta = _png_meta(path, kw={})         # reads the widgets: here, not in the thread
+    _EXPORTS.append((Path(path), _EXPORTER.submit(save_figure, path, dpi, draw, *args, png_meta=meta, **kw)))
+
+
+def finished_exports() -> tuple[int, list, int]:
+    """(figures written, [(path, exception)] of failed ones, still waiting) since the last call."""
+    done = [e for e in _EXPORTS if e[1].done()]
+    for e in done:
+        _EXPORTS.remove(e)
+    bad = [(p, f.exception()) for p, f in done if f.exception() is not None]
+    return len(done) - len(bad), bad, len(_EXPORTS)
+
+
+def wait_exports():
+    """Wait until all background figures are written (e.g. before the output folder is copied)."""
+    from concurrent.futures import wait
+    wait([f for _p, f in list(_EXPORTS)])
 
 
 

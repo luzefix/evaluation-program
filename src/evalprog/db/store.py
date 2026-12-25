@@ -528,18 +528,22 @@ class Database:
             for c in m.curves:
                 self.con.execute("INSERT OR REPLACE INTO curves VALUES (?, ?, ?, ?, ?)",
                                  (mid, c.name, c.x_label, c.y_label, _pack(c.x, c.y, c.single)))
-        self.add_files(mid, [tuple(f) for f in keep_files] + list(m.files))
+            # same transaction: a second commit costs as much as the first on a network drive
+            self._insert_files(mid, [tuple(f) for f in keep_files] + list(m.files))
         return mid
+
+    def _insert_files(self, mid: int, files):
+        for role, path in files:
+            if path:
+                p = str(path) if str(path).startswith(("http://", "https://")) else str(Path(path))
+                self.con.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)",
+                                 (int(mid), p, role, _now()))
 
     @_writes
     def add_files(self, mid: int, files):
         """Attach evaluated / exported files: iterable of (role, path)."""
         with self.con:
-            for role, path in files:
-                if path:
-                    p = str(path) if str(path).startswith(("http://", "https://")) else str(Path(path))
-                    self.con.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)",
-                                     (int(mid), p, role, _now()))
+            self._insert_files(mid, files)
 
     def files(self, mid: int) -> list[tuple[str, str]]:
         return [(r[0], r[1]) for r in self.con.execute(

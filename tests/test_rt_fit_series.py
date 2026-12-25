@@ -4,6 +4,14 @@ import pytest
 from evalprog.core.rt import fits as rf
 
 
+@pytest.fixture(autouse=True)
+def _no_database(monkeypatch, tmp_path):
+    """Own empty database; the question 'Which sample?' (modal) is answered with Cancel."""
+    monkeypatch.setenv("EVALPROG_DB", str(tmp_path / "test.sqlite"))
+    from evalprog.gui import db_widgets
+    monkeypatch.setattr(db_widgets, "ask_sample", lambda *a, **k: None)
+
+
 def test_series_recovers_exponent():
     T = np.linspace(2, 100, 800)
     y = 5 + 0.01 * T ** 2.5
@@ -30,6 +38,7 @@ def test_studio_gui(qtbot=None):
     app = QApplication.instance() or QApplication([])
     from evalprog.gui.rt_tab import RTTab
     from evalprog.gui.rt_fit_studio import RTFitStudio
+    from evalprog.gui.workflow import wait_idle
     tab = RTTab()
     st = RTFitStudio(tab)
     T = np.linspace(2, 80, 500)
@@ -38,6 +47,7 @@ def test_studio_gui(qtbot=None):
     st.sp_width.setValue(15)
     st.sp_step.setValue(10)
     st.on_series()
+    wait_idle(st)
     assert len(st.series) >= 5
     assert st.series[0].param("n") == pytest.approx(2.0, abs=0.05)
     st.on_single()
@@ -52,6 +62,7 @@ def test_studio_db_and_right_axis():
     app = QApplication.instance() or QApplication([])
     from evalprog.gui.rt_tab import RTTab
     from evalprog.gui.rt_fit_studio import RTFitStudio
+    from evalprog.gui.workflow import wait_idle
     tab = RTTab()
     st = RTFitStudio(tab)
     tab.fit_panel.studio = st
@@ -60,6 +71,7 @@ def test_studio_db_and_right_axis():
     st.sp_width.setValue(15)
     st.sp_step.setValue(10)
     st.on_series()
+    wait_idle(st)
     assert st.cb_param2.currentText() == "A"
     st.redraw()
     assert len(st.plot.figure.axes) == 3          # preview, parameter, right axis

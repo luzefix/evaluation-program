@@ -21,6 +21,9 @@ def per_sample(df: pd.DataFrame) -> pd.DataFrame:
     res_cols = [c for c in df.columns[len(BASE_COLUMNS):] if not str(c).startswith("syn: ")]
     syn_cols = [c for c in df.columns if str(c).startswith("syn: ")]
     df = df.sort_values("saved_at", kind="stable")
+    df.attrs = {}                      # pandas copies attrs (long column lists) with every selection
+    values = [c for c in res_cols + syn_cols if df[c].notna().any()]
+    last = df.groupby("sample", sort=False)[values].last()       # latest value that is set, per column
     rows = []
     for sample, g in df.groupby("sample", sort=False):
         first = g.iloc[0]
@@ -31,12 +34,11 @@ def per_sample(df: pd.DataFrame) -> pd.DataFrame:
                **{c: first[c] for c in CHARACTERIZATION if c in g.columns}, "measurements": len(meas),
                "techniques": ", ".join(sorted(meas["technique"].dropna().unique())),
                "ids": [int(i) for i in meas["id"]]}
-        for c in res_cols + syn_cols:
-            s = g[c].dropna()
-            if len(s):
-                row[c] = s.iloc[-1]
         rows.append(row)
     out = pd.DataFrame(rows)
+    if values:
+        last = last.reindex(out["sample"]).reset_index(drop=True).infer_objects()
+        out = pd.concat([out, last], axis=1)
     out = out[[c for c in SAMPLE_BASE if c in out.columns] + ["ids"] +
               [c for c in res_cols + syn_cols if c in out.columns]]
     for c in res_cols:

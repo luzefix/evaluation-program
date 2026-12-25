@@ -84,6 +84,7 @@ def test_rsm_tab(window, tmp_path):
     write_xrdml_map(p, TT, OM, I)
     tab.load(str(p))
     tab.on_offset()
+    _wait_jobs(tab, "fit_offset")
     assert tab.offset.d_omega == pytest.approx(0.12, abs=5e-3)
     tab.roi = (qf[0] - 0.03, qf[0] + 0.03, qf[1] - 0.04, qf[1] + 0.04)
     tab.on_fit()
@@ -160,12 +161,14 @@ def test_harmonics_tab(window, tmp_path):
     hf_.cb_q.setCurrentText(hh_.HALL_QUANT["R"])
     hf_.sp_starts.setValue(3)
     hf_.on_sequence()
+    _wait_jobs(hf_, "fit_stages")
     run = hf_._current()[1]
     assert [f.n for f in run["stages"]] == [1, 2, 3]
     hf_.ed_win.setText("0.05, 0.3")
     hf_.ed_bounds.setText("1:Hc=0.0,0.5")
     hf_.sp_n.setValue(2)
     hf_.on_stage()
+    _wait_jobs(hf_, "fit_stages")
     assert run["stages"][-1].exclude == [(0.05, 0.3)] and hf_.table.rowCount() == 4
     hf_.btn_pick.setChecked(True)
     hf_._on_span(-0.3, -0.05)
@@ -999,7 +1002,7 @@ def test_induction_workflow(window, tmp_path):
     assert tab.records.get(tab.key_of(res), "phase")["hall_phi"]["1st"] == pytest.approx(12.0)
     from evalprog.core import harmonics as hh_          # THE (residual of the applied fit) in the comparison
     tab.tabs.setCurrentWidget(pg.wrappers[3][1])       # fit AHE + THE and apply, then drop the fit in memory
-    tab.hall_fit._fit([1])
+    tab.hall_fit._fit([1], wait=True)
     assert tab.hall_fit.the_curve(res) is not None
     pg.on_apply()
     tab.hall_fit.runs.clear()

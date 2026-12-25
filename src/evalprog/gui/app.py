@@ -641,4 +641,11 @@ def run(argv=None) -> int:
     w._stallwatch = stallwatch.install(w)     # ~/.evaluation_program/perf.log
     if os.environ.get("EVALPROG_SMOKE"):
         return 0
-    return app.exec()
+    code = app.exec()
+    from evalprog.core.export import wait_exports
+    from .common import finish_jobs
+    done = finish_jobs()
+    wait_exports()
+    if not done:                 # a long fit is still running: nothing of it is needed any more
+        os._exit(code)
+    return code

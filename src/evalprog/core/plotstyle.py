@@ -18,6 +18,8 @@ A curve for :func:`plot_curves` is a dict::
 
 from __future__ import annotations
 
+import threading
+
 import numpy as np
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import ListedColormap, Normalize
@@ -30,6 +32,10 @@ except ImportError:  # older matplotlib
     from matplotlib import cm as _cm
     _colormaps = None
     _VIRIDIS = _cm.get_cmap("viridis")
+# matplotlib is not thread-safe: background plotting (figure export) and GUI drawing are
+# serialised. Re-entrant, because saving a figure draws it (see FontFigure.draw).
+MPL_LOCK = threading.RLock()
+
 CMAP = ListedColormap(_VIRIDIS(np.linspace(0.0, 0.9, 256)))  # without the pale yellow
 
 COLORMAPS = ["viridis", "plasma", "inferno", "magma", "cividis", "turbo", "coolwarm", "Spectral",
@@ -107,6 +113,15 @@ def _set_size(t, size):
         t.__dict__.pop("_ep_fs_set", None)
 
 
+def _tick_size_set(axis, size) -> bool:
+    """Do all (also future) ticks of ``axis`` have this label size already? Setting it again
+    would rebuild every tick on every draw."""
+    try:
+        return all(kw.get("labelsize") == size for kw in (axis._major_tick_kw, axis._minor_tick_kw))
+    except AttributeError:            # other matplotlib version
+        return False
+
+
 def _axes_of(fig):
     yield from fig.axes
     for sf in getattr(fig, "subfigs", []) or []:
@@ -135,7 +150,8 @@ def apply_fonts(fig, fonts: dict | None = None):
                 if not hasattr(a, "_ep_tick0"):
                     labels = a.get_ticklabels()
                     a._ep_tick0 = labels[0].get_fontsize() if labels else None
-                a.set_tick_params(which="both", labelsize=f["tick"])
+                if not _tick_size_set(a, f["tick"]):
+                    a.set_tick_params(which="both", labelsize=f["tick"])
             elif hasattr(a, "_ep_tick0"):
                 import matplotlib
                 a.set_tick_params(which="both", labelsize=a._ep_tick0 or matplotlib.rcParams[
@@ -144,6 +160,10 @@ def apply_fonts(fig, fonts: dict | None = None):
         for t in (ax.title, getattr(ax, "_left_title", None), getattr(ax, "_right_title", None)):
             _set_size(t, f["title"])
     for leg in _legends_of(fig):
+        fit = getattr(leg, "_ep_fit", None)
+        if f["legend"] and fit is not None and fit.get("fonts") == f["legend"] \
+                and all(t.get_fontsize() == fit["set"].get(id(t)) for t in leg.get_texts()):
+            continue                  # shrunk by fit_legends from exactly this size: keep it
         for t in leg.get_texts():
             _set_size(t, f["legend"])
         _set_size(leg.get_title(), f["legend"])
@@ -175,10 +195,19 @@ def fit_legends(fig, renderer):
         for t in texts:
             if id(t) in base["orig"]:
                 t.set_fontsize(base["orig"][id(t)])
-        leg.set_visible(True)
         ab = ax.get_window_extent(renderer)
         if ab.width <= 0 or ab.height <= 0:
+            leg.set_visible(True)
             continue
+        # same legend in axes of the same size: the result of the last draw still holds
+        state = (round(ab.width), round(ab.height), renderer.points_to_pixels(1.0),
+                 tuple((t.get_text(), base["orig"].get(id(t))) for t in texts))
+        if base.get("state") == state:
+            for t in texts:
+                t.set_fontsize(base["fitted"][id(t)])
+            leg.set_visible(base["visible"])
+            continue
+        leg.set_visible(True)
         scale = 1.0
         while True:
             lb = leg.get_window_extent(renderer)
@@ -203,12 +232,18 @@ def fit_legends(fig, renderer):
             ax._ep_leg_note.remove()
             ax._ep_leg_note = None
         base["set"] = {id(t): t.get_fontsize() for t in texts[:-1]}
+        base.update(state=state, fitted={id(t): t.get_fontsize() for t in texts}, visible=leg.get_visible(),
+                    fonts=FONTS["legend"])
 
 
 class FontFigure(Figure):
     """matplotlib Figure that applies the global font sizes before every draw (screen and file)."""
 
     def draw(self, renderer):
+        with MPL_LOCK:
+            self._draw(renderer)
+
+    def _draw(self, renderer):
         if any(FONTS.values()) or getattr(self, "_ep_fonts_on", False):
             apply_fonts(self)
             self._ep_fonts_on = any(FONTS.values())

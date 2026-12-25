@@ -382,7 +382,10 @@ class ResourcesTab(QWidget):
         except Exception:
             pass
 
+    _stale = False
+
     def recompute(self):
+        self._stale = False
         self.unmatched = []
         try:
             db = self._database()
@@ -424,10 +427,15 @@ class ResourcesTab(QWidget):
         self.recompute()
 
     def _db_changed(self):
-        self.recompute()
+        if self.isVisible():
+            self.recompute()
+        else:
+            self._stale = True            # when the tab is opened
 
     def showEvent(self, ev):
         super().showEvent(ev)
+        if self._stale:
+            self.recompute()
         growth_booking.check(self, client_factory=self.client_factory)
 
     # ------------------------------------------------------------ booking

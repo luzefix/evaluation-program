@@ -1095,12 +1095,28 @@ class _Receiver(QObject):
         self._finish(result, exc)
 
 
-def run_async(owner, fn, on_done, buttons=()):
+_THREADS: set = set()                # running threads of run_async / LatestRunner
+
+
+def finish_jobs(timeout_s: float = 10.0) -> bool:
+    """Program end: wait for the running background jobs; False if one takes longer
+    (a QThread that is destroyed while it runs ends the program with a crash message)."""
+    import time
+    end = time.monotonic() + timeout_s
+    ok = True
+    for th in list(_THREADS):
+        th.quit()
+        ok = th.wait(max(1, int(1000 * (end - time.monotonic())))) and ok
+    return ok
+
+
+def run_async(owner, fn, on_done, buttons=(), busy_cursor=True):
     """Run ``fn()`` in a background thread so that the window stays responsive.
 
     ``fn`` must only touch plain data (read all widgets *before* the call); ``on_done(result)``
     runs in the GUI thread; errors are shown with show_error.
-    ``buttons`` are disabled while the job runs, a second job of the same ``fn.__name__`` is refused."""
+    ``buttons`` are disabled while the job runs, a second job of the same ``fn.__name__`` is refused.
+    ``busy_cursor=False``: for jobs that the user did not start."""
     from .widgets import show_error
     jobs = owner.__dict__.setdefault("_async_jobs", {})
     key = getattr(fn, "__name__", "job")
@@ -1114,10 +1130,12 @@ def run_async(owner, fn, on_done, buttons=()):
     def finish(result, exc):
         thread.quit()
         thread.wait()
+        _THREADS.discard(thread)
         jobs.pop(key, None)
         for b in buttons:
             b.setEnabled(True)
-        QApplication.restoreOverrideCursor()
+        if busy_cursor:
+            QApplication.restoreOverrideCursor()
         if exc is not None:
             show_error(owner, "Calculation", exc)
         else:
@@ -1127,7 +1145,9 @@ def run_async(owner, fn, on_done, buttons=()):
     jobs[key] = (thread, job, recv)
     job.done.connect(recv.receive, Qt.QueuedConnection)
     thread.started.connect(job.run)
-    QApplication.setOverrideCursor(Qt.BusyCursor)
+    if busy_cursor:
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+    _THREADS.add(thread)
     thread.start()
     return True
 
@@ -1194,6 +1214,7 @@ class LatestRunner(QObject):
         def finish(result, exc):
             thread.quit()
             thread.wait()
+            _THREADS.discard(thread)
             self._running = None
             stale = self._pending or gen != self._gen
             if not stale:
