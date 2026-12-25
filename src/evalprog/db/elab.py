@@ -177,8 +177,9 @@ class Client:
         """Attach a file to an entry; returns the upload record (id, long_name, storage, ...)."""
         p = Path(path)
         # the lab book is for visualisation only: figures yes, data files no (they go to the chair drive)
-        if p.suffix.lower() not in UPLOAD_SUFFIXES or p.stat().st_size > MAX_UPLOAD_BYTES:
-            raise ValueError(f"{p.name}: only figures (PNG/JPG/SVG, up to {MAX_UPLOAD_BYTES // 1024 // 1024} MB) "
+        # exception: small 3D models of lamellae, which the lock-in program loads from the entry
+        if p.suffix.lower() not in UPLOAD_SUFFIXES + MODEL_SUFFIXES or p.stat().st_size > MAX_UPLOAD_BYTES:
+            raise ValueError(f"{p.name}: only figures and lamella models (PNG/JPG/SVG/LAM3D, up to {MAX_UPLOAD_BYTES // 1024 // 1024} MB) "
                              "are uploaded to the lab book; data files belong on the chair drive.")
         boundary = "----evalprog" + os.urandom(8).hex()
         parts = []
@@ -200,6 +201,16 @@ class Client:
         if not ups:
             raise RuntimeError("Upload done, but the file could not be found in the entry.")
         return max(ups, key=lambda u: u.get("id", 0))
+
+    def download(self, kind: str, eid: int, upload_id: int) -> bytes:
+        """Content of an attachment."""
+        url = f"{self.base}/{kind}/{int(eid)}/uploads/{int(upload_id)}?format=binary"
+        req = urllib.request.Request(url, headers={"Authorization": self.cfg["api_key"]})
+        ctx = None
+        if url.startswith("https") and not self.cfg.get("verify_ssl", True):
+            ctx = ssl._create_unverified_context()
+        with urllib.request.urlopen(req, timeout=120, context=ctx) as r:
+            return r.read()
 
     def create_experiment(self, title: str, template=None, category=None, status=None, date=None,
                           tags=()) -> int:
@@ -290,6 +301,7 @@ class Client:
 
 
 UPLOAD_SUFFIXES = (".png", ".jpg", ".jpeg", ".svg")
+MODEL_SUFFIXES = (".lam3d",)
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 LOCATION_MARK = "Data location (Evaluation Program):"
 LOCATION_RE = re.compile(r"<p[^>]*>\s*<strong>\s*Data location \(Evaluation Program\):\s*</strong>.*?</p>",

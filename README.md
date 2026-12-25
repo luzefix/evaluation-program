@@ -406,6 +406,8 @@ the contacts with the pads of the sample holder.
   at the end of arms or meanders count where their arm leaves the channel (uniform thickness, isotropic resistivity).
 * The image must show the side that faces up on the holder; a mirrored image swaps the Hall sign.
 * **Save model…**: `.lam3d` with the image, or a small one without it for the lab book.
+* **Save to lab book…** attaches the model and a picture of the 3D view to the elabFTW entry of the sample (its text is
+  not changed). On the measurement computer: *Kontaktierung → Aus SEM-Bild … → Load from lab book…*.
 * **Save for lock-in program…**: wiring file for *Kontaktierung → Laden …*. The lock-in program has the same window
   under *Kontaktierung → Aus SEM-Bild …*.
 * The code in `src/evalprog/lamella3d` is a copy shared with the lock-in program; do not edit it here.

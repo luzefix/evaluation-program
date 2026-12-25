@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QScrollArea, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import core as C
+from . import core as C, labbook as LB
 from .holders import HOLDERS
 
 LAM_COL = (90, 130, 235)
@@ -402,13 +402,15 @@ class HolderView(QGraphicsView):
 
 class LamellaWidget(QWidget):
     """holders: sample holders of the calling program (default: the copy in holders.py).
-    on_apply(wiring dict): if given, "Use this wiring" hands the result over instead of writing a file."""
+    on_apply(wiring dict): if given, "Use this wiring" hands the result over instead of writing a file.
+    labbook: labbook.LabBook of the calling program; without it the lab book buttons are not shown."""
     message = Signal(str)
 
-    def __init__(self, parent=None, holders=None, on_apply=None):
+    def __init__(self, parent=None, holders=None, on_apply=None, labbook=None):
         super().__init__(parent)
         self.settings = QSettings("evalprog", "lamella3d")
         self.on_apply = on_apply
+        self.labbook = labbook
         self.img = None
         self.contacts: list[C.Contact] = []
         self.geo = C.Geometry()
@@ -448,6 +450,15 @@ class LamellaWidget(QWidget):
                               ("Save model…", self.save_project, "With the image, or small without it for the lab book")):
             b = QPushButton(text); b.setToolTip(tip); b.clicked.connect(lambda _=False, cb=cb: cb()); h.addWidget(b)
         f.addLayout(h)
+        if self.labbook:
+            h = QHBoxLayout()
+            b = QPushButton("Load from lab book…"); b.clicked.connect(lambda: LB.load_model(self, self.labbook))
+            b.setToolTip("Model attached to the lab book entry of the sample"); h.addWidget(b)
+            if self.labbook.save:
+                b = QPushButton("Save to lab book…"); b.clicked.connect(lambda: LB.save_model(self, self.labbook))
+                b.setToolTip("Attaches model and picture to the entry of the sample; the lock-in program can load it there")
+                h.addWidget(b)
+            f.addLayout(h)
         h = QHBoxLayout()
         self.px = QDoubleSpinBox(); self.px.setRange(0, 1e5); self.px.setDecimals(4); self.px.setSuffix(" nm/px")
         self.px.setSpecialValueText("unknown"); self.px.valueChanged.connect(self._px_changed)
@@ -1001,13 +1012,13 @@ class MainWindow(QMainWindow):
 
 class LamellaDialog(QDialog):
     """For the lock-in program: accepted with the wiring in .result_wiring."""
-    def __init__(self, parent=None, holders=None):
+    def __init__(self, parent=None, holders=None, labbook=None):
         super().__init__(parent)
         self.setWindowTitle("Lamella 3D")
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         self.resize(1400, 860)
         self.result_wiring = None
-        self.widget = LamellaWidget(self, holders, self._done)
+        self.widget = LamellaWidget(self, holders, self._done, labbook)
         for b in self.widget.findChildren(QPushButton):       # Enter in a field must not press a button
             b.setAutoDefault(False)
         lay = QVBoxLayout(self); lay.setContentsMargins(6, 6, 6, 6); lay.addWidget(self.widget)
