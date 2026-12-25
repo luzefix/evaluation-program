@@ -263,6 +263,7 @@ class EelsResult:
     composition: list                 # Composition
     white_lines: dict                 # edge label -> WhiteLines
     notes: list = field(default_factory=list)
+    low_shift: float = float("nan")   # dual EELS: eV added to the axis, from the low-loss zero-loss peak
 
     def background_curve(self, r: EdgeResult, e_ev: np.ndarray) -> np.ndarray:
         return power_law(e_ev, r.lnA, r.r)
@@ -272,6 +273,8 @@ class EelsResult:
         if self.zlp is not None and self.zlp.ok:
             R.append(("Zero-loss peak position", self.zlp.position, "", "eV", "before the shift to 0"))
             R.append(("Energy resolution (FWHM)", self.zlp.fwhm, "", "eV", ""))
+        if np.isfinite(self.low_shift):
+            R.append(("Energy shift from the low loss", self.low_shift, "", "eV", "dual EELS, zero loss at 0"))
         if np.isfinite(self.t_over_lambda):
             note = "log-ratio method, total up to %.0f eV" % self.settings.cutoff_ev
             if self.t_over_lambda > 0.8:
@@ -612,9 +615,11 @@ def calibrate_kappa(results: list, st: Settings, at_known: dict) -> dict:
 
 # ------------------------------------------------------------------ spectrum
 def evaluate(spec: Spectrum, edges: list | None = None, st: Settings | None = None,
-             align: bool = True) -> EelsResult:
+             align: bool = True, low: Spectrum | None = None) -> EelsResult:
     """Low-loss and core-loss analysis of one spectrum. ``edges``: [Edge] to evaluate, None: found
-    automatically. With ``align`` the energy axis is shifted so that the zero-loss peak is at 0."""
+    automatically. With ``align`` the energy axis is shifted so that the zero-loss peak is at 0.
+    ``low``: the low-loss spectrum of a dual-EELS acquisition; for a core-loss ``spec`` its zero-loss
+    peak gives the energy shift, t/λ and the plasmon peak."""
     st = st or Settings()
     notes = []
     zlp = zero_loss(spec)
@@ -623,10 +628,22 @@ def evaluate(spec: Spectrum, edges: list | None = None, st: Settings | None = No
         if align:
             work = spec.shifted(-zlp.position)
             work_zlp = ZeroLoss(0.0, zlp.fwhm, zlp.height, zlp.integral, True)
-    elif zlp is not None:
+    lz = zero_loss(low) if low is not None and (zlp is None or not zlp.ok) else None
+    low_shift = float("nan")
+    if lz is not None and lz.ok:
+        if align:
+            low_shift = -lz.position
+            work = spec.shifted(low_shift)
+            low = low.shifted(low_shift)
+            lz = ZeroLoss(0.0, lz.fwhm, lz.height, lz.integral, True)
+        notes.append("dual EELS: zero-loss peak, t/λ and plasmon taken from the low-loss spectrum")
+    elif zlp is not None and not zlp.ok:
         notes.append("no zero-loss peak in the spectrum: no t/λ; energy axis taken as calibrated")
     tl = thickness_ratio(work, work_zlp, st.cutoff_ev) if work_zlp is not None else float("nan")
     pl = plasmon_peak(work, work_zlp)
+    if lz is not None and lz.ok:
+        tl = thickness_ratio(low, lz, st.cutoff_ev)
+        pl = plasmon_peak(low, lz)
     if edges is None:
         edges = [e for e, _ in detect_edges(work, st)]
         notes.append("edges found automatically")
@@ -653,7 +670,7 @@ def evaluate(spec: Spectrum, edges: list | None = None, st: Settings | None = No
     if comp and any(r.sigma_is_model for r in results):
         notes.append("cross sections are a rough model (±30–50 %): calibrate κ on a reference or enter "
                      "cross sections for quotable numbers")
-    out = EelsResult(work, st, zlp, tl, thick, lam, pl, results, comp, shells, notes)
+    out = EelsResult(work, st, zlp, tl, thick, lam, pl, results, comp, shells, notes, low_shift)
     return out
 
 

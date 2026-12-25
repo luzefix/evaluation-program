@@ -173,6 +173,24 @@ def cube_of(im) -> Cube:
                 im.name, guess_kind(im), acquisition_params(im))
 
 
+def low_loss_partner(images, im):
+    """Dual EELS: the low-loss data set recorded with the core-loss data set ``im`` (None if there
+    is none): same kind, same pixels and dispersion, an axis that includes zero loss. Among several,
+    one with the same number of channels (raw / processed belong together), then the strongest."""
+    if not is_spectral(im) or guess_kind(im) != "EELS" or _energy_axis(im)[0] < 50.0:
+        return None
+    found = []
+    for o in images:
+        if o is im or o.kind != im.kind or not is_spectral(o) or guess_kind(o) != "EELS" \
+                or o.shape[1:] != im.shape[1:]:
+            continue
+        e = _energy_axis(o)
+        if e[0] < 0 < e[-1] and np.isclose(e[1] - e[0], np.diff(_energy_axis(im)[:2])[0], rtol=1e-3):
+            found.append(o)
+    return max(found, key=lambda o: (len(_energy_axis(o)) == len(_energy_axis(im)),
+                                     float(np.sum(o.data, dtype=float))), default=None)
+
+
 # ------------------------------------------------------------------ text files
 def _num(s: str):
     try:

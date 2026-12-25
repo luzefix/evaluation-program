@@ -12,6 +12,7 @@ film are computed from the full map.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +39,7 @@ class SpectroscopyPanel:
 
     def __init__(self, tem):
         self.tem = tem
+        self.low_im = self.low_cube = None      # dual EELS: low-loss partner of the shown data set
         self.image = None
         self.cube = None                # S.Cube of the shown spectrum image
         self.ext = None                 # S.Spectrum loaded from a separate file
@@ -247,10 +249,13 @@ class SpectroscopyPanel:
     def set_image(self, image):
         """A data set was selected in the Image list of the TEM tab."""
         self.image, self.cube, self.ext, self.ext_path = image, None, None, None
+        self.low_im = self.low_cube = None
         self.spec = self.edx = self.eels = self.maps = None
         if image is not None and S.is_spectral(image):
             kind = S.guess_kind(image)
-            self.lbl_src.setText(f"{image.label()} – {kind or 'unknown signal'}")
+            self.low_im = S.low_loss_partner(self.tem.file.images, image) if self.tem.file else None
+            linked = f"\nDual EELS, energy shift from: {self.low_im.label()}" if self.low_im else ""
+            self.lbl_src.setText(f"{image.label()} – {kind or 'unknown signal'}{linked}")
             self.set_mode(kind)
             self.analyse(quiet=True)
         else:
@@ -276,6 +281,7 @@ class SpectroscopyPanel:
             show_error(self.tem, "Open spectrum", exc, path=p)
             return
         self.ext, self.ext_path, self.cube = sp, Path(p), None
+        self.low_im = self.low_cube = None
         self.lbl_src.setText(f"{Path(p).name}: {len(sp.y)} channels, {sp.e_ev[0]:.0f}–{sp.e_ev[-1]:.0f} eV"
                              f", {sp.kind or 'unknown signal'}")
         for k, w in (("E0_kV", self.sp_e0), ("beta_mrad", self.sp_beta)):
@@ -297,6 +303,16 @@ class SpectroscopyPanel:
             roi = self.tem.roi if self.chk_region.isChecked() else None
             return self.cube.spectrum(roi)
         return S.spectrum_of(im)
+
+    def _low_spectrum(self):
+        """Low-loss spectrum of a dual-EELS acquisition (same region), or None."""
+        if self.ext is not None or self.low_im is None:
+            return None
+        if self.low_im.kind == "spectrum image":
+            if self.low_cube is None:
+                self.low_cube = S.cube_of(self.low_im)
+            return self.low_cube.spectrum(self.tem.roi if self.chk_region.isChecked() else None)
+        return S.spectrum_of(self.low_im)
 
     def _ensure_cube(self):
         if self.cube is None and self.image is not None and self.image.kind == "spectrum image" \
@@ -366,7 +382,7 @@ class SpectroscopyPanel:
         st = self.eels_settings()
         text = self.ed_edges.text().strip()
         edges = L.parse_edges(text) if text else None
-        res = L.evaluate(spec, edges, st)
+        res = L.evaluate(spec, edges, st, low=self._low_spectrum())
         self.spec, self.eels, self.edx = spec, res, None
         found = ", ".join(r.edge.label for r in res.edges)
         self.ed_edges.setPlaceholderText(f"found: {found}" if (edges is None and found) else
@@ -447,6 +463,10 @@ class SpectroscopyPanel:
                          else L.parse_edges(self.ed_edges.text()))
                 if not edges:
                     raise ValueError("No edges: analyse the spectrum first or enter the edges.")
+                low = self._low_spectrum()
+                lz = L.zero_loss(low) if low is not None else None
+                if lz is not None and lz.ok:              # dual EELS: same shift as for the spectrum
+                    st = replace(st, shift_ev=st.shift_ev - lz.position)
                 job = self._eels_job(cube, edges, st, bin_px, px, angle, roi, bnm, unit)
         except Exception as exc:
             show_error(self.tem, "Maps", exc)
@@ -694,7 +714,7 @@ class SpectroscopyPanel:
             else:
                 r = self.eels
                 s = r.spectrum
-                cols = [("Energy loss", "eV", "zero loss at 0" if r.zlp is not None and r.zlp.ok else "", s.e_ev),
+                cols = [("Energy loss", "eV", "zero loss at 0" if (r.zlp is not None and r.zlp.ok) or np.isfinite(r.low_shift) else "", s.e_ev),
                         ("Counts", "", "sum of pixels", s.y)]
                 for er in r.edges:
                     bgc = np.where((s.e_ev >= er.pre[0]) & (s.e_ev <= er.post[1]),
