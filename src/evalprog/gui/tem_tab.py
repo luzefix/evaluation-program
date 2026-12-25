@@ -46,6 +46,7 @@ class TEMTab(QWidget):
         self.result = None              # analysis.ProfileResult
         self.roi = None                 # (x0, x1, y0, y1) nm
         self.results = []
+        self.manual: list = []          # interfaces set by hand (nm along the profile)
         self._drag = None
         self._rect = None
         self._build()
@@ -114,13 +115,17 @@ class TEMTab(QWidget):
         for w in (self.chk_rev, self.chk_merge):
             w.toggled.connect(self._changed)
         self.cb_dir.currentIndexChanged.connect(self._on_dir)
+        self.chk_manual = QCheckBox("Set interfaces by hand (click in the profile)")
+        self.chk_manual.setToolTip("Starts from the interfaces found. In 'Profile & layers' a click adds an "
+                                   "interface, a click on one removes it (e.g. a step inside the protective layer).")
+        self.chk_manual.toggled.connect(self._on_manual)
         lay.addWidget(group("3  Interfaces", [
             ("Profile direction", self.cb_dir), ("Normal angle", self.sp_angle), self.chk_rev,
             info_label("Drag a rectangle in the image to evaluate only that region (e.g. without the "
                        "protective layer or a bent part). Toolbar zoom / pan must be off."),
             self.btn_clear_roi,
             ("Smoothing", self.sp_smooth), ("Min. step", self.sp_contrast), ("Interfaces (strongest)", self.sp_n),
-            self.chk_merge]))
+            self.chk_merge, self.chk_manual]))
 
         self.cb_ref = combo(REFERENCES)
         self.cb_ref.setToolTip("Segment used as reference for the strain: auto = the end segment with the "
@@ -183,6 +188,7 @@ class TEMTab(QWidget):
         self.plot.canvas.mpl_connect("button_release_event", self._release)
         self.tabs.addTab(self.plot, "Image")
         self.plot_prof = PlotWidget(figsize=(8, 6))
+        self.plot_prof.canvas.mpl_connect("button_press_event", self._press_profile)
         gs = self.plot_prof.figure.add_gridspec(2, 1, height_ratios=[3, 2])
         self.ax_prof = self.plot_prof.figure.add_subplot(gs[0])
         self.ax_rep = self.plot_prof.figure.add_subplot(gs[1], sharex=self.ax_prof)
@@ -272,6 +278,10 @@ class TEMTab(QWidget):
             return
         self.image = self.file.images[self.cb_image.currentIndex()]
         self.result = None
+        self.manual = []
+        self.chk_manual.blockSignals(True)
+        self.chk_manual.setChecked(False)
+        self.chk_manual.blockSignals(False)
         self.roi = None
         mic = self.image.microscope()
         txt = [f"{self.file.path.name}", f"{self.image.kind}, {self.image.signal or '–'}"]
@@ -317,10 +327,28 @@ class TEMTab(QWidget):
         except Exception as exc:
             show_error(self, "Substrate", exc)
 
+    def _on_manual(self, on):
+        self.manual = [i.position for i in self.result.interfaces] if on and self.result is not None else []
+        if self.img is not None:
+            self.runner.request(0)
+
+    def _press_profile(self, ev):
+        if not (self.chk_manual.isChecked() and ev.button == 1 and ev.inaxes is self.ax_prof
+                and self.result is not None and not str(self.plot_prof.toolbar.mode)):
+            return
+        lo, hi = self.ax_prof.get_xlim()
+        near = [x for x in self.manual if abs(x - ev.xdata) < 0.012 * (hi - lo)]
+        if near:
+            self.manual.remove(near[0])
+        else:
+            self.manual.append(float(ev.xdata))
+        self.runner.request(0)
+
     def settings(self) -> A.Settings:
         d = self.cb_dir.currentIndex()
         return A.Settings(
             angle=self.sp_angle.value() if d == 2 else None, align_lattice=d == 0, reverse=self.chk_rev.isChecked(),
+            positions=tuple(sorted(self.manual)) if self.chk_manual.isChecked() else None,
             roi=self.roi, smooth_nm=self.sp_smooth.value() or None, min_contrast=self.sp_contrast.value() / 100,
             n_interfaces=self.sp_n.value(), edge_nm=self.sp_edge.value(), crystal_min=self.sp_cryst.value(),
             lattice=self.chk_lattice.isChecked(), merge_amorphous=self.chk_merge.isChecked(),
@@ -464,8 +492,9 @@ class TEMTab(QWidget):
         a.plot(p.s, r.smoothed, "-", color="k", lw=1.2,
                label=f"smoothed ({r.smooth_nm:.3f} nm)" if r.smooth_nm else "profile")
         for itf in r.interfaces:
-            m = (p.s >= itf.window[0]) & (p.s <= itf.window[1])
-            a.plot(p.s[m], A.step_model(p.s[m], *itf.popt), "-", color="#d62728", lw=1.6)
+            if itf.popt is not None:          # None: set by hand
+                m = (p.s >= itf.window[0]) & (p.s <= itf.window[1])
+                a.plot(p.s[m], A.step_model(p.s[m], *itf.popt), "-", color="#d62728", lw=1.6)
             a.axvline(itf.position, color="#d62728", ls=":", lw=1)
         for k, L in enumerate(r.layers):
             col = LAYER_COLOURS[k % len(LAYER_COLOURS)]
@@ -678,7 +707,32 @@ class TEMTab(QWidget):
         w = self.tabs.currentWidget()
         return w.figure if isinstance(w, PlotWidget) or w is self.cmp else self.plot.figure
 
+    def _spectrum_record(self, r) -> Measurement:
+        """EDX / EELS of a spectrum or spectrum image: composition and the summed spectrum."""
+        kind = "EDX" if self.spectro.edx is not None else "EELS"
+        res = [Result(k, float(v), float(e) if np.isfinite(e) else None, u)
+               for k, (v, e, u) in r.main_results().items()]
+        s = r.spectrum
+        curves = [Curve(f"{kind} spectrum", s.e_ev, s.y, "energy (eV)", "counts", single=True,
+                        kind=f"{kind} spectrum", main=True,
+                        steps=[step(f"{kind} spectrum", pixels=s.pixels, roi_nm=self.roi)])]
+        st = r.settings
+        if kind == "EDX":
+            steps = [step("EDX quantification", elements=", ".join(f.label for f in r.elements),
+                          not_quantified=", ".join(st.exclude) or None, k_factors=st.k or "all 1")]
+        else:
+            steps = [step("EELS quantification", edges=", ".join(x.edge.label for x in r.edges),
+                          beta_mrad=st.beta_mrad, delta_eV=st.delta_ev, kappa=st.kappa or "all 1")]
+        return Measurement(sample="", technique="TEM", raw_path=str(self.file.path),
+                           label=f"{self.image.name} ({kind})", measured_at=file_date(self.file.path),
+                           settings={"image": self.image.name, "analysis": kind, "roi": self.roi},
+                           results=res, curves=curves, steps=steps)
+
     def db_record(self) -> Measurement:
+        sp = self.spectro
+        sres = sp.edx or sp.eels
+        if self.image is not None and self.image.kind != "image" and sres is not None:
+            return self._spectrum_record(sres)
         if self.result is None:
             raise ValueError("Load and evaluate an image first.")
         r = self.result

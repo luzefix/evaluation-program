@@ -578,6 +578,9 @@ def plane_positions(s, y, period: float, lo: float, hi: float) -> np.ndarray:
     return np.asarray(out)
 
 
+MAX_STRAIN = 0.15      # a larger repeat ratio is a wrongly picked period, not a lattice strain
+
+
 @dataclass
 class Settings:
     angle: float | None = None       # normal direction (deg); None: automatic
@@ -598,6 +601,7 @@ class Settings:
     reference: str = "auto"          # 'first', 'last', 'auto' (end segment with the clearest lattice)
     ref_perp_nm: float = 0.0         # known substrate repeat along the normal (0: no calibration)
     ref_par_nm: float = 0.0          # known substrate repeat along the interface
+    positions: tuple | None = None   # interfaces set by hand (nm along the profile); None: automatic
 
 
 @dataclass
@@ -653,6 +657,8 @@ class ProfileResult:
                       "used as smoothing length"))
         for k, itf in enumerate(self.interfaces, 1):
             R.append((f"Interface {k}: position", itf.position, itf.position_err, "nm", ""))
+            if not np.isfinite(itf.width):        # set by hand: no step was fitted
+                continue
             note = f"σ = {itf.sigma:.3f} nm"
             if self.smooth_nm and itf.width < self.smooth_nm:
                 note += "; below one lattice repeat: only an upper limit"
@@ -681,7 +687,9 @@ class ProfileResult:
                 for nm, which in (("⊥", "perp"), ("∥", "par")):
                     r, e = self.ratio(L, which)
                     if np.isfinite(r):
-                        R.append((f"{tag}: repeat {nm} / reference", r, e, "", f"strain {100 * (r - 1):+.2f} %"))
+                        note = (f"strain {100 * (r - 1):+.2f} %" if abs(r - 1) <= MAX_STRAIN else
+                                "not a strain: a different period of the lattice was picked up")
+                        R.append((f"{tag}: repeat {nm} / reference", r, e, "", note))
         if self.scale_perp != 1.0 or self.scale_par != 1.0:
             R.append(("Calibration ⊥", self.scale_perp, "", "", f"known / measured substrate repeat "
                                                                 f"(harmonic {self.harmonic_perp})"))
@@ -715,12 +723,13 @@ class ProfileResult:
                 out["repeat_par"] = (L.par.period * self.scale_par, L.par.error * self.scale_par, "nm")
             for nm, which in (("strain_perp", "perp"), ("strain_par", "par")):
                 r, e = self.ratio(L, which)
-                if np.isfinite(r):
+                if np.isfinite(r) and abs(r - 1) <= MAX_STRAIN:
                     out[nm] = (100 * (r - 1), 100 * e, "%")
             for k, itf in enumerate(self.interfaces, 1):
                 if abs(itf.position - L.start) < 1e-9 or abs(itf.position - L.end) < 1e-9:
                     side = "lower" if abs(itf.position - L.start) < 1e-9 else "upper"
-                    out[f"interface width {side}"] = (itf.width, itf.width_err, "nm")
+                    if np.isfinite(itf.width):
+                        out[f"interface width {side}"] = (itf.width, itf.width_err, "nm")
         return out
 
 
@@ -798,9 +807,16 @@ def evaluate(img: np.ndarray, pixel_nm: float, st: Settings | None = None) -> Pr
         notes.append("no lattice repeat in the profile: interfaces searched without smoothing")
     nb = max(int(round(smooth / (s[1] - s[0]))), 1) if smooth else 1
     ys = boxcar(y, nb)
-    itfs = find_interfaces(s, y, smooth, st.min_contrast, st.n_interfaces)
+    manual = st.positions is not None
+    if manual:
+        half = smooth / 2 if smooth else 2 * (s[1] - s[0])     # uncertainty of a clicked position
+        itfs = [Interface(float(x), float(half), np.nan, np.nan, np.nan, np.nan, (float(x), float(x)))
+                for x in sorted(st.positions) if s[0] < x < s[-1]]
+        notes.append("interfaces set by hand (uncertainty: half a lattice repeat)")
+    else:
+        itfs = find_interfaces(s, y, smooth, st.min_contrast, st.n_interfaces)
     layers = build_layers(img, pixel_nm, angle, prof, itfs, st)
-    if st.merge_amorphous and st.lattice:
+    if st.merge_amorphous and st.lattice and not manual:
         # two neighbouring segments without lattice (protective layer, glue, vacuum): the step
         # between them is contrast inside the amorphous region, not an interface of the film
         while True:
@@ -810,7 +826,7 @@ def evaluate(img: np.ndarray, pixel_nm: float, st: Settings | None = None) -> Pr
             itfs = [itf for k, itf in enumerate(itfs, 1) if k not in drop]
             layers = build_layers(img, pixel_nm, angle, prof, itfs, st)
     # a sliver between two steps (one broad step found twice): drop the weaker step
-    while st.min_layer_nm > 0:
+    while st.min_layer_nm > 0 and not manual:
         thin = [k for k in range(1, len(layers) - 1) if layers[k].thickness < st.min_layer_nm]
         if not thin:
             break

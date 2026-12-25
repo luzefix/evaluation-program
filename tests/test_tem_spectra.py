@@ -246,3 +246,28 @@ def test_maps_and_thickness_map():
     m = L.edge_map(cube, L.find_edge("C", "K"), st)
     assert m.shape == (ny, nx)
     np.testing.assert_allclose(m[0] / m[0, 0], scale, rtol=0.03)
+
+
+# ------------------------------------------------------------------ found with real files
+def test_dual_eels_shift_and_thickness_from_low_loss():
+    low = eels_spectrum(noise=False)
+    core = eels_spectrum(noise=False, with_zlp=False).sliced(200.0, 700.0)
+    r = L.evaluate(core.shifted(-3.0), L.parse_edges("O K"), low=low.shifted(-3.0))
+    assert r.low_shift == pytest.approx(3.0, abs=0.1)
+    assert np.isfinite(r.t_over_lambda)
+    assert r.edges[0].onset_meas == pytest.approx(532.0, abs=2.0)
+
+
+def test_dead_channels():
+    y = np.full(100, 1.0e5)
+    y[40] = 3.0e4
+    assert list(S.dead_channels(y)) == [40]
+
+
+def test_l_line_satellites_are_not_other_elements():
+    spec = edx_spectrum({("La", "L"): 60000.0, ("O", "K"): 20000.0}, noise=False)
+    e = spec.e_ev
+    # La Lβ2 / Lγ1 at 5.38 / 5.79 keV and a strong M group at 0.83 keV
+    spec.y = spec.y + gauss(e, 5384.0, 150.0, 9000.0) + gauss(e, 5789.0, 150.0, 5000.0)
+    found = {s for s, _ in E.detect(spec, E.Settings())}
+    assert {"La", "O"} <= found and not found & {"Cr", "Mn"}

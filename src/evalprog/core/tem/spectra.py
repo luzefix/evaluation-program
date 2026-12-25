@@ -155,13 +155,42 @@ def is_spectral(im) -> bool:
     return im.kind in ("spectrum", "spectrum image") and _unit_factor(im.axes[0].units) is not None
 
 
+def dead_channels(y: np.ndarray) -> np.ndarray:
+    """Indices of dead detector channels: narrow dips far below both neighbourhoods."""
+    y = np.asarray(y, float)
+    k = 3
+    if y.size < 2 * k + 1:
+        return np.array([], int)
+    side = np.minimum(y[:-2 * k], y[2 * k:])
+    mid = y[k:-k]
+    bad = (side > 0) & (mid < 0.85 * side) & (side - mid > 8 * np.sqrt(np.abs(side)))
+    return np.nonzero(bad)[0] + k
+
+
+def _repair(data: np.ndarray) -> np.ndarray:
+    """Dead channels of EELS data (energy first) replaced by the mean of their neighbourhood."""
+    total = data if data.ndim == 1 else data.reshape(data.shape[0], -1).sum(axis=1)
+    bad = dead_channels(total)
+    if bad.size:
+        data = data.copy()
+        good = np.setdiff1d(np.arange(len(total)), bad)
+        for i in bad:
+            lo, hi = good[good < i], good[good > i]
+            if lo.size and hi.size:
+                data[i] = 0.5 * (data[lo[-1]] + data[hi[0]])
+    return data
+
+
 def spectrum_of(im, roi_nm=None) -> Spectrum:
     """Spectrum of a DM data set: a 1D spectrum as it is, a spectrum image summed over the
     region ``roi_nm`` (nm; None: whole map)."""
     if not is_spectral(im):
         raise ValueError(f"{im.name}: no spectrum (kind {im.kind!r}, units {im.axes[0].units!r})")
     if im.kind == "spectrum":
-        return Spectrum(_energy_axis(im), np.asarray(im.data, float), im.name, guess_kind(im), 1,
+        y = np.asarray(im.data, float)
+        if guess_kind(im) == "EELS":
+            y = _repair(y)
+        return Spectrum(_energy_axis(im), y, im.name, guess_kind(im), 1,
                         acquisition_params(im))
     return cube_of(im).spectrum(roi_nm)
 
@@ -169,7 +198,10 @@ def spectrum_of(im, roi_nm=None) -> Spectrum:
 def cube_of(im) -> Cube:
     if im.kind != "spectrum image" or not is_spectral(im):
         raise ValueError(f"{im.name}: not a spectrum image")
-    return Cube(_energy_axis(im), np.asarray(im.data, float), im.axes[-1].scale_nm, im.axes[-2].scale_nm,
+    data = np.asarray(im.data, float)
+    if guess_kind(im) == "EELS":
+        data = _repair(data)
+    return Cube(_energy_axis(im), data, im.axes[-1].scale_nm, im.axes[-2].scale_nm,
                 im.name, guess_kind(im), acquisition_params(im))
 
 

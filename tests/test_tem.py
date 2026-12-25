@@ -99,3 +99,11 @@ def test_manual_angle_and_reverse():
     assert r.angle == pytest.approx(180.0) or r.angle == pytest.approx(-180.0)
     film = r.film_layer()
     assert film.thickness == pytest.approx(10.0, abs=0.3)
+
+
+def test_interfaces_set_by_hand():
+    y, x = np.mgrid[0:200, 0:300]
+    img = 100.0 + 50.0 * (x > 120) + 10.0 * np.cos(2 * np.pi * x / 8.0)
+    r = A.evaluate(img, 0.05, A.Settings(angle=0.0, lattice=False, positions=(6.0, 11.0)))
+    assert [i.position for i in r.interfaces] == [6.0, 11.0]
+    assert r.main_results()["thickness"][0] == pytest.approx(5.0)

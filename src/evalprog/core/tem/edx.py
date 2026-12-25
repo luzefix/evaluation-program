@@ -302,29 +302,57 @@ def background(spec: Spectrum, st: Settings) -> np.ndarray:
     return snip(spec.y, st.bg_width_ev / spec.dispersion, smooth=sm)
 
 
-# Mβ energies (eV) of the heavy elements, fitted together with Mα
-_M_BETA = {"Hf": 1700.0, "Ta": 1765.0, "W": 1835.0, "Re": 1906.0, "Ir": 2053.0, "Pt": 2127.0, "Au": 2205.0,
-           "Pb": 2443.0, "Bi": 2526.0}
-M_MASK_EV = 100.0    # automatic search: no element whose main line is this close to an M line
+# weak lines that are not part of the quantified family (eV). The intensity relative to the main
+# line depends on excitation and detector, so each group is fitted with its own amplitude
+_L_SATELLITES = {   # element: (Ll, Lβ2, Lγ1)
+    "Ba": (3954, 5157, 5531), "La": (4124, 5384, 5789), "Ce": (4288, 5613, 6052), "Pr": (4453, 5850, 6322),
+    "Nd": (4633, 6089, 6602), "Sm": (4994, 6587, 7178), "Gd": (5362, 7103, 7786), "Hf": (6960, 9347, 10516),
+    "Ta": (7173, 9652, 10895), "W": (7388, 9964, 11286), "Re": (7604, 10275, 11685), "Ir": (8041, 10920, 12513),
+    "Pt": (8268, 11251, 12942), "Au": (8494, 11585, 13382), "Pb": (9185, 12623, 14764),
+    "Bi": (9420, 12980, 15248)}
+_L_GAMMA3 = {"Ba": 5797, "La": 6075, "Ce": 6342, "Pr": 6616, "Nd": 6901}
+_M_BETA = {"Hf": 1700, "Ta": 1765, "W": 1835, "Re": 1906, "Ir": 2053, "Pt": 2127, "Au": 2205, "Pb": 2443,
+           "Bi": 2526}
+MASK_EV = 100.0      # a satellite this close to another element's main line
+TRACE = 0.01         # automatic search: smallest atomic fraction reported
 
 
-def _m_templates(e_ev: np.ndarray, items: list, st: Settings) -> np.ndarray:
-    """Unit-area templates of the M lines of the elements fitted with their L lines. The M/L
-    intensity ratio is not fixed, so each gets its own amplitude; it is not quantified."""
+def satellites(sym: str, fam: str) -> list:
+    """[(lines [(eV, weight)], limit)] of the weak line groups that come with a fitted family.
+    ``limit``: a group explains a peak of up to this fraction of the main line's intensity."""
+    el = ELEMENTS[sym]
+    out = []
+    if fam == "K" and el.lines.get("La", 0) > 600:                 # L lines of the K elements
+        out.append(([(el.lines["La"], 1.0), (el.lines.get("Lb", el.lines["La"]), 0.3)], 0.6))
+    if fam == "L":
+        if sym in _L_SATELLITES:
+            ll, lb2, lg = _L_SATELLITES[sym]
+            out.append(([(ll, 1.0)], 0.1))
+            out.append(([(lb2, 1.0)], 0.3))
+            out.append(([(lg, 1.0)] + ([(_L_GAMMA3[sym], 0.4)] if sym in _L_GAMMA3 else []), 0.2))
+        if "Ma" in el.lines:
+            out.append(([(el.lines["Ma"], 1.0)] + ([(_M_BETA[sym], 0.6)] if sym in _M_BETA else []), 6.0))      # M yields are large
+    return out
+
+
+def _satellite_templates(e_ev: np.ndarray, items: list, st: Settings) -> np.ndarray:
+    """Unit-area templates of the satellite groups of the fitted elements. A group that sits on
+    the main line of another fitted element is left out (that element takes the counts)."""
     ds = float(np.median(np.diff(e_ev)))
+    main = [(it, family_lines(*it)[0][1]) for it in items]
     cols = []
     for sym, fam in items:
-        if fam != "L" or "Ma" not in ELEMENTS[sym].lines or (sym, "M") in items:
-            continue
-        lines = [(ELEMENTS[sym].lines["Ma"], 1.0)]
-        if sym in _M_BETA:
-            lines.append((_M_BETA[sym], 0.6))
-        t = np.zeros_like(e_ev, dtype=float)
-        for e0, w in lines:
-            e0 = e0 + st.shift_ev
-            sg = float(fwhm_ev(e0, st.fwhm_mn)) / SIGMA_FWHM
-            t += w * ds / (sg * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((e_ev - e0) / sg) ** 2)
-        cols.append(t / sum(w for _, w in lines))
+        for lines, _ in satellites(sym, fam):
+            if (sym, "M") in items and lines[0][0] == ELEMENTS[sym].lines.get("Ma"):
+                continue
+            if any(it[0] != sym and abs(e1 - lines[0][0]) <= MASK_EV for it, e1 in main):
+                continue
+            t = np.zeros_like(e_ev, dtype=float)
+            for e0, w in lines:
+                e0 = e0 + st.shift_ev
+                sg = float(fwhm_ev(e0, st.fwhm_mn)) / SIGMA_FWHM
+                t += w * ds / (sg * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((e_ev - e0) / sg) ** 2)
+            cols.append(t / sum(w for _, w in lines))
     return np.column_stack(cols) if cols else np.zeros((len(e_ev), 0))
 
 
@@ -352,7 +380,7 @@ def _in_range(sym, fam, lo, hi, st) -> bool:
 
 def _nnls_fit(spec: Spectrum, bg, items, st, lo, hi):
     e, y = spec.e_ev, spec.y
-    T = np.column_stack([templates(e, items, st), _m_templates(e, items, st)])
+    T = np.column_stack([templates(e, items, st), _satellite_templates(e, items, st)])
     m = (e >= lo) & (e <= hi)
     w = 1.0 / np.sqrt(np.maximum(ndimage.uniform_filter1d(y, 5, mode="nearest")[m], 1.0))
     Aw = T[m] * w[:, None]
@@ -387,6 +415,48 @@ def _screen(spec, bg, lo, hi, st) -> list:
     return out
 
 
+def _without_satellite_peaks(spec: Spectrum, bg, items: list, st: Settings) -> list:
+    """Candidates of the automatic search without those that are only a weak line of a stronger
+    element (e.g. the La Lβ2 peak taken for Cr, the Ir M lines taken for P or Zr)."""
+    e, net = spec.e_ev, spec.y - bg
+
+    def window(e0):                            # (net counts, significance) around a line
+        e1 = e0 + st.shift_ev
+        h = 0.7 * float(fwhm_ev(e1, st.fwhm_mn))
+        m = (e >= e1 - h) & (e <= e1 + h)
+        n = float(net[m].sum())
+        return n, n / float(np.sqrt(max(spec.y[m].sum(), 1.0)))
+
+    def counts(it):
+        return window(family_lines(*it)[0][1])[0]
+
+    def heavy(it):
+        """A heavy element that shows both Lα and Lβ (or a strong Lα, if Lβ is beyond the end of
+        the spectrum): its M lines and weak L lines are there too."""
+        el = ELEMENTS[it[0]]
+        if it[1] != "L" or el.Z < 56 or "Lb" not in el.lines:
+            return False
+        a, sa = window(el.lines["La"])
+        fw = float(fwhm_ev(el.lines["La"], st.fwhm_mn))
+        if a <= max(window(el.lines["La"] - 1.2 * fw)[0], window(el.lines["La"] + 1.2 * fw)[0]):
+            return False                       # not a peak of its own, only the flank of another
+        if el.lines["Lb"] + st.shift_ev > e[-1]:
+            return sa >= 5 * st.min_sig
+        b, sb = window(el.lines["Lb"])
+        return min(sa, sb) >= st.min_sig and 0.25 <= b / a <= 2.0
+
+    kept, lines = [], []                       # lines: (energy, largest counts it can explain)
+    # the heavy elements first: their M lines can be stronger than the L lines themselves
+    for first, c, it in sorted(((heavy(it), counts(it), it) for it in items), reverse=True):
+        e1 = family_lines(*it)[0][1]
+        if not first and any(abs(e1 - x) <= MASK_EV and c <= lim for x, lim in lines):
+            continue
+        kept.append(it)
+        lines += [(grp[0][0], limit * c) for grp, limit in satellites(*it)
+                  if first or it[1] == "K"]
+    return [it for it in items if it in kept]
+
+
 def fit(spec: Spectrum, items: list, st: Settings | None = None, bg: np.ndarray | None = None):
     """Fit the given (symbol, family) list. Returns (fits, model, bg, (lo, hi))."""
     st = st or Settings()
@@ -410,14 +480,7 @@ def detect(spec: Spectrum, st: Settings | None = None, bg=None) -> list:
     if bg is None:
         bg = background(spec, st)
     items = _screen(spec, bg, lo, hi, st)
-    # heavy elements that are clearly there by their L lines explain the peaks at their M lines
-    heavy = [(s, f) for s, f in items if f == "L" and "Ma" in ELEMENTS[s].lines]
-    if heavy:
-        x, err, _ = _nnls_fit(spec, bg, heavy, st, lo, hi)
-        m_lines = [ELEMENTS[s].lines["Ma"] for i, (s, _) in enumerate(heavy)
-                   if x[i] / max(err[i], 1e-30) >= st.min_sig]
-        items = [(s, f) for s, f in items if (s, f) in heavy
-                 or all(abs(family_lines(s, f)[0][1] - m) > M_MASK_EV for m in m_lines)]
+    items = _without_satellite_peaks(spec, bg, items, st)
     while items:
         x, err, _ = _nnls_fit(spec, bg, items, st, lo, hi)
         sig = x[:len(items)] / np.maximum(err[:len(items)], 1e-30)
@@ -425,6 +488,15 @@ def detect(spec: Spectrum, st: Settings | None = None, bg=None) -> list:
         if sig[k] >= st.min_sig:
             break
         items.pop(k)
+    # the automatic search does not report traces: on real spectra they are mostly misfits of the
+    # background and of peak shapes (type the element to fit it anyway)
+    while len(items) > 2:
+        x, _, _ = _nnls_fit(spec, bg, items, st, lo, hi)
+        at = atomic_fractions({s: x[i] for i, (s, _) in enumerate(items)})      # without k: not a calibration matter
+        sym = min(at, key=lambda k: float(at[k]))
+        if not float(at[sym]) < TRACE:
+            break
+        items = [it for it in items if it[0] != sym]
     return items
 
 
@@ -489,7 +561,7 @@ def evaluate(spec: Spectrum, elements: list | None = None, st: Settings | None =
     bg = background(spec, st)
     if elements is None:
         elements = detect(spec, st, bg)
-        notes.append("elements found automatically")
+        notes.append("elements found automatically (traces below 1 at% are left out: type them to fit them)")
     fits, model, bg, rng = fit(spec, elements, st, bg)
     if not any(k != 1.0 for k in st.k.values()):
         notes.append("k-factors are all 1: the composition is only a first guess (uncalibrated); enter "

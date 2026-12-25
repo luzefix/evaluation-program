@@ -180,7 +180,7 @@ class SpectroscopyPanel:
             ("Profile bin", self.sp_bnm), self.btn_maps, self.btn_tmap])
 
         # ---- export
-        self.btn_save_spec = QPushButton("Save spectrum + fit (.csv)")
+        self.btn_save_spec = QPushButton("Save spectrum + fit (.csv, .png)")
         self.btn_save_spec.clicked.connect(self.on_save_spectrum)
         self.btn_save_res = QPushButton("Save EDX / EELS results (.csv)")
         self.btn_save_res.clicked.connect(self.on_save_results)
@@ -722,6 +722,7 @@ class SpectroscopyPanel:
                     cols.append((f"Background {er.edge.name}", "", "power law", bgc))
             p = self._out_dir() / f"{self._stem()}_{self.mode()}_spectrum.csv"
             write_origin(p, self._meta(f"{self.mode()} spectrum"), cols)
+            save_canvas(self.plot.figure, p.with_suffix(".png"), self.tem.export.dpi(), size=(9, 6))
             self.tem.log(f"Spectrum saved: {p}")
         except Exception as exc:
             show_error(self.tem, "Save spectrum", exc)

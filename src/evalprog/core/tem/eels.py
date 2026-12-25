@@ -504,6 +504,8 @@ def detect_edges(spec: Spectrum, st: Settings | None = None, shells: str = "KLM"
     a usable pre-edge window are skipped."""
     st = st or Settings()
     e = spec.e_ev + st.shift_ev
+    zl = zero_loss(spec)
+    low_loss = zl is not None and zl.ok
     out = []
     for ed in EDGES:
         if ed.shell not in shells or ed.onset < max(e[0] + 30, min_onset) or ed.onset + 10 > e[-1]:
@@ -512,7 +514,7 @@ def detect_edges(spec: Spectrum, st: Settings | None = None, shells: str = "KLM"
             r = integrate_edge(spec, ed, Settings(**{**st.__dict__, "delta_ev": 30.0, "stop_at_next": False}))
         except ValueError:
             continue
-        if r.sig >= st.min_sig and r.intensity > 0:
+        if r.sig >= st.min_sig and r.intensity > 0 and (not low_loss or _clear_jump(spec, r, e)):
             out.append((ed, r.sig))
     # a strong edge leaves a tail that makes the next table entries 'significant': keep the
     # strongest entry of every group of edges closer than 25 eV
@@ -522,6 +524,16 @@ def detect_edges(spec: Spectrum, st: Settings | None = None, shells: str = "KLM"
         if all(abs(ed.onset - k.onset) > 25.0 for k, _ in kept):
             kept.append((ed, sig))
     return sorted(kept, key=lambda t: t[0].onset)
+
+
+def _clear_jump(spec: Spectrum, r: EdgeResult, e: np.ndarray) -> bool:
+    """In a low-loss spectrum the background after the plasmons is often not a power law, and the
+    misfit looks like a weak edge. Require a step that is large compared with the (smoothed)
+    misfit in the pre-edge window."""
+    m = (e >= r.pre[0]) & (e <= r.pre[1])
+    n = max(int(round(3.0 / spec.dispersion)), 1)
+    res = ndimage.uniform_filter1d(spec.y[m] / np.maximum(power_law(e[m], r.lnA, r.r), 1e-12) - 1.0, n)
+    return bool(r.snr_jump >= max(0.15, 10.0 * float(np.std(res))))
 
 
 def white_lines(spec: Spectrum, res: EdgeResult, st: Settings) -> WhiteLines | None:
