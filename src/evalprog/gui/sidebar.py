@@ -38,6 +38,7 @@ DESCRIPTIONS = {
     "Ellipsometry": "Ψ and Δ spectra: optical constants and thickness",
     "TEM": "Cross sections (.dm3/.dm4): film thickness, interface width, lattice repeats and strain",
     "EBSD": "Orientation maps (.ang/.ctf/.h5oina): IPF maps, grains and size statistics, misorientation, pole figures",
+    "Lamella 3D": "SEM image of a FIB lamella: 3D model, channel width, contact distances and pads for the lock-in program",
     "Start": "Pick up where you left off, or start a new evaluation",
     "R(T)": "Resistance against temperature: transitions, RRR and fits",
     "R(H) / Harmonics": "Field sweeps: harmonics, Hall, symmetrisation, comparison of temperatures",
@@ -96,6 +97,9 @@ def _glyph_paths(name: str):
                 [(0.8, 0.4), (0.92, 0.7), (0.62, 0.9), (0.3, 0.62)],
                 [(0.5, 0.45), (0.3, 0.62), (0.62, 0.9), (0.92, 0.7), (0.8, 0.4)],
                 [(0.08, 0.3), (0.3, 0.62), (0.2, 0.9)]]
+    if name == "Lamella 3D":    # flat box in perspective
+        return [[(0.08, 0.42), (0.55, 0.22), (0.92, 0.5), (0.45, 0.7), (0.08, 0.42)],
+                [(0.08, 0.42), (0.08, 0.28), (0.55, 0.08), (0.92, 0.36), (0.92, 0.5)], [(0.55, 0.22), (0.55, 0.08)]]
     if name == "R(T)":          # superconducting transition
         return [_curve(lambda x: 0.12 + 0.7 / (1 + g(-(x - 0.4) / 0.03)) + 0.12 * max(x - 0.4, 0), 70)]
     if name == "Start":         # house

@@ -46,6 +46,7 @@ METHODS: list[Method] = [
     Method("ellipsometry", "Ellipsometry", "Structure", "film", "ellipsometry_tab", "EllipsometryTab"),
     Method("tem", "TEM", "Structure", "both", "tem_tab", "TEMTab"),
     Method("ebsd", "EBSD", "Structure", "both", "ebsd_tab", "EBSDTab"),
+    Method("lamella", "Lamella 3D", "Structure", "both", "lamella_tab", "LamellaTab"),
     # ---- Transport
     Method("rt", "R(T)", "Transport", "both", "rt_tab", "RTTab"),
     Method("harmonics", "R(H) / Harmonics", "Transport", "film", "harmonics_tab", "HarmonicsTab",

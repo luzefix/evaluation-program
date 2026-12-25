@@ -396,6 +396,20 @@ sequence is the plan at the start of the ellipsometry, not a record of the depos
 * **Database**: grain statistics, texture maxima and the grain-size and misorientation
   distributions are saved with the measurement.
 
+## Lamella 3D
+
+3D model of a FIB lamella from an SEM image. Open an untilted top view, click the lamella and the contacts (or draw
+contacts as rectangles), enter the thickness or measure it in a tilted or edge-on image, choose I1 and I2 and connect
+the contacts with the pads of the sample holder.
+
+* **Channel width and contact distances** are calculated from the current flow in the marked shape, so voltage contacts
+  at the end of arms or meanders count where their arm leaves the channel (uniform thickness, isotropic resistivity).
+* The image must show the side that faces up on the holder; a mirrored image swaps the Hall sign.
+* **Save model…**: `.lam3d` with the image, or a small one without it for the lab book.
+* **Save for lock-in program…**: wiring file for *Kontaktierung → Laden …*. The lock-in program has the same window
+  under *Kontaktierung → Aus SEM-Bild …*.
+* The code in `src/evalprog/lamella3d` is a copy shared with the lock-in program; do not edit it here.
+
 ## TEM
 
 * **Files**: Gatan DigitalMicrograph `.dm3` / `.dm4` (read without extra packages). Every

@@ -13,7 +13,7 @@ import evalprog
 SECTIONS = {
     "2θ-ω scan": "XRD", "XRD": "XRD", "Rocking curve": "Rocking curve", "XRR": "XRR", "RSM": "RSM",
     "R(T)": "R(T)", "IV": "IV", "R(H) / Harmonics": "R(H) / Harmonics", "Noise": "Noise",
-    "Relaxation": "Relaxation and f-Sweep", "f-Sweep": "Relaxation and f-Sweep", "AFM": "AFM", "TEM": "TEM", "EBSD": "EBSD",
+    "Relaxation": "Relaxation and f-Sweep", "f-Sweep": "Relaxation and f-Sweep", "AFM": "AFM", "TEM": "TEM", "EBSD": "EBSD", "Lamella 3D": "Lamella 3D",
     "Phase diagram": "Phase diagram", "Ellipsometry": "Ellipsometry", "Database": "Database",
     "Planer": "Database", "Resources": "Resources", "Crystal growth": "Resources", "MAD growth": "Database", "To-dos": "To-dos", "Start": "Everyday workflow",
 }
