@@ -124,7 +124,7 @@ def acquisition_params(im) -> dict:
     (collection), 'alpha_mrad' (convergence), 'dispersion_eV', 'exposure_s', 'live_time_s'."""
     tags = im.tags or {}
     out = {}
-    v = _find_key(tags.get("Microscope Info", {}), "voltage")
+    v = (tags.get("Microscope Info") or {}).get("Voltage")   # not "Formatted Voltage" ('200kV')
     if v:
         out["E0_kV"] = float(v) / 1e3 if float(v) > 1e3 else float(v)
     b = _find_key(tags.get("EELS", tags), "collection semi-angle")
@@ -137,7 +137,7 @@ def acquisition_params(im) -> dict:
     if ex:
         out["exposure_s"] = float(ex)
     lt = _find_key(tags.get("EDS", tags.get("EDX", {})), "live time")
-    if lt:
+    if isinstance(lt, (int, float)):       # spectrum images hold a per-pixel live time map
         out["live_time_s"] = float(lt)
     out["dispersion_eV"] = abs(im.axes[0].scale * (_unit_factor(im.axes[0].units) or 1.0))
     return out

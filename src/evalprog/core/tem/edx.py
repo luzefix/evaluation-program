@@ -302,6 +302,32 @@ def background(spec: Spectrum, st: Settings) -> np.ndarray:
     return snip(spec.y, st.bg_width_ev / spec.dispersion, smooth=sm)
 
 
+# Mβ energies (eV) of the heavy elements, fitted together with Mα
+_M_BETA = {"Hf": 1700.0, "Ta": 1765.0, "W": 1835.0, "Re": 1906.0, "Ir": 2053.0, "Pt": 2127.0, "Au": 2205.0,
+           "Pb": 2443.0, "Bi": 2526.0}
+M_MASK_EV = 100.0    # automatic search: no element whose main line is this close to an M line
+
+
+def _m_templates(e_ev: np.ndarray, items: list, st: Settings) -> np.ndarray:
+    """Unit-area templates of the M lines of the elements fitted with their L lines. The M/L
+    intensity ratio is not fixed, so each gets its own amplitude; it is not quantified."""
+    ds = float(np.median(np.diff(e_ev)))
+    cols = []
+    for sym, fam in items:
+        if fam != "L" or "Ma" not in ELEMENTS[sym].lines or (sym, "M") in items:
+            continue
+        lines = [(ELEMENTS[sym].lines["Ma"], 1.0)]
+        if sym in _M_BETA:
+            lines.append((_M_BETA[sym], 0.6))
+        t = np.zeros_like(e_ev, dtype=float)
+        for e0, w in lines:
+            e0 = e0 + st.shift_ev
+            sg = float(fwhm_ev(e0, st.fwhm_mn)) / SIGMA_FWHM
+            t += w * ds / (sg * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((e_ev - e0) / sg) ** 2)
+        cols.append(t / sum(w for _, w in lines))
+    return np.column_stack(cols) if cols else np.zeros((len(e_ev), 0))
+
+
 def templates(e_ev: np.ndarray, items: list, st: Settings) -> np.ndarray:
     """(nchan, n) unit-area templates (Gaussians of the detector resolution at the lines of the
     family, weighted by the relative line intensities)."""
@@ -326,7 +352,7 @@ def _in_range(sym, fam, lo, hi, st) -> bool:
 
 def _nnls_fit(spec: Spectrum, bg, items, st, lo, hi):
     e, y = spec.e_ev, spec.y
-    T = templates(e, items, st)
+    T = np.column_stack([templates(e, items, st), _m_templates(e, items, st)])
     m = (e >= lo) & (e <= hi)
     w = 1.0 / np.sqrt(np.maximum(ndimage.uniform_filter1d(y, 5, mode="nearest")[m], 1.0))
     Aw = T[m] * w[:, None]
@@ -384,9 +410,17 @@ def detect(spec: Spectrum, st: Settings | None = None, bg=None) -> list:
     if bg is None:
         bg = background(spec, st)
     items = _screen(spec, bg, lo, hi, st)
+    # heavy elements that are clearly there by their L lines explain the peaks at their M lines
+    heavy = [(s, f) for s, f in items if f == "L" and "Ma" in ELEMENTS[s].lines]
+    if heavy:
+        x, err, _ = _nnls_fit(spec, bg, heavy, st, lo, hi)
+        m_lines = [ELEMENTS[s].lines["Ma"] for i, (s, _) in enumerate(heavy)
+                   if x[i] / max(err[i], 1e-30) >= st.min_sig]
+        items = [(s, f) for s, f in items if (s, f) in heavy
+                 or all(abs(family_lines(s, f)[0][1] - m) > M_MASK_EV for m in m_lines)]
     while items:
         x, err, _ = _nnls_fit(spec, bg, items, st, lo, hi)
-        sig = x / np.maximum(err, 1e-30)
+        sig = x[:len(items)] / np.maximum(err[:len(items)], 1e-30)
         k = int(np.argmin(sig))
         if sig[k] >= st.min_sig:
             break
