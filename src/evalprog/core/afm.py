@@ -1195,10 +1195,11 @@ class ProfileSteps:
     heights: np.ndarray       # signed step heights (rise along the profile)
     errors: np.ndarray        # 1σ (fit covariance scaled by the residual)
     slope: float              # residual slope along the profile (height unit / nm)
-    terraces: np.ndarray      # terrace widths between neighbouring edges (nm)
+    terraces: np.ndarray      # terrace widths between neighbouring counted edges (nm)
     model: np.ndarray         # fitted staircase on the profile grid
     used: np.ndarray          # points used in the fit (edge zones excluded)
     residual_rms: float
+    counted: np.ndarray       # edges that enter step height, terrace width and miscut
 
 
 def _staircase_fit(s, h, edges, edge_exclusion_nm, curvature=False, exclude=()):
@@ -1234,7 +1235,12 @@ def profile_steps(s, h, min_step=None, edge_exclusion_nm=20.0, smooth_nm=0.0,
     is below ``min_step``/2 (noise, roughness) are dropped and the fit repeated.
     ``drop_pairs``: two neighbouring edges of opposite sign that return to the same
     level (|H1 + H2| < min_step/2, closer than 3 × edge_exclusion_nm) are a pit or
-    an island crossed by the profile, not two steps – they are removed as well."""
+    an island crossed by the profile, not two steps – they are removed as well.
+
+    Of the fitted edges only those in the main direction (sign of the summed height)
+    with at least half the reference step are ``counted``; small counter-edges
+    (noise, pits) would pull the mean step and terrace width down. The threshold
+    uses the reference step, so the result does not independently confirm it."""
     if min_step is None:
         min_step = 0.5 * reference_step
     s = np.asarray(s, float)
@@ -1273,9 +1279,12 @@ def profile_steps(s, h, min_step=None, edge_exclusion_nm=20.0, smooth_nm=0.0,
         if not drop.any():
             break
         edges = edges[~drop]
-    return ProfileSteps(edges=edges, heights=coef[k0:], errors=err[k0:], slope=float(coef[1]),
-                        terraces=np.diff(edges), model=A @ coef, used=used,
-                        residual_rms=float(np.sqrt(np.mean(res ** 2))))
+    H = coef[k0:]
+    big = np.abs(H) >= 0.5 * reference_step
+    counted = big & (np.sign(H) == np.sign(H[big].sum()))
+    return ProfileSteps(edges=edges, heights=H, errors=err[k0:], slope=float(coef[1]),
+                        terraces=np.diff(edges[counted]), model=A @ coef, used=used,
+                        residual_rms=float(np.sqrt(np.mean(res ** 2))), counted=counted)
 
 
 # --------------------------------------------------------------------------- step direction

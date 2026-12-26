@@ -732,13 +732,16 @@ class AFMTab(QWidget):
             fl_note = " (flattened)" if self.flat_view else ""
             if ps is not None and len(ps.heights):
                 for k, (e_, hgt, err) in enumerate(zip(ps.edges, ps.heights, ps.errors)):
+                    skipped = "" if ps.counted[k] else ", not counted"
                     rows.append((f"Profile step {k + 1} at {e_:.0f} nm", hgt, err, u,
-                                 f"= {hgt / ref:.2f} × reference" + fl_note))
-                hs = np.abs(ps.heights)
+                                 f"= {hgt / ref:.2f} × reference" + skipped + fl_note))
+                hs = np.abs(ps.heights[ps.counted])
                 n = len(hs)
-                sem = hs.std(ddof=1) / np.sqrt(n) if n > 1 else float(ps.errors[0])
-                rows.append(("Mean |step| (profile)", hs.mean(), sem, u,
-                             f"{n} steps, ± = std/√N; = {hs.mean() / ref:.3f} × reference" + fl_note))
+                if n:
+                    sem = hs.std(ddof=1) / np.sqrt(n) if n > 1 else float(ps.errors[ps.counted][0])
+                    rows.append(("Mean |step| (profile)", hs.mean(), sem, u,
+                                 f"{n} of {len(ps.heights)} edges (main direction, at least half the reference; "
+                                 f"no independent check of it), ± = std/√N; = {hs.mean() / ref:.3f} × reference" + fl_note))
                 if len(ps.terraces):
                     tw = ps.terraces.mean()
                     tw_e = ps.terraces.std(ddof=1) / np.sqrt(len(ps.terraces)) if len(ps.terraces) > 1 else np.nan
@@ -1058,10 +1061,11 @@ class AFMTab(QWidget):
             ps = self.prof_steps
             if ps is not None and len(ps.heights):
                 self.ax_prof.plot(s, ps.model, "-", color="tab:red", lw=1, label="staircase fit")
-                for e_, hgt in zip(ps.edges, ps.heights):
-                    self.ax_prof.axvline(e_, color="tab:red", lw=0.5, ls=":")
+                for e_, hgt, counted in zip(ps.edges, ps.heights, ps.counted):
+                    col = "tab:red" if counted else "0.6"
+                    self.ax_prof.axvline(e_, color=col, lw=0.5, ls=":")
                     self.ax_prof.annotate(f"{hgt:+.3f}", (e_, np.interp(e_, s, ps.model)), fontsize=7,
-                                          color="tab:red", xytext=(3, 3), textcoords="offset points")
+                                          color=col, xytext=(3, 3), textcoords="offset points")
                 self.ax_prof.legend(loc="best", fontsize=7)
             self.ax_prof.set_xlabel("distance (nm)")
             self.ax_prof.set_ylabel(f"height ({ch.unit})" + (" (flattened)" if self.flat_view else ""))
@@ -1173,7 +1177,8 @@ class AFMTab(QWidget):
             curves.append(Curve("profile", self.profile[0], self.profile[1], "distance (nm)", f"height ({u})",
                                 kind="Line profile", steps=corr + (flat if self.flat_view else [])))
             steps.append(step("line profile", line_nm=[float(v) for p in self.profile[2:4] for v in p],
-                              width_px=self.sp_width.value(), min_step=self.sp_minstep.value()))
+                              width_px=self.sp_width.value(), min_step=self.sp_minstep.value(),
+                              counted_min_step_nm=0.5 * self.sp_ref.value()))
         for k, name in (("psd_fast", "PSD fast axis"), ("psd_slow", "PSD slow axis")):
             fx, p = self.stats[k]
             curves.append(Curve(name, np.asarray(fx, float) * 1e3, p, "spatial frequency (µm⁻¹)", f"PSD ({u}² nm)",
