@@ -251,6 +251,19 @@ def test_summary_xrr_thickness_and_afm_roughness():
     assert "<td>24.10 ± 0.20</td><td>0.21</td>" in body
 
 
+def test_afm_steps_and_image_width():
+    res = [Result("Sq", 0.21, None, "nm"), Result("Sa", 0.17, None, "nm"),
+           Result("Mean |step| (profile)", 0.391, 0.004, "nm"), Result("Mean terrace width (profile)", 210., 12., "nm"),
+           Result("Miscut angle", 0.107, None, "deg"), Result("Line step 1 (line fit)", 0.388, 0.003, "nm")]
+    m = Measurement("S", "AFM", raw_path="20261214_S.spm", results=res, settings={"width_nm": 5000.0})
+    row = labbook.build_row("AFM", [m], "AFM", when=WHEN, figures=["a.png", "b.png"])
+    body = labbook.insert_thin_film(TEMPLATE, "Atomic Force Microscope", row)
+    left = body[body.index("Force Microscope</a>"):body.index("Overview:")]
+    assert "2026-12-14, 5 µm" in left and "Mean |step| (profile) = 0.3910 ± 0.0040 nm" in left
+    assert "Line step 1 (line fit)" in left and "Miscut angle = 0.107 °" in left and "Sa =" not in left
+    assert "a.png" in body and "b.png" in body
+
+
 def test_main_axes_only_export(tmp_path):
     import matplotlib
     matplotlib.use("Agg")

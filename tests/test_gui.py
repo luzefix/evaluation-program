@@ -284,6 +284,13 @@ def test_afm_tab(window, tmp_path):
     assert tab.levelfit.ladder["step"] == pytest.approx(0.3905, abs=0.04)
     tab.flush_plots()
     tab.plot_hist.figure.savefig(tmp_path / "afm_hist.png")
+    # lab book: step heights visible, image and histogram together in one row
+    row = tab.db.labbook_row([tab.db_record()], "AFM")
+    main = [r[0] for r in row.groups[0][1]]
+    assert main[0] == "Sq" and "Step height, all levels (histogram)" in main and "Mean |step| (profile)" in main
+    assert not any(n.startswith(("Level", "Profile step")) for n in main)
+    figs = tab.db._labbook_paths(tmp_path / "lb.png", [])
+    assert [p.name for p in figs] == ["lb.png", "lb_2.png"] and all(p.exists() for p in figs)
     tab.clear_roi()
     tab.cb_bow.setCurrentText("3")
     assert tab.wait()

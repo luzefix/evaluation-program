@@ -776,7 +776,9 @@ def _thin_heading(row: Row, label: str) -> str:
     """'2026-12-14', or 'Rocking curve, 2026-12-14' for an export the method name does not cover."""
     named = row.title == row.section and (label.lower() in row.title.lower()
                                           or cfg.technique(row.technique)["section"] in ("afm", "ellipso"))
-    return row.day if named else f"{row.title}, {row.day}"
+    show = cfg.technique(row.technique).get("heading")
+    extra = "".join(f", {v} {u}".rstrip() for n, v, u in row.params if n == show)
+    return (row.day if named else f"{row.title}, {row.day}") + extra
 
 
 def key_html(row: Row, label: str = "") -> str:
