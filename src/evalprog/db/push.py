@@ -329,8 +329,7 @@ def _result_items(t: Transport, base: str, mdir: str, m: Measurement, series: st
     v = last if last and t.read(f"{folder}/{name('_results.csv', last)}") == text else last + 1
     out = [Item("results", f"{folder}/{name('_results.csv', v)}", data=text, label=what)]
     for i, g in enumerate(ar._curve_groups(m.curves)):
-        df = pd.DataFrame({g[0].x_label: g[0].x, **{c.y_label if c.y_label not in (g[0].x_label,) else c.name:
-                                                    c.y for c in g}})
+        df = pd.DataFrame(ar.curve_columns(g))
         suffix = "_curves.csv" if i == 0 else f"_curves{i + 1}.csv"
         out.append(Item("curves", f"{folder}/{name(suffix, v)}",
                         data=df.to_csv(index=False, lineterminator="\n").encode("utf-8-sig"), label=what))

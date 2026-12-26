@@ -43,7 +43,9 @@ _form, _pair = form, pair
 
 def _standard_numbers(r, up, B, have: set) -> list:
     """Key numbers of a field sweep without any fit: MR = (R(B_max) − R(0)) / R(0) and R(0) of the
-    first harmonic (longitudinal sweeps), slope dRxy/dB of the antisymmetric part (Hall sweeps)."""
+    first harmonic (longitudinal sweeps); Hall sweeps: slope of the antisymmetric part at
+    |B| >= B_max/2 next to a constant anomalous part, R0·B + A·sgn(B), like the Hall fit
+    (dRxy/dB for a resistance, drhoxy/dB for a resistivity)."""
     cols = [c for c in r.value_cols if hh.harmonic_of(c) == 1] or list(r.value_cols)
     if not cols or B.size < 5:
         return []
@@ -57,8 +59,11 @@ def _standard_numbers(r, up, B, have: set) -> list:
             if "dRxy/dB" not in have:
                 y = up[f"{col}_antisym"].to_numpy(float)
                 ok = np.isfinite(B) & np.isfinite(y)
-                if ok.sum() >= 5:
-                    out.append(Result("dRxy/dB", float(np.polyfit(B[ok], y[ok], 1)[0]), None,
+                ok &= absb >= 0.5 * np.nanmax(absb)
+                if ok.sum() >= 5 and (B[ok] > 0).any() and (B[ok] < 0).any():
+                    X = np.column_stack([B[ok], np.sign(B[ok])])
+                    slope = float(np.linalg.lstsq(X, y[ok], rcond=None)[0][0])
+                    out.append(Result("drhoxy/dB" if "cm" in str(r.unit) else "dRxy/dB", slope, None,
                                       f"{r.unit}/T", name))
         else:
             y = up[f"{col}_sym"].to_numpy(float)

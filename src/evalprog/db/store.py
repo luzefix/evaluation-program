@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import io
 import json
 import math
@@ -185,6 +186,25 @@ BASE_COLUMNS = ["id", "sample", "sample_type", "technique", "label", "measured_a
 
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+_PM = re.compile(r"^\s*([-+−]?\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?)\s*(?:±|\+/-|\+-)\s*\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?\s*$")
+
+
+_NO_VALUE = ("unknown", "unbekannt", "?", "-", "–", "n/a")     # in a column of numbers: no value
+
+
+def _fill_num(par: pd.DataFrame) -> pd.DataFrame:
+    """Sample parameters written with an uncertainty ('39.878 ± 0.038') are stored as text: their
+    number for tables, sorting and axes. The text with the uncertainty stays in the database."""
+    miss = par["num"].isna() & par["value"].astype(str).str.contains("±|\\+/-|\\+-", regex=True)
+    if miss.any():
+        par["num"] = par["num"].astype(float)
+        for i in par.index[miss]:
+            m = _PM.match(str(par.at[i, "value"]))
+            if m:
+                par.at[i, "num"] = float(m.group(1).replace(",", ".").replace("−", "-"))
+    return par
 
 
 def _num(v):
@@ -465,7 +485,7 @@ class Database:
     def samples_frame(self) -> pd.DataFrame:
         """One row per sample with its parameters as extra columns."""
         df = pd.read_sql_query("SELECT * FROM samples ORDER BY name", self.con)
-        par = pd.read_sql_query("SELECT sample_id, key, value, num FROM sample_params", self.con)
+        par = _fill_num(pd.read_sql_query("SELECT sample_id, key, value, num FROM sample_params", self.con))
         if len(par):
             par["v"] = par["num"].where(par["num"].notna(), par["value"])
             wide = par.pivot_table(index="sample_id", columns="key", values="v", aggfunc="first")
@@ -638,7 +658,7 @@ class Database:
             base = base.merge(wide[main_cols + detail_cols], left_on="id", right_index=True, how="left")
         syn_key, syn = [], []
         if with_params:
-            par = pd.read_sql_query("SELECT sample_id, key, value, num, unit FROM sample_params", self.con)
+            par = _fill_num(pd.read_sql_query("SELECT sample_id, key, value, num, unit FROM sample_params", self.con))
             if len(par):
                 par["v"] = par["num"].astype(object).where(par["num"].notna(), par["value"])
                 units = par[par["unit"].fillna("") != ""].groupby("key")["unit"].agg(lambda s: s.mode().iloc[0])
@@ -654,7 +674,8 @@ class Database:
         base = base.drop(columns="sample_id")
         for c in base.columns[len(BASE_COLUMNS):]:
             conv = pd.to_numeric(base[c], errors="coerce")
-            if conv.notna().sum() == base[c].notna().sum():
+            text = base[c][conv.isna() & base[c].notna()]
+            if conv.notna().any() and text.astype(str).str.strip().str.lower().isin(_NO_VALUE).all() or not len(text):
                 base[c] = conv
         base.attrs.update(main=main_cols, detail=detail_cols, syn_key=syn_key, syn=syn)
         return base

@@ -141,6 +141,21 @@ def _curve_groups(curves):
     return groups
 
 
+def curve_columns(g) -> dict:
+    """{column name: values} of curves on the same x axis: the axis label, with the curve name
+    where several curves share one label (XRR: measured data and model)."""
+    x = g[0].x_label
+    labels = [c.y_label for c in g]
+    out = {x: g[0].x}
+    for c in g:
+        name = c.name if c.y_label == x else c.y_label if labels.count(c.y_label) == 1 else f"{c.y_label} {c.name}"
+        base, n = name, 2
+        while name in out:
+            name, n = f"{base} ({n})", n + 1
+        out[name] = c.y
+    return out
+
+
 def _write(path: Path, text: str | bytes):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -180,8 +195,7 @@ def archive(root, ms: list[Measurement], figure=None, series: str | None = None)
         _write(p, text)
         res.files.append(("results csv", p))
         for i, g in enumerate(_curve_groups(m.curves)):
-            df = pd.DataFrame({g[0].x_label: g[0].x, **{c.y_label if c.y_label not in (g[0].x_label,) else c.name:
-                                                        c.y for c in g}})
+            df = pd.DataFrame(curve_columns(g))
             body = df.to_csv(index=False, lineterminator="\n")
             suffix = "_curves.csv" if i == 0 else f"_curves{i + 1}.csv"
             cp = versioned(folder, base, suffix, v)

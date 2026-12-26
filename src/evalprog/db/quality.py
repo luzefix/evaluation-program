@@ -10,6 +10,7 @@ automatically; *Save to database* asks first and keeps the warning in the entry'
 from __future__ import annotations
 
 import math
+import re
 
 from . import labbook_config as cfg
 
@@ -19,6 +20,8 @@ REL_ERR_MIN = 1e-9      # error numerically zero: the fit parameter is not deter
 STRAIN_MAX = {"XRD": 5.0, "RSM": 5.0, "TEM": 10.0}     # %; TEM from an image is less exact
 RRR_MAX = 1000.0        # R at the lowest temperature is (nearly) zero: superconductor or no contact
 FC_RANGE = 10.0         # f-Scan: fc further than this factor outside the measured frequencies
+HALL_SLOPE_MAX = 50.0   # µΩ cm/T; a metallic film or crystal is far below (n = 1e19 cm^-3 gives about 60)
+RE_MR_FILE = re.compile(r"(?<![A-Za-z])mr(?![A-Za-z])|rxx", re.I)
 RSM_OFFSET_MAX = 1.0    # deg; larger corrections are almost always a wrong reference peak
 
 
@@ -62,6 +65,17 @@ def warnings_for(ms, technique: str = "") -> list[str]:
         settings = getattr(m, "settings", None) or {}
         if settings.get("default_geometry"):
             out.append("resistivity without sample size (cross section and length were 1 in MultiVu)")
+        if tech == "R(H)":
+            xy = any(r.key == "geometry" and str(r.value) == "xy" for r in res) or \
+                str(settings.get("Contact geometry", "")).startswith("Hall")
+            name = re.split(r"[\\/]", str(getattr(m, "raw_path", "") or ""))[-1]
+            if xy and RE_MR_FILE.search(name) and "hall" not in name.lower() and "rxy" not in name.lower():
+                out.append("evaluated as Hall signal, but the file name says MR / Rxx")
+            for r in res:
+                if r.key in ("dRxy/dB", "drhoxy/dB", "R0") and "cm/T" in (r.unit or "") and _num(r.value) \
+                        and abs(r.value) > HALL_SLOPE_MAX:
+                    out.append(f"{_name(r)} = {r.value:.3g} µΩ cm/T: too large for a Hall signal "
+                               "(thickness, current or longitudinal part?)")
         if tech == "XRR":
             for n in settings.get("at_bound") or []:
                 out.append(f"{n} ended at its min or max: widen the limits")
@@ -94,12 +108,12 @@ def flagged(db) -> dict[int, list[str]]:
 
     from .store import Measurement, Result
     ms: dict[int, Measurement] = {}
-    for mid, tech, st in db.con.execute("SELECT id, technique, settings FROM measurements"):
+    for mid, tech, st, raw in db.con.execute("SELECT id, technique, settings, raw_path FROM measurements"):
         try:
             settings = json.loads(st or "{}")
         except ValueError:
             settings = {}
-        ms[mid] = Measurement(sample="", technique=tech, settings=settings if isinstance(settings, dict) else {})
+        ms[mid] = Measurement(sample="", technique=tech, raw_path=raw or "", settings=settings if isinstance(settings, dict) else {})
     for mid, key, label, value, error, unit in db.con.execute(
             "SELECT measurement_id, key, label, value, error, unit FROM results WHERE value IS NOT NULL"):
         if mid in ms:

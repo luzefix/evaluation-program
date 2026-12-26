@@ -457,6 +457,19 @@ RE_EQ = re.compile(r"^(.+?)\s*=\s*([-+]?[\d.,]*)\s*(.*)$")
 RE_KV = re.compile(r"^([^:]{1,40}?)\s*:\s*(.*)$")
 
 
+def _without_exports(body: str) -> str:
+    """Body without the table rows written by the analysis and lock-in programs (they carry a
+    'Ref: ...'): their results and settings are not growth parameters of the sample."""
+    if "Ref: " not in body and "Ref (earlier): " not in body:
+        return body
+    from . import labbook
+    cut = [(rs, re_) for s, e, depth in labbook._pairs(body, "table") if depth == 0
+           for rs, re_ in labbook._top_rows(body, s, e) if re.search(r"Ref(?: \(earlier\))?: ", body[rs:re_])]
+    for a, b in sorted(cut, reverse=True):
+        body = body[:a] + body[b:]
+    return body
+
+
 def parse_body(body: str) -> tuple[dict, dict]:
     """Parameters (and units) from the body of a 'Thin Film Growth' entry.
 
@@ -464,9 +477,10 @@ def parse_body(body: str) -> tuple[dict, dict]:
     plain keys (``Material``, ``Prec1``, ``Prec1 m``, ``Dep volume``, ...), further
     layers are prefixed ``L2``, ``L3``; the capping layer ``cap``. Empty cells
     are skipped. A 'Parameter | ... / Results | ...' table gives ``result: <name>``.
+    Rows exported by the programs are left out.
     """
     p = _Tables()
-    p.feed(body or "")
+    p.feed(_without_exports(body or ""))
     params, units = {}, {}
 
     def put(k, v, unit=""):
