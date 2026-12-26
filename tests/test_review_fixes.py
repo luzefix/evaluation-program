@@ -56,3 +56,10 @@ def test_converted_and_headerless_ellipsometry_files(tmp_path):
     q.write_text("\n".join(de(t, 1e-3, 1e-2, 0.04, 0.17) for t in (2.2, 2.3, 2.4)))
     with pytest.raises(ValueError, match="V_DC"):
         eio.load_log(q)
+
+
+def test_entry_marked_by_hand(tmp_path):
+    from evalprog.db import quality, store
+    db = store.Database(tmp_path / "t.sqlite")
+    mid = db.save_measurement(store.Measurement(sample="S1", technique="XRD", settings={"check": ["look at the peak"]}))
+    assert quality.flagged(db) == {mid: ["look at the peak"]}

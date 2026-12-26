@@ -65,6 +65,7 @@ def warnings_for(ms, technique: str = "") -> list[str]:
             if tech == "R(T)" and r.key.startswith("RRR") and _num(r.value) and abs(r.value) > RRR_MAX:
                 out.append(f"{r.key} = {r.value:.3g}: R at the lowest temperature is almost zero")
         settings = getattr(m, "settings", None) or {}
+        out += [str(t) for t in settings.get("check") or []]      # set by hand: look at this entry; gone when it is saved again
         for name in settings.get("outdated") or []:
             out.append(f"{name} is outdated (evaluated differently since: thickness, geometry or settings)")
         if settings.get("default_geometry"):
