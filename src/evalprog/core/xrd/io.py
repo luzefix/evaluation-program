@@ -243,16 +243,14 @@ def area_from_points(tt, om, y, wavelength=CU_KA1, meta=None, path=None) -> Area
 def load_scan(path):
     path = Path(path)
     scan = read_xrdml(path) if path.suffix.lower() == ".xrdml" else read_two_column(path)
-    if isinstance(scan, Scan1D) and scan.ka2_ratio > 0:
-        from .peaks import has_ka2            # peaks.py needs the wavelengths of this module
-        found = has_ka2(scan.two_theta, scan.intensity, wavelength=scan.wavelength,
-                        wavelength2=scan.wavelength2 or CU_KA2, ratio=scan.ka2_ratio)
-        if found is None:                     # the data cannot tell: ask the name of the optics
-            found = not (scan.meta.get("monochromator") or "monochromator" in path.name.lower())
-        scan.meta["ka2"] = "in the data" if found else "removed by the monochromator"
-        if not found:
-            scan.ka2_ratio = 0.0
-            scan.meta["ka2_ratio"] = 0.0
+    if isinstance(scan, Scan1D):
+        # always measured with the hybrid monochromator, which removes K-alpha2; the files still
+        # say 'ratio 0.5'. A satellite in the model would move and widen every fitted peak.
+        scan.ka2_ratio = 0.0
+        scan.meta["ka2_ratio"] = 0.0
+        scan.meta["ka2"] = "not fitted"
+        if "parallel mirror" in path.name.lower():
+            scan.meta["ka2"] = "not fitted, but in the data (parallel mirror, no monochromator)"
     return scan
 
 

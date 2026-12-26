@@ -156,7 +156,7 @@ def find_and_fit(two_theta, intensity, substrate: Substrate, *, wavelength=CU_KA
         while r < y.size - 1 and y[r] > half:
             r += 1
         fw = max(x[r] - x[l], 3 * step)
-        sep = ka2_position(x_peak, wavelength, wavelength2) - x_peak
+        sep = ka2_position(x_peak, wavelength, wavelength2) - x_peak if ka2_ratio > 0 else 0.0
         lo = x_peak - max(0.25, 8 * fw)
         hi = x_peak + sep + max(0.25, 8 * fw)
         m = (x >= lo) & (x <= hi)

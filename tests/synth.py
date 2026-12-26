@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from evalprog.core.rsm.analysis import angles_to_q, expected_q, pv2d, q_to_angles
-from evalprog.core.xrd.peaks import bragg_two_theta, ka2_position, pseudo_voigt
+from evalprog.core.xrd.peaks import bragg_two_theta, pseudo_voigt
 from evalprog.materials import get_film, get_substrate
 
 
@@ -19,13 +19,13 @@ def xrd_scan(substrate, z=0.05, height_um=50.0, film_c=3.95, seed=1):
         tt = bragg_two_theta(d)
         if np.isfinite(tt) and tt < 108:
             c1 = tt + shift(tt)
-            y += pseudo_voigt(x, c1, 2e5 / n, 0.02, 0.6) + pseudo_voigt(x, ka2_position(c1), 1e5 / n, 0.02, 0.6)
+            y += pseudo_voigt(x, c1, 2e5 / n, 0.02, 0.6)      # hybrid monochromator: no K-alpha2
     if film_c:
         for l in (1, 2, 3, 4):
             tt = bragg_two_theta(film_c / l)
             if tt < 108:
                 c1 = tt + shift(tt)
-                y += pseudo_voigt(x, c1, 3000 / l, 0.15, 0.3) + pseudo_voigt(x, ka2_position(c1), 1500 / l, 0.15, 0.3)
+                y += pseudo_voigt(x, c1, 3000 / l, 0.15, 0.3)
     return x, rng.poisson(y).astype(float)
 
 

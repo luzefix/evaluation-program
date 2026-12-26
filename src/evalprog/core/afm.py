@@ -856,6 +856,33 @@ def roughness(z, mask=None) -> dict:
     }
 
 
+def roughness_errors(z, mask=None, n: int = 4) -> dict:
+    """Standard errors of Sq, Sa, Ssk and Sku: jackknife over n x n parts of the image, i.e. how much
+    the value depends on which part of the surface was imaged. Correlated neighbouring pixels are
+    accounted for as long as the surface structures are smaller than about 1/6 of the image (else too
+    small). Calibration and tip shape are not included. Sz (extreme values) has no such error."""
+    z = np.asarray(z, float)
+    ok = np.isfinite(z) if mask is None else np.isfinite(z) & ~mask
+    if min(z.shape) < 2 * n or not ok.any():
+        return {}
+    r = np.where(ok, z - z[ok].mean(), 0.0)
+    tiles = [(a, b) for ra, rb in zip(np.array_split(r, n, 0), np.array_split(ok, n, 0))
+             for a, b in zip(np.array_split(ra, n, 1), np.array_split(rb, n, 1)) if b.any()]
+    if len(tiles) < 4:
+        return {}
+    parts = np.array([[b.sum(), *((a ** k).sum() for k in (1, 2, 3, 4)), np.abs(a).sum()] for a, b in tiles])
+    left = parts.sum(axis=0) - parts                      # sums without one part each
+    m1, m2, m3, m4, ma = (left[:, 1:] / left[:, :1]).T
+    var = m2 - m1 ** 2
+    if not (var > 0).all():
+        return {}
+    sq = np.sqrt(var)
+    vals = {"Sq": sq, "Sa": ma, "Ssk": (m3 - 3 * m1 * m2 + 2 * m1 ** 3) / sq ** 3,
+            "Sku": (m4 - 4 * m1 * m3 + 6 * m1 ** 2 * m2 - 3 * m1 ** 4) / sq ** 4}
+    k = len(tiles)
+    return {q: float(np.sqrt((k - 1) / k * np.sum((v - v.mean()) ** 2))) for q, v in vals.items()}
+
+
 @dataclass
 class Histogram:
     centers: np.ndarray

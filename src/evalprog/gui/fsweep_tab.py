@@ -85,6 +85,8 @@ class FreqSweepTab(LockinFitTab):
     def draw_overview(self, fig, s, d):
         """Bode plot (|S| and θ against f) and Nyquist plot (X against −Y), with the fit
         if a complex response function was fitted."""
+        for a in fig.axes:                    # matplotlib resets shared axes to 0 ... 1: warning on a log axis
+            a.set_xscale("linear")
         fig.clear()
         gs = fig.add_gridspec(2, 2, width_ratios=[1.4, 1])
         a1 = fig.add_subplot(gs[0, 0])

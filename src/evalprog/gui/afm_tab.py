@@ -37,7 +37,8 @@ def image_stats(res: afm.Corrected, dx, dy) -> dict:
     """Quantities that depend only on the corrected image (computed once per correction)."""
     z = res.z
     st = {"rough": afm.roughness(z), "rough_masked": afm.roughness(z, res.mask) if res.mask.any() else None,
-          "corr_len": None}
+          "rough_err": afm.roughness_errors(z),
+          "rough_masked_err": afm.roughness_errors(z, res.mask) if res.mask.any() else {}, "corr_len": None}
     try:
         st["corr_len"] = afm.correlation_length(z, dx)
     except Exception:
@@ -683,11 +684,11 @@ class AFMTab(QWidget):
         ch, u, st = self.channel, self.channel.unit, self.stats
         rows = []
         r, rm = st["rough"], st["rough_masked"]
-        for k, note in (("Sq", "RMS roughness"), ("Sa", "mean abs. deviation"), ("Sz", "peak to valley"),
+        for k, note in (("Sq", "RMS roughness; error: scatter over 4 × 4 parts of the image"), ("Sa", "mean abs. deviation"), ("Sz", "peak to valley"),
                         ("Ssk", "skewness (<0: pits dominate)"), ("Sku", "kurtosis (3 = Gaussian)")):
-            rows.append((k, r[k], "", "" if k in ("Ssk", "Sku") else u, note))
+            rows.append((k, r[k], st["rough_err"].get(k, ""), "" if k in ("Ssk", "Sku") else u, note))
         if rm is not None:
-            rows.append(("Sq (without excluded features)", rm["Sq"], "", u, "terrace / matrix roughness"))
+            rows.append(("Sq (without excluded features)", rm["Sq"], st["rough_masked_err"].get("Sq", ""), u, "terrace / matrix roughness"))
         if st["corr_len"] is not None:
             rows.append(("Correlation length (fast axis)", st["corr_len"], "", "nm", "ACF = 1/e"))
         ref = self.sp_ref.value()

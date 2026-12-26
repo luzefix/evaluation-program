@@ -12,10 +12,14 @@ lock-in phases in degrees.
 
 PyraMAD can write comment lines (``# ...``: sample, precursors, recipe) before every column line; they
 are skipped here and read by :mod:`evalprog.core.ellipsometry.header`.
+
+Also read: processed exports (``time (s)  R_1f (V) ...``, with or without the column line) and the
+output of the EllipsometryConverter (``Time [s]  Intensity [a.u.]  Delta [deg] ...``).
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,6 +35,11 @@ RENAME = {
 }
 # below this the pyrometer reads its lower range limit, not a temperature
 PYRO_FLOOR = 99.0
+# EllipsometryConverter ("...ConvWithoutDeposition.txt"): Intf = CONV_F * R_f / I, Int2f = CONV_2F * R_2f / I.
+# Found by comparison with the original logs, the same in all pairs checked.
+CONV_F, CONV_2F = 0.961196, 1.16014653
+# export without a column line: only numbers with decimal comma, tab separated
+NO_HEADER = re.compile(r"\s*-?\d+,\d+(?:\t-?\d+,\d+){4,5}\s*\n")
 
 
 def _read_text(path: Path) -> str:
@@ -40,7 +49,9 @@ def _read_text(path: Path) -> str:
             txt = raw.decode(enc)
         except UnicodeError:
             continue
-        if "Time[s]" in txt[:400] or txt[:400].lower().lstrip("\ufeff").startswith("time (s)"):
+        if "Time[s]" in txt[:400] or txt[:400].lower().lstrip("\ufeff").startswith(("time (s)", "time [s]")):
+            return txt
+        if NO_HEADER.match(txt.lstrip("\ufeff")):
             return txt
         if txt.lstrip("\ufeff").startswith("#") and "\nTime[s]" in txt:      # long comment header
             return txt
@@ -77,6 +88,49 @@ def _load_processed(lines: list[str], path: Path) -> "EllipsometryLog":
     return EllipsometryLog(path, df, meta)
 
 
+def _load_converted(lines: list[str], path: Path) -> "EllipsometryLog":
+    """Output of the EllipsometryConverter: the lock-in amplitudes are recovered from Intf / Int2f.
+    Its own Delta / Psi (other conventions than here) are kept as ``delta_conv`` / ``psi_conv``."""
+    def key(c):
+        k = c.lower().replace(" ", "")
+        for start, name in (("time", "t"), ("intensity", "I"), ("delta", "delta_conv"), ("psi", "psi_conv"),
+                            ("phase_f", "theta_f"), ("phase_2f", "theta_2f"), ("intf", "Intf"), ("int2f", "Int2f"),
+                            ("current", "heater_A"), ("pyrometer", "T_pyro"), ("syringe", k[:8])):
+            if k.startswith(start):
+                return name
+        return c.strip()
+    cols = [key(c) for c in lines[0].split("\t")]
+    missing = {"t", "I", "theta_f", "theta_2f", "Intf", "Int2f"} - set(cols)
+    if missing:
+        raise ValueError(f"{path.name}: columns missing in the converted file: {', '.join(sorted(missing))}")
+    rows = [(l.split("\t") + [""] * len(cols))[:len(cols)] for l in lines[1:]]
+    df = pd.DataFrame(rows, columns=cols)
+    for c in df.columns:
+        df[c] = pd.to_numeric(df[c].str.replace(",", ".", regex=False), errors="coerce")
+    df = df.dropna(subset=["t"]).reset_index(drop=True)
+    df["R_f"] = df["Intf"] * df["I"] / CONV_F
+    df["R_2f"] = df["Int2f"] * df["I"] / CONV_2F
+    for c in ("heater_A", "T_pyro"):
+        if c not in df:
+            df[c] = np.nan
+    df["T"] = df["T_pyro"].where(df["T_pyro"] > PYRO_FLOOR)
+    df["status"] = ""
+    meta = {"n_header_lines": 1, "format": "converted",
+            "dt_median_s": float(np.median(np.diff(df["t"]))) if len(df) > 1 else np.nan}
+    return EllipsometryLog(path, add_derived(df), meta)
+
+
+def _add_header(lines: list[str], path: Path) -> list[str]:
+    """Export without column line: time, two unidentified columns, R_1f, R_2f, V_DC (identified by
+    comparison with the original log). Without the last one nothing can be normalised."""
+    if len(lines[0].split("\t")) < 6:
+        raise ValueError(f"{path.name}: export without column names and without the DC intensity (V_DC); "
+                         "open the original log of this growth instead")
+    keep = [0, 3, 4, 5]
+    out = ["\t".join(p[i] for i in keep) for p in (l.split("\t") for l in lines) if len(p) >= 6]
+    return ["time (s)\tR_1f (V)\tR_2f (V)\tV_DC"] + out
+
+
 @dataclass
 class EllipsometryLog:
     path: Path
@@ -102,6 +156,10 @@ def load_log(path) -> EllipsometryLog:
     lines = [l for l in _read_text(path).replace("\r", "").split("\n") if l.strip()]
     if lines and lines[0].lstrip("\ufeff").lower().startswith("time (s)"):
         return _load_processed([lines[0].lstrip("\ufeff")] + lines[1:], path)
+    if lines and lines[0].lstrip("\ufeff").lower().startswith("time [s]"):
+        return _load_converted([lines[0].lstrip("\ufeff")] + lines[1:], path)
+    if lines and not any(l.startswith("Time[s]") for l in lines):
+        return _load_processed(_add_header([lines[0].lstrip("\ufeff")] + lines[1:], path), path)
     header = next(i for i, l in enumerate(lines) if l.startswith("Time[s]"))
     cols = [c.strip() for c in lines[header].split("\t")]
     rows = [l.split("\t") for l in lines[header + 1:] if not l.startswith(("Time[s]", "#"))]

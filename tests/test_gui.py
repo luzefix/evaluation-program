@@ -415,6 +415,7 @@ def test_database(window, tmp_path):
     folder = root / "CIO" / "CIO9" / "XRD"
     assert (folder / "CIO9_xrd_results.csv").exists() and (folder / "CIO9_xrd_curves.csv").exists()
     assert (root / "CIO" / "CIO_overview.csv").exists()
+    tab._on_span(45.3, 47.0)                 # another range: identical results would not be written again
     tab.on_fit_film()
     tab.db._timer.stop()
     tab.db.on_archive()                      # second evaluation of the same file: v2, v1 stays

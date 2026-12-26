@@ -91,8 +91,8 @@ macOS `EvaluationProgram.app`). Build on the operating system you want to run it
 2. **Substrate**: choose substrate and orientation, *Find & fit substrate peaks*.
    All allowed substrate reflections inside the scan range are located (± search
    window around the calculated position) and the strongest ones (up to *Max. peaks*)
-   are fitted with a pseudo-Voigt Kα1/Kα2 doublet (Kα2 position from Bragg's law,
-   intensity ratio 0.5, optionally asymmetric) on a linear background. Poisson weights
+   are fitted with a pseudo-Voigt (Kα1 only, optionally asymmetric) on a linear background.
+   Kα2 is never fitted: the hybrid monochromator removes it, although the files still name it. Poisson weights
    (1/√I) are used. An extra peak (film peak, shoulder) inside the window is added
    automatically when it improves the fit (BIC).
 3. **Correction**: Δ2θ = Z + D·cos θ.

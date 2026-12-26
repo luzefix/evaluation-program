@@ -16,7 +16,7 @@ from evalprog import materials
 from evalprog.core.xrd import io as xio
 from evalprog.core.xrd.film import combine_lattice, make_film_peak, out_of_plane_strain
 from evalprog.core.xrd.auto import auto_analyze
-from evalprog.core.xrd.peaks import bragg_two_theta, fit_peaks, fit_with_extra_peak, ka2_position
+from evalprog.core.xrd.peaks import bragg_two_theta, fit_peaks, fit_with_extra_peak
 from evalprog.core.xrd.substrate import EMPYREAN_RADIUS_MM, Correction, find_and_fit, fit_correction
 
 from evalprog.db.evaluated import step
@@ -516,8 +516,7 @@ class XRDTab(QWidget):
                         sub_c.append((sp.tt_meas, sp.fit.main.fwhm))
             free = np.ones(xr.size, bool)
             for c, w in sub_c:
-                c2 = ka2_position(c, self.scan.wavelength, self.scan.wavelength2 or xio.CU_KA2)
-                free &= (np.abs(xr - c) > 4 * max(w, 0.01)) & (np.abs(xr - c2) > 4 * max(w, 0.01))
+                free &= np.abs(xr - c) > 4 * max(w, 0.01)
             if not free.any():
                 raise ValueError("The range only contains the substrate peak")
             film_guess = xr[free][np.argmax(yr[free])]
@@ -715,7 +714,7 @@ class XRDTab(QWidget):
         res += self.fringes.db_results()
         settings = {"correction": c.describe(), "wavelength": self.scan.wavelength,
                     "substrate": self.cb_sub.currentText(), "orientation": self.cb_orient.currentText(),
-                    "ka2": self.scan.meta.get("ka2", "in the data")}
+                    "ka2": self.scan.meta.get("ka2", "not fitted")}
         if self.sub_result is not None and self.sub_result.peaks:
             settings["substrate_rwp"] = round(max(sp.fit.r_wp for sp in self.sub_result.peaks), 3)
         steps = []

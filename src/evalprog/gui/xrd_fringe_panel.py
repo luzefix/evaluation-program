@@ -17,7 +17,6 @@ from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QMessageBox, QPushButton, 
 from evalprog import materials
 from evalprog.core.xrd import fringes as fr
 from evalprog.core.xrd import io as xio
-from evalprog.core.xrd.peaks import ka2_position
 from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Result
 
@@ -37,17 +36,15 @@ class FringePanel(QWidget):
         self.sp_hi = spin(0.0, 0, 180, 3, 0.1, " °")
         self.btn_range = QPushButton("Use range dragged in Preview")
         self.btn_range.clicked.connect(self.on_take_range)
-        self.chk_sub = QCheckBox("exclude substrate peaks (± 4 FWHM, incl. Kα2)")
+        self.chk_sub = QCheckBox("exclude substrate peaks (± 4 FWHM)")
         self.chk_sub.setChecked(True)
-        self.chk_ka2 = QCheckBox("Kα2 (strip for positions, model it in fits)")
-        self.chk_ka2.setChecked(True)
         self.sp_l = ispin(1, 1, 12)
         self.sp_res = spin(0.02, 0.0005, 0.5, 4, 0.005, " °")
         self.chk_res = QCheckBox("fit resolution")
         btn_ass = QPushButton("Assumptions …")
         btn_ass.clicked.connect(self.on_assumptions)
         lay.addWidget(group("Range (corrected 2θ)", [
-            ("from", self.sp_lo), ("to", self.sp_hi), self.btn_range, self.chk_sub, self.chk_ka2,
+            ("from", self.sp_lo), ("to", self.sp_hi), self.btn_range, self.chk_sub,
             ("Reflection (0 0 l), l =", self.sp_l), ("Resolution FWHM", hbox(self.sp_res, self.chk_res)),
             btn_ass]))
 
@@ -138,8 +135,7 @@ class FringePanel(QWidget):
             for sp in self.tab.sub_result.peaks:
                 c = float(self.tab.correction.apply(sp.tt_meas))
                 w = max(4 * sp.fit.main.fwhm, 0.05)
-                c2 = float(ka2_position(c, sc.wavelength, wl2))
-                exclude.append((c - w, c2 + w))
+                exclude.append((c - w, c + w))
         kw = dict(wavelength=sc.wavelength, wavelength2=wl2, ka2_ratio=sc.ka2_ratio)
         return x, y, (lo, hi), exclude, kw
 
@@ -168,7 +164,7 @@ class FringePanel(QWidget):
             x, y, win, exc, kw = self._data()
             c = self.sp_c.value() or None
             la = fr.laue_fringe_analysis(x, y, window=win, exclude=exc, prominence=self.sp_prom.value(),
-                                         lattice=c, ka2=self.chk_ka2.isChecked(), **kw)
+                                         lattice=c, ka2=False, **kw)
             if la.lattice is None:
                 c_pk = self.sp_l.value() / float(fr.s_from_tt(la.center, kw["wavelength"]))
                 la.lattice, la.n_cells = c_pk, la.thickness / c_pk
@@ -196,7 +192,7 @@ class FringePanel(QWidget):
         la = self._res().get("laue")
         args = dict(l=self.sp_l.value(), c0=self.sp_c.value() or None, window=win, exclude=exc,
                     resolution=self.sp_res.value(), fit_resolution=self.chk_res.isChecked(),
-                    fit_sigma=self.chk_sigma.isChecked(), fit_ka2=self.chk_ka2.isChecked(), **kw)
+                    fit_sigma=self.chk_sigma.isChecked(), fit_ka2=False, **kw)
         if la is not None and la.lattice:
             args["n0"] = la.thickness / (args["c0"] or la.lattice)
 
@@ -217,7 +213,7 @@ class FringePanel(QWidget):
             x, y, win, exc, kw = self._data()
             m = (x >= win[0]) & (x <= win[1])
             pos, lh = fr.find_satellites(x[m], y[m], period=self._period_nominal(), exclude=exc,
-                                         n_max=self.sp_nsat.value(), ka2=self.chk_ka2.isChecked(), **kw)
+                                         n_max=self.sp_nsat.value(), ka2=False, **kw)
             sat = fr.satellite_analysis(pos, heights=lh, l=self.sp_l.value(), wavelength=kw["wavelength"],
                                         spacing=1.0 / self._period_nominal())
         except Exception as exc_:
@@ -257,7 +253,7 @@ class FringePanel(QWidget):
         args = dict(n_a=self.sp_na.value(), n_b=self.sp_nb.value(), n_rep=self.sp_nrep.value(),
                     d_a=self.sp_da.value(), d_b=self.sp_db.value(), l=self.sp_l.value(),
                     f_ratio0=self.sp_f.value(), window=win, exclude=exc, resolution=self.sp_res.value(),
-                    fit_resolution=self.chk_res.isChecked(), fit_ka2=self.chk_ka2.isChecked(), **kw)
+                    fit_resolution=self.chk_res.isChecked(), fit_ka2=False, **kw)
         names = (self.cb_a.currentText().strip() or "A", self.cb_b.currentText().strip() or "B")
 
         def done(fit):
