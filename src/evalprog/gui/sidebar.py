@@ -53,6 +53,7 @@ DESCRIPTIONS = {
     "Heat capacity": "PPMS heat capacity: addenda, γ and θ_D, phonon background, entropy, Schottky, T_c / T_N",
     "Phase diagram": "H–T phase diagram of a sample from the transitions saved in the database",
     "Database": "Every evaluated measurement and sample, synced with elabFTW",
+    "Sample explorer": "Search all samples and plot one quantity against another: Tc, thickness, strain, growth parameters",
     "Planer": "Measurement plan per sample, synced with elabFTW",
     "To-dos": "To-dos and problems of samples, measurements and devices, kept in elabFTW",
     "Crystal growth": "Entry mask for crystal growers: furnace, starting materials, temperature program, push to the lab book",
@@ -144,6 +145,10 @@ def _glyph_paths(name: str):
                     [2 * math.pi * i / 40 for i in range(41)]])
         out += [[(0.14, 0.78), (0.14, 0.22)], [(0.86, 0.78), (0.86, 0.22)]]
         return out
+    if name == "Sample explorer":   # scatter plot in axes
+        return [[(0.08, 0.92), (0.08, 0.08), (0.94, 0.08)]] + [
+            [(x - 0.05, y), (x, y + 0.05), (x + 0.05, y), (x, y - 0.05), (x - 0.05, y)]
+            for x, y in ((0.26, 0.28), (0.42, 0.52), (0.6, 0.46), (0.72, 0.74), (0.86, 0.64))]
     if name == "Planer":        # checklist
         out = []
         for i, y in enumerate((0.78, 0.5, 0.22)):

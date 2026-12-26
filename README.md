@@ -356,6 +356,23 @@ measurement (R(T) without a stored field at 0 T), a field result (Hall-fit Hc, c
 the diagram. Manual points can be added for features without a stored result. *Save* writes
 CSV + PNG.
 
+## Sample explorer
+
+Searches all samples of the database and plots one quantity against another, e.g. Tc against
+thickness, strain or growth temperature. Nothing is evaluated or written on this page. Filters
+are combined with *and* (*Tc mid (K) > 5* and *Thickness (nm) < 20*); a sample without the value
+does not meet the filter, and the line above the plot says how many were left out for that reason.
+
+The first quantities of the lists combine several methods, the table shows the source of every value:
+thickness = XRR total, else lab book, XRR Kiessig, XRD Laue, TEM (often a single layer), typed in;
+ε_zz and c = XRD, else RSM. Within a method the latest saved measurement counts. Tc is only taken at
+|µ0H| ≤ 0.01 T or without a stored field. Bilayers have no combined c or strain (use the columns per
+phase), and strain values above 10 % are left out. Open symbols: value from the lab book or typed in.
+
+*Which parameter next?* lists every growth and structure parameter with the number of samples that
+have y as well, the samples where y is still to be measured, the range covered, how many different
+values were used and Spearman's rank correlation (a hint, not a proof). Double-click plots the row.
+
 ## Ellipsometry
 
 In-situ polarisation-modulation log of the growth chamber (tab-separated, decimal comma

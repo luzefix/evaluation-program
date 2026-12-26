@@ -24,6 +24,7 @@ from .db_widgets import BUS, archive_root, current_db, db_status
 from .widgets import PlotWidget, combo, fmt, group, hbox, info_label, scroll_panel, settings, show_error, spin
 
 PRECURSOR_COL = "precursors"
+MEASUREMENT_COLUMNS = {"id", "technique", "label", "measured_at", "saved_at", "raw_path", "files"}
 OPS = ["=", "≠", "<", "≤", ">", "≥", "contains", "is set", "is empty"]
 NORMALISE = ["none", "max = 1", "min-max", "at x (value below)"]
 COLORS = ["tab:blue", "tab:red", "tab:green", "tab:purple", "tab:orange", "tab:brown", "tab:pink",
@@ -748,8 +749,15 @@ class DatabaseTab(QWidget):
                 m |= hay.str.contains(t, regex=False)
             df = df[m]
         for f in self.filters:
-            df = f.apply(df)
+            # per sample: the values of one sample come from several measurements ('Tc > 5' and
+            # 'd < 20' never hold in the same row), so these filters act in _frame()
+            if not self._sample_filter(f):
+                df = f.apply(df)
         return df
+
+    def _sample_filter(self, f) -> bool:
+        """Filter that acts on the finished sample rows (not on the single measurements)."""
+        return self.per_sample_mode() and f.cb_col.currentText() not in MEASUREMENT_COLUMNS
 
     def _cols_key(self):
         return "db_columns_sample" if self.per_sample_mode() else "db_columns_measurement"
@@ -773,7 +781,12 @@ class DatabaseTab(QWidget):
 
     def _frame(self):
         df = self.filtered()
-        return per_sample(df) if self.per_sample_mode() else df
+        if self.per_sample_mode():
+            df = per_sample(df)
+            for f in self.filters:
+                if self._sample_filter(f):
+                    df = f.apply(df)
+        return df
 
     def show_sample(self, name: str):
         """All measurements of one sample (double-click in the sample view, '→ Database' of an
@@ -796,11 +809,9 @@ class DatabaseTab(QWidget):
         return True
 
     def refilter(self, *_):
-        df = self.filtered()
-        nmeas = int(df["id"].notna().sum()) if "id" in df.columns else len(df)
+        df = self._frame()
         key = "ids" if self.per_sample_mode() else "id"
-        if self.per_sample_mode():
-            df = per_sample(df)
+        nmeas = sum(len(i) for i in df["ids"]) if key == "ids" and key in df.columns else len(df)
         show = self.visible_columns(df)
         custom = column_picker.load_choice(self._cols_key())[0] is not None
         self.b_cols.setText("Columns … (custom)" if custom else "Columns …")
