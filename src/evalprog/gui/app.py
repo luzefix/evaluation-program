@@ -15,7 +15,7 @@ from evalprog import __version__, i18n, materials, profile, registry
 
 from evalprog.db import elab
 
-from .db_widgets import _fkey, current_db
+from .db_widgets import _fkey, current_db, raw_to_open
 from . import help as page_help
 from . import session
 from . import setup_dialog
@@ -311,7 +311,10 @@ class MainWindow(QMainWindow):
     def reopen_recent(self, entry: dict):
         from .loading import IMPORTERS, import_files
         key = next((k for k, i in IMPORTERS.items() if i.attr == entry.get("widget")), None)
-        if key is None or not Path(entry["path"]).exists():
+        if key is None:
+            return
+        if not Path(entry["path"]).exists():
+            QMessageBox.warning(self, "Open again", f"Raw file(s) not found:\n{entry['path']}")
             return
         try:
             import_files(self, key, [entry["path"]])
@@ -323,32 +326,50 @@ class MainWindow(QMainWindow):
     def open_measurements(self, rows):
         """Load the raw files of database rows into their analysis tabs."""
         from .loading import IMPORTERS, import_files, key_for_technique
-        by_tech = {}
+        from evalprog.core.harmonics import real_path            # '<file>_DEV…_xx.h5' → '<file>.h5'
+        by_tech, missing, copies = {}, [], []
         for r in rows:
-            by_tech.setdefault(r["technique"], []).append(r)
+            found = raw_to_open(r)
+            if found:
+                if not real_path(r["raw_path"]).exists():
+                    copies.append(found)
+                # "open": the file that is loaded (the chair-drive copy if the original is gone)
+                by_tech.setdefault(r["technique"], []).append(dict(r, open=found))
+            else:
+                missing.append(str(r.get("raw_path") or f"{r['sample']} {r['technique']}: no raw file stored"))
+        if missing:
+            QMessageBox.warning(self, "Open measurement",
+                                "Raw file(s) not found:\n" + "\n".join(dict.fromkeys(missing)))
         last = None
         for tech, rs in by_tech.items():
             key = key_for_technique(tech)
             if key is None:
                 continue
-            paths = list(dict.fromkeys(r["raw_path"] for r in rs))
-            from evalprog.core.harmonics import real_path        # '<file>_DEV…_xx.h5' → '<file>.h5'
-            paths = list(dict.fromkeys(str(real_path(p)) for p in paths))
+            paths = list(dict.fromkeys(r["open"] for r in rs))
             tab = getattr(self, IMPORTERS[key].attr)
             # each file keeps the sample it was saved under (no 'Which sample?' on opening)
             for r in rs:
                 tab.db.set_file_sample(r["raw_path"], r["sample"], r.get("label"))
+                if not real_path(r["raw_path"]).exists():
+                    tab.db.set_file_sample(r["open"], r["sample"], r.get("label"))
             for p in paths:
                 tab.db._file_samples.setdefault(_fkey(p), rs[-1]["sample"])
             import_files(self, key, paths, show=False)
             tab.db.set_source(paths[-1])
             self._restore_controls(tab, rs)
+            if key == "rt":                  # a file may hold several samples: the curve(s) of the rows
+                tab.show_curves([(r["open"], r.get("label")) for r in rs])
             if tech in ("R(H)", "R(φ)"):
-                tab.on_run()                 # evaluated with the restored settings
-                tab.restore_saved(rs)        # stored Hall fits (THE residual) again
+                tab.on_run(write=False)      # evaluated with the restored settings, only to look at
+                # stored Hall fits (THE residual) again; the results carry the path that was loaded
+                tab.restore_saved([r if real_path(r["raw_path"]).exists() else {**r, "raw_path": r["open"]}
+                                   for r in rs])
             last = tab
         if last is not None:
             self.show_tab(last)
+        if copies:
+            self.statusBar().showMessage("Raw file not found: opened the copy on the chair drive "
+                                         f"({copies[-1]}).", 30000)
 
     def _restore_controls(self, tab, rows):
         """Settings of the tab as they were when the (last) row was saved: the evaluation opens

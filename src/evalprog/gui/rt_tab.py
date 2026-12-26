@@ -21,7 +21,7 @@ from evalprog.core.export import now, save_canvas, safe_name, write_frame, write
 
 from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced, output_dir,
                      pair, remember, tab_page)
-from .db_widgets import SaveToDB, file_date, sample_names
+from .db_widgets import SaveToDB, _fkey, file_date, sample_names
 from .rt_fit_panel import RTFitPanel
 from .widgets import (PlotWidget, nothing_left, ResultsTable, combo, group, hbox, info_label, open_files,
                       scroll_panel, show_error, spin)
@@ -313,6 +313,34 @@ class RTTab(QWidget):
                  f"{np.nanmin(d.temperature):.2f}…{np.nanmax(d.temperature):.2f} K, {len(d.temperature)} points")
         if not self._loading:
             self._refresh_cmp()
+        self.redraw()
+
+    def show_curves(self, wanted):
+        """Tick the curves ``wanted`` = [(path, channel name)] instead of the default first channel
+        of their files and highlight the last one (a saved measurement opened from the database)."""
+        keys = {}                                   # (dataset, channel) in the order of ``wanted``
+        for path, label in wanted:
+            for di, d in enumerate(self.datasets):
+                if _fkey(d.path) == _fkey(path):
+                    keys.update({(di, ci): None for ci, ch in enumerate(d.channels) if ch.name == label})
+        if not keys:
+            return
+        files = {di for di, _ in keys}
+        current = None
+        self._loading = True
+        try:
+            for row in range(self.list.count()):
+                it = self.list.item(row)
+                key = tuple(it.data(Qt.UserRole))
+                if key[0] in files:
+                    it.setCheckState(Qt.Checked if key in keys else Qt.Unchecked)
+                if key == list(keys)[-1]:
+                    current = it
+            self.list.setCurrentItem(current)
+        finally:
+            self._loading = False
+        self._follow_sample()
+        self._auto_analyse()
         self.redraw()
 
     # ---- several samples in one file (PPMS resistivity option: one sample per bridge)

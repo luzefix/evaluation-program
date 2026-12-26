@@ -43,6 +43,52 @@ def _fkey(path) -> str:
         return str(path).lower()
 
 
+# copy on the chair drive that was opened instead of a missing raw file -> the original path, so that
+# saving again replaces the entry instead of adding one for the copy
+_RAW_ALIASES: dict[str, str] = {}
+
+
+def original_raw(raw_path):
+    """``raw_path`` with a chair-drive copy (also names derived from it) turned back into the original."""
+    if not raw_path or not _RAW_ALIASES:
+        return raw_path
+    from evalprog.core.harmonics import real_path
+    copy = real_path(raw_path)
+    orig = _RAW_ALIASES.get(_fkey(copy))
+    if not orig:
+        return raw_path
+    if _fkey(raw_path) == _fkey(copy):
+        return orig
+    o = Path(orig)
+    return str(o.parent / Path(str(raw_path)).name.replace(copy.stem, o.stem, 1))
+
+
+def raw_to_open(row: dict) -> str | None:
+    """File to load for a database row: the raw file, else its copy on the chair drive, else None."""
+    from evalprog.core.harmonics import real_path
+    from evalprog.db import push
+    raw = row.get("raw_path")
+    if not raw:
+        return None
+    if real_path(raw).exists():
+        return str(real_path(raw))
+    try:
+        db = current_db()
+        recorded = [p for role, p in db.files(int(row["id"])) if role == "raw data copy"]
+        series = (db.get_sample(row["sample"]) or {}).get("series")
+        copy = push.find_copy(archive_root(None, ask=False), row["sample"], raw, recorded, series)
+    except Exception:  # noqa: BLE001 - no copy to be had: reported as missing
+        return None
+    if copy is None:
+        return None
+    # the copy has the name of the file, not of one lock-in / section in it
+    from evalprog.core.harmonics import _VIRTUAL
+    p = Path(str(raw))
+    orig = p if p.stem.lower() == copy.stem.lower() else p.with_name(_VIRTUAL.sub("", p.stem) + p.suffix)
+    _RAW_ALIASES[_fkey(copy)] = str(orig)
+    return str(copy)
+
+
 def quality_warnings(ms, technique: str = "") -> list:
     from evalprog.db.quality import warnings_for
     try:
@@ -1112,6 +1158,7 @@ class SaveToDB:
             raws = []
             for m in ms:
                 m.sample = per[id(m)]
+                m.raw_path = original_raw(m.raw_path)        # opened from the chair-drive copy
                 m.technique = m.technique or self.technique
                 m.sample_type = self.cb_type.currentText()
                 if self.ed_note.text().strip():
@@ -1128,7 +1175,7 @@ class SaveToDB:
             for mid, m in zip(mids, ms):
                 if offline:
                     self.marks.keep_offline(m)
-                elif m.raw_path:
+                elif m.raw_path and Path(m.raw_path).parent.exists():
                     raws.append((mid, m.sample, (db.get_sample(m.sample) or {}).get("series"), m.technique, m.raw_path))
             self._pending_files.pop(self._src_id(), None)
             self._touched.update(evaluated.norm_path(m.raw_path) for m in ms)

@@ -375,6 +375,34 @@ def copy_raw(t: Transport, sample: str, technique: str, raw_path, series: str | 
     return t.describe(it.rel)
 
 
+def find_copy(root, sample: str, raw_path, recorded=(), series: str | None = None) -> Path | None:
+    """The copy of a raw file below ``root`` (chair drive), for when the original (e.g. on a USB
+    stick) is not there: a path recorded with the measurement, else looked up in the manifest of
+    the sample folder. None if there is none."""
+    from evalprog.core.harmonics import _VIRTUAL
+    p = Path(str(raw_path))
+    # '<file>_DEV123_xx.h5' is one lock-in of '<file>.h5'; real_path cannot tell without the file
+    wanted = [p, p.with_name(_VIRTUAL.sub("", p.stem) + p.suffix)]
+    names = {w.name.lower() for w in wanted}
+    for r in recorded:
+        if Path(r).name.lower() in names and Path(r).is_file():
+            return Path(r)
+    if not root:
+        return None
+    try:
+        manifest = json.loads((Path(root) / ar.series_of(sample, series) / ar.safe(sample) / MANIFEST)
+                              .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for w in wanted:
+        for rel, src in manifest.items():
+            if "/raw/" in rel and os.path.normcase(str(src)) == os.path.normcase(str(w)):
+                c = Path(root) / rel
+                if c.is_file():
+                    return c
+    return None
+
+
 # --------------------------------------------------------------------- run
 def _same(t: Transport, it: Item) -> bool:
     st = t.stat(it.rel)

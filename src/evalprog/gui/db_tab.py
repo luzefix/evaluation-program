@@ -25,7 +25,7 @@ from .db_widgets import BUS, archive_root, current_db, db_status
 from .widgets import PlotWidget, combo, fmt, group, hbox, info_label, scroll_panel, settings, show_error, spin
 
 PRECURSOR_COL = "precursors"
-MEASUREMENT_COLUMNS = {"id", "technique", "label", "measured_at", "saved_at", "raw_path", "files"}
+MEASUREMENT_COLUMNS = {"id", "technique", "date", "label", "measured_at", "saved_at", "raw_path", "files"}
 OPS = ["=", "≠", "<", "≤", ">", "≥", "contains", "is set", "is empty"]
 NORMALISE = ["none", "max = 1", "min-max", "at x (value below)"]
 COLORS = ["tab:blue", "tab:red", "tab:green", "tab:purple", "tab:orange", "tab:brown", "tab:pink",
@@ -832,6 +832,11 @@ class DatabaseTab(QWidget):
             for f in self.filters:
                 if self._sample_filter(f):
                     df = f.apply(df)
+        elif "measured_at" in df.columns:
+            # one date column: of the measurement, else (marked) of the saved evaluation
+            measured = df["measured_at"].fillna("").astype(str).str[:10]
+            saved = df["saved_at"].fillna("").astype(str).str[:10] + " (saved)"
+            df = df.assign(date=measured.where(measured != "", saved))
         return df
 
     def show_sample(self, name: str):
@@ -876,7 +881,7 @@ class DatabaseTab(QWidget):
                                    f"result columns show the latest saved value, double-click a row for its measurements")
         else:
             self.lbl_count.setText(f"{len(df)} of {int(self.full['id'].notna().sum())} measurements — click a header to sort, "
-                                   f"double-click a row to edit the sample"
+                                   f"double-click a row to open it"
                                    + (f" — {n0} samples without measurements (e.g. from the lab book) are "
                                       f"listed in the 'per sample' view"
                                       if (n0 := int(self.full.loc[self.full["id"].isna(), "sample"].nunique()))
@@ -1036,7 +1041,7 @@ class DatabaseTab(QWidget):
         elif self.per_sample_mode():
             self.show_sample(str(self.model.df.iloc[index.row()]["sample"]))
         else:
-            self.on_edit_sample()
+            self.on_open_in_tab()
 
     def on_precursors(self):
         from .precursor_dialog import open_for
@@ -1119,14 +1124,7 @@ class DatabaseTab(QWidget):
             QMessageBox.information(self, "Open in tab", "Select rows in the table first.")
             return
         rows = sel.to_dict("records")
-        def there(r):          # lock-in / section entries have names like '<file>_DEV123_xx.h5'
-            return bool(r.get("raw_path")) and real_path(r["raw_path"]).exists()
-
-        missing = [r["raw_path"] for r in rows if not there(r)]
-        if missing:
-            QMessageBox.information(self, "Open in tab", "Raw file(s) not found:\n" + "\n".join(map(str, missing)))
-            rows = [r for r in rows if there(r)]
-        if rows and self.open_in_tab:
+        if rows and self.open_in_tab:          # reports missing files, takes chair-drive copies
             self.open_in_tab(rows)
 
     def on_files(self):

@@ -54,7 +54,7 @@ def default_columns(df: pd.DataFrame, attrs: dict, sample_view: bool, details: b
     results, then (on request) details, remaining synthesis parameters and file info."""
     head = (["sample", "material", "substrate", "orientation", "thickness_nm", "space_group", MISMATCH_COLUMN,
              "techniques", "measurements"] if sample_view else
-            ["sample", "technique", "material", "substrate", "orientation", "thickness_nm", "space_group",
+            ["sample", "technique", "date", "material", "substrate", "orientation", "thickness_nm", "space_group",
              MISMATCH_COLUMN])
     cols_ = head + attrs.get("syn_key", []) + attrs.get("main", [])
     if details:
@@ -70,7 +70,7 @@ def default_columns(df: pd.DataFrame, attrs: dict, sample_view: bool, details: b
 
 SAMPLE_INFO = ["sample", "technique", "sample_type", "material", "substrate", "orientation", "thickness_nm",
                "series", "techniques", "measurements"]
-FILE_INFO = ["label", "measured_at", "saved_at", "raw_path", "files"]
+FILE_INFO = ["date", "label", "measured_at", "saved_at", "raw_path", "files"]
 
 
 def column_group(col, attrs: dict) -> str:

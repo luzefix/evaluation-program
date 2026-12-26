@@ -1566,17 +1566,18 @@ class HarmonicsTab(QWidget):
             except Exception:
                 continue
             mst = (m.get("settings") or {}).get("_mr_fit")
-            mres = self.sweeps.get(str(m.get("raw_path") or ""))
+            path = str(row.get("raw_path") or m.get("raw_path") or "")
+            mres = self.sweeps.get(path)
             if mst and mres is not None:
                 k = self.mr_fit.restore(mres, mst)
                 if k:
                     self.log(f"MR / two-band: {k} stored fit(s) of {mres.path.name} redone.")
             ist = (m.get("settings") or {}).get("_induction")
-            ires = self.sweeps.get(str(m.get("raw_path") or ""))
+            ires = self.sweeps.get(path)
             if ist and ires is not None and self.induction.restore(ires, ist):
                 self.log(f"Inductance: stored φ / C of {ires.path.name} restored.")
             st = (m.get("settings") or {}).get("_hall_fit")
-            res = self.sweeps.get(str(m.get("raw_path") or ""))
+            res = self.sweeps.get(path)
             if st and res is not None:
                 n += self.hall_fit.restore(res, st)
         if n:
@@ -1584,7 +1585,9 @@ class HarmonicsTab(QWidget):
             self.ind_page.show_method(self.hall_fit)
         return n
 
-    def on_run(self):
+    def on_run(self, *_, write=True):
+        """Evaluate the loaded files. ``write=False`` (opened from the database): only show the
+        result, no files are written into output/."""
         if not self.files:
             show_error(self, "No files", ValueError("Add measurement files first."))
             return
@@ -1596,6 +1599,8 @@ class HarmonicsTab(QWidget):
         if not self._remind_orientation():
             return
         self.settings_used = s
+        if not write:
+            s = replace(s, write_files=False, make_plots=False)
         self._save_config()
         self.btn_run.setEnabled(False)
         self.progress.setRange(0, len(self.files))
@@ -1623,6 +1628,9 @@ class HarmonicsTab(QWidget):
                         res.t_source = t_src
                         res.used = sp           # settings of this evaluation (analysis steps)
                         if isinstance(res, hh.FileResult):
+                            old = self.sweeps.get(str(res.path))
+                            if not write and old is not None:
+                                res.csv_path = old.csv_path         # written by an earlier 'Start'
                             self.sweeps[str(res.path)] = res
                             if res.csv_path:
                                 self.log(f"  ✓ saved: output/{res.csv_path.name}")
@@ -1641,6 +1649,8 @@ class HarmonicsTab(QWidget):
             self.progress.setValue(len(self.files))
             self.btn_run.setEnabled(True)
         self.log(f"=== Done: {ok}/{len(self.files)} files evaluated ===")
+        if not write:
+            self.log("Opened to look at: nothing written to output/. 'Start evaluation' writes the files.")
         self._watch_exports()
         self.refresh_lists()
         self.db.auto()
