@@ -14,9 +14,11 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget
 
+from evalprog.core import boot as bt
 from evalprog.core import harmonics as hh
 from evalprog.core import mr_fit as mf
 
+from .common import run_async
 from .widgets import PlotWidget, ResultsTable, combo, hbox, info_label, show_error, spin
 
 MODELS = ["Two-band (ρxx + ρxy)", "HLN (weak (anti-)localisation)", "Kohler plot"]
@@ -133,6 +135,12 @@ class MRFitPanel(QWidget):
         self.sp_bmax.setToolTip("Fit range |B| ≤ B max (0 = the whole sweep)")
         b_fit = QPushButton("▶  Fit")
         b_fit.clicked.connect(self.on_fit)
+        self.b_boot = QPushButton("Robust errors")
+        self.b_boot.setToolTip("Errors from 200 repeated fits to synthetic data with the noise of this measurement "
+                              "(bootstrap). Unlike the covariance errors they are right for correlated parameters and "
+                              "for residuals that are correlated along the curve. Not included: a wrong model, other "
+                              "minima far away, geometry and phase. Runs in the background.")
+        self.b_boot.clicked.connect(lambda: self.on_errors())
         b_save = QPushButton("Save CSV + PNG")
         b_save.clicked.connect(self.on_save)
 
@@ -143,13 +151,13 @@ class MRFitPanel(QWidget):
         self.help = info_label("")
         self.lb_phi = info_label("")
         self.plot = PlotWidget()
-        self.table = ResultsTable(["Quantity", "Value", "±", "Unit"])
+        self.table = ResultsTable(["Quantity", "Value", "±", "Unit", "68 % range", "Errors from"])
         split = QSplitter(Qt.Vertical)
         split.addWidget(self.plot)
         split.addWidget(self.table)
         split.setSizes([560, 150])
         v = QVBoxLayout(self)
-        v.addWidget(hbox("Model", self.cb_model, "Signal", self.cb_sig, "B max", self.sp_bmax, b_fit, b_save))
+        v.addWidget(hbox("Model", self.cb_model, "Signal", self.cb_sig, "B max", self.sp_bmax, b_fit, self.b_boot, b_save))
         for w in (self.row_tb, self.row_hln, self.row_k, self.help, self.lb_phi):
             v.addWidget(w)
         v.addWidget(split, 1)
@@ -161,6 +169,7 @@ class MRFitPanel(QWidget):
         self.row_tb.setVisible(m == 0)
         self.row_hln.setVisible(m == 1)
         self.row_k.setVisible(m == 2)
+        self.b_boot.setVisible(m == 0)
         self.help.setText(HELP[self.cb_model.currentText()])
         self.show_phi()
 
@@ -233,7 +242,7 @@ class MRFitPanel(QWidget):
                                   self.chk_rho0.isChecked())
             title = f"Two-band fit: {rx.path.stem} / {ry.path.stem}" + (f", {rx.T_K:.3g} K" if rx.T_K else "")
             draw_two_band(self.plot.figure, fit, title)
-            self.table.set_rows(fit.table())
+            self._show_two_band(fit)
             for line in fit.log:
                 self.tab.log(f"  {line}")
             self.tab.log(title + ": " + "; ".join(f"{q} = {v:.4g} ± {e:.2g} {u}" for q, v, e, u in fit.table()[:-1]))
@@ -250,7 +259,7 @@ class MRFitPanel(QWidget):
             fit = mf.fit_hln(B, y, self.sp_t.value() * 1e-9, bmax, self.chk_bg.isChecked())
             title = f"HLN fit: {rx.path.stem}" + (f", {rx.T_K:.3g} K" if rx.T_K else "")
             draw_hln(self.plot.figure, fit, title)
-            self.table.set_rows(fit.table())
+            self.table.set_rows([(*r, "", "covariance matrix") for r in fit.table()])
             self.tab.log(f"{title}: α = {fit.alpha:.4g} ± {fit.alpha_err:.2g}, "
                          f"l_φ = {fit.l_phi_nm:.4g} ± {fit.l_phi_err_nm:.2g} nm")
             self.last = ("hln", fit, title, rx)
@@ -276,9 +285,48 @@ class MRFitPanel(QWidget):
             if not curves:
                 raise ValueError("No longitudinal sweep with resistivity (set the sample geometry).")
             draw_kohler(self.plot.figure, curves, self.chk_log.isChecked())
-            self.table.set_rows(rows)
+            self.table.set_rows([(*r, "", "") for r in rows])
             self.last = ("kohler", curves, "Kohler plot", None)
         self.plot.draw()
+
+    def _show_two_band(self, fit):
+        rng = fit.ranges()
+        src = "repeated fits" if fit.boot is not None else "covariance matrix"
+        self.table.set_rows([(q, v, e, u, f"{rng[q][0]:.4g} … {rng[q][1]:.4g}" if q in rng else "",
+                              src if np.isfinite(e) else "") for q, v, e, u in fit.table()])
+
+    def on_errors(self, wait=False):
+        """Errors of the two-band fit on screen from repeated fits, in the background."""
+        if self.last is None or self.last[0] != "two_band":
+            show_error(self, "MR fit", ValueError("Make a two-band fit first."))
+            return
+        _kind, fit, title, rx = self.last
+        key = ("two_band", str(rx.path))
+        self.tab.log(f"{title}: robust errors …")
+
+        def robust_errors():
+            return mf.two_band_errors(fit)
+
+        def done(b):
+            if self.runs.get(key, (None,))[0] is not fit:
+                self.tab.log("Robust errors discarded: the fit was repeated or removed meanwhile.")
+                return
+            cov = [e for _q, _v, e, _u in fit.table()]
+            fit.set_boot(b)
+            self.run_cfg[key]["errors"] = b.state()
+            self.tab.log(f"{title}, robust errors: {b.method()}")
+            for (q, v, e, u), c in zip(fit.table()[:-1], cov):
+                lo, hi = fit.ranges()[q]
+                self.tab.log(f"  {q} = {v:.4g} ± {e:.2g} {u}, 68 %: {lo:.4g} … {hi:.4g} (covariance ± {c:.2g})")
+            for w in b.warnings():
+                self.tab.log(f"  WARNING: {w}")
+            if self.last is not None and self.last[1] is fit:
+                self._show_two_band(fit)
+
+        if wait:
+            done(robust_errors())
+        else:
+            run_async(self, robust_errors, done, buttons=[self.b_boot], busy_cursor=False)
 
     def _cfg(self, kind, **extra) -> dict:
         return {"kind": kind, "signal": self.cb_sig.currentText(), "bmax": self.sp_bmax.value(),
@@ -308,6 +356,10 @@ class MRFitPanel(QWidget):
                     self.cb_model.setCurrentIndex(1)
                     self.cb_hln.setCurrentText(res.label)
                 self._fit()
+                if c.get("errors") and self.last[0] == "two_band":
+                    self.last[1].set_boot(bt.Boot.from_state(c["errors"]))
+                    self.run_cfg[("two_band", str(res.path))]["errors"] = c["errors"]
+                    self._show_two_band(self.last[1])
                 n += 1
             except Exception as exc:  # noqa: BLE001
                 self.tab.log(f"MR fit: stored {c.get('kind')} fit of {res.path.name} could not be redone: {exc}")
@@ -337,6 +389,7 @@ class MRFitPanel(QWidget):
         meta = {"Content": title, "Evaluated": hh.now()}
         try:
             if kind == "two_band":
+                meta["Errors from"] = fit.boot.method() if fit.boot is not None else "covariance matrix"
                 meta.update({q: f"{v:.6g} ± {e:.3g} {u}" for q, v, e, u in fit.table()})
                 cols = [("B", "T", "", fit.B), ("rho_xx", "uOhm cm", "data", fit.rxx * 1e8),
                         ("rho_xx fit", "uOhm cm", "", fit.rxx_fit * 1e8), ("rho_xy", "uOhm cm", "data", fit.rxy * 1e8),

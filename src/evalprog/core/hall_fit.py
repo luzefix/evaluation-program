@@ -32,12 +32,14 @@ GUI-independent (matplotlib Figure API only).
 
 from __future__ import annotations
 
+import itertools
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from scipy.optimize import least_squares
 
+from . import boot as bt
 from . import harmonics as hh
 
 PAR_NAMES = ("A", "Hc", "w")
@@ -140,6 +142,16 @@ class HallFit:
     hi: np.ndarray
     exclude: list = field(default_factory=list)
     at_bound: list = field(default_factory=list)      # parameter names at a bound
+    boot: "bt.Boot | None" = None                     # robust errors (:func:`robust_errors`)
+    band: tuple | None = None                         # (16 %, 84 %) of the fit curve on the field grid
+
+    @property
+    def best_err(self) -> np.ndarray:
+        """1σ errors: from repeated fits if they were computed, else from the covariance matrix."""
+        if self.boot is None:
+            return self.err
+        e = np.asarray(self.boot.err[:self.k], float)
+        return np.where(np.isfinite(e), e, self.err)
 
     def as_row(self) -> dict:
         return {"n_ch": self.n, "k": self.k, "N": self.N, "rms": self.rms, "AIC": self.AIC,
@@ -262,8 +274,83 @@ def fit_branch(H, y, mask, n: int, n_starts: int = 40, seed: int = 1, p_init=Non
                    AIC=float(aic), BIC=float(bic), AICc=float(aicc), lo=lo_b, hi=hi_b, at_bound=at_bound)
 
 
+def _jacobian(p, H, n):
+    J = np.empty((len(H), 1 + 3 * n))
+    J[:, 0] = H
+    for i in range(n):
+        A, Hc, w = p[1 + 3 * i: 4 + 3 * i]
+        u = (H - Hc) / w
+        t = np.tanh(u)
+        d = A * (1 - t ** 2) / w
+        J[:, 1 + 3 * i], J[:, 2 + 3 * i], J[:, 3 + 3 * i] = t, -d, -d * u
+    return J
+
+
+THE_KEYS = ("THE_max", "H_THE_peak", "H_THE_onset", "H_THE_end")
+
+
+def robust_errors(H, y, f: HallFit, n_fits: int = 200, seed: int = 1, max_seconds: float = 60.0):
+    """Errors of the parameters and of the THE hump from repeated fits (:mod:`evalprog.core.boot`).
+    Returns (Boot, band); the caller stores them in ``f``.
+
+    Each synthetic data set is fitted from the best fit and, for several channels, also from a
+    disturbed start; channels are matched to those of the best fit, since their numbering is
+    arbitrary. The hump is only evaluated with an excluded window (without one it is part of the
+    fitted noise): its errors contain the uncertainty of the tanh model extrapolated into the window."""
+    H, y = np.asarray(H, float), np.asarray(y, float)
+    used = make_mask(H, f.exclude) & np.isfinite(y) & np.isfinite(H)
+    fit = model(f.p, H, f.n)
+    res = np.where(np.isfinite(y), y - fit, 0.0)
+    hump = np.where(used, 0.0, res)
+    hump_values = the_features(H, y, f) if f.exclude else {}
+    keys = [k for k in THE_KEYS if k in hump_values]
+    Hu, Hm = H[used], float(np.abs(H).max())
+    span = f.hi - f.lo
+    eps = np.where(np.isfinite(span), 1e-9 * span, 0.0)
+    tol = np.where(np.isfinite(span), 1e-6 * span, 0.0)
+    names = param_names(f.n)
+    A0 = max(float(np.abs(f.p[1::3]).max()), 1e-300)
+    perms = list(itertools.permutations(range(f.n)))
+
+    def solve(d, p0):
+        return least_squares(lambda p: model(p, Hu, f.n) - d, np.clip(p0, f.lo + eps, f.hi - eps),
+                             jac=lambda p: _jacobian(p, Hu, f.n), bounds=(f.lo, f.hi), x_scale="jac", max_nfev=300)
+
+    def matched(p):
+        c, c0 = p[1:].reshape(-1, 3), f.p[1:].reshape(-1, 3)
+
+        def dist(o):
+            d = c[list(o)]
+            return float((((d[:, 0] - c0[:, 0]) / A0) ** 2 + ((d[:, 1] - c0[:, 1]) / Hm) ** 2 +
+                          (0.2 * np.log(d[:, 2] / c0[:, 2])) ** 2).sum())
+        return np.r_[p[0], c[list(min(perms, key=dist))].ravel()]
+
+    def refit(data, rng):
+        d = data[0] + hump
+        r = solve(d[used], f.p)
+        if f.n > 1:
+            p0 = f.p.copy()
+            p0[1::3] *= 1 + 0.2 * rng.normal(size=f.n)
+            p0[2::3] += 0.03 * Hm * rng.normal(size=f.n)
+            p0[3::3] *= np.exp(0.3 * rng.normal(size=f.n))
+            r2 = solve(d[used], p0)
+            r = r2 if r2.cost < r.cost else r
+        bound = [names[i] for i in range(f.k) if (np.isfinite(f.lo[i]) and r.x[i] - f.lo[i] <= tol[i])
+                 or (np.isfinite(f.hi[i]) and f.hi[i] - r.x[i] <= tol[i])]
+        p = matched(r.x) if f.n > 1 else r.x
+        the = the_features(H, d, replace(f, p=p)) if keys else {}
+        return np.r_[p, [the.get(k, np.nan) for k in keys]], bound
+
+    b = bt.run(names + keys, np.r_[f.p, [hump_values[k] for k in keys]], [(fit, res, used)], f.k, refit,
+               n_fits, seed, max_seconds, centred=keys)
+    curves = np.array([model(s[:f.k], H, f.n) for s in b.samples])
+    return b, tuple(np.percentile(curves, [16, 84], axis=0))
+
+
 def warnings_for(f: HallFit) -> list:
     w = []
+    if f.boot is not None:
+        w += f.boot.warnings()
     if f.cond > 1e8:
         w.append(f"ill-conditioned Jacobian (cond = {f.cond:.1e}): parameters not identifiable")
     c = np.abs(f.corr - np.eye(f.k))
@@ -315,7 +402,10 @@ def the_features(H, y, fit: "HallFit", frac: float = 0.5) -> dict:
 
 def stage_state(f: "HallFit") -> dict:
     """What is needed to rebuild a stage after reopening (JSON-able)."""
-    return {"n": int(f.n), "p": [float(v) for v in f.p], "exclude": [list(map(float, w)) for w in f.exclude]}
+    d = {"n": int(f.n), "p": [float(v) for v in f.p], "exclude": [list(map(float, w)) for w in f.exclude]}
+    if f.boot is not None:
+        d["errors"] = f.boot.state()
+    return d
 
 
 def rebuild_stage(H, y, st: dict, bounds: dict | None = None) -> "HallFit":
@@ -325,6 +415,8 @@ def rebuild_stage(H, y, st: dict, bounds: dict | None = None) -> "HallFit":
     f = fit_branch(H, y, make_mask(H, win), int(st["n"]), 1, 0, p_init=np.asarray(st["p"], float),
                    tight=0.0, bounds=bounds)
     f.exclude = list(win)
+    if st.get("errors"):
+        f.boot = bt.Boot.from_state(st["errors"])
     return f
 
 
@@ -472,6 +564,10 @@ def plot_fit(fig, H, y, fit: HallFit | None, unit: str, title: str = "", others:
             ax.plot(H, c, "--", lw=0.9, label=f"AHE ch {i + 1}")
         ax.plot(H, fit.p[0] * H, ":", color="C0", lw=1.0, label="ordinary Hall R₀·H")
         axr.plot(H, y - model(fit.p, H, fit.n), "-", color="C3", lw=1.1, label=f"{fit.n} ch")
+        if fit.band is not None:
+            axr.fill_between(H, y - fit.band[1], y - fit.band[0], color="C3", alpha=0.25, lw=0, zorder=0.5,
+                             label="68 % range of the fit")
+            axr.legend(fontsize=7)
     axr.axhline(0, color="0.5", lw=0.7, zorder=0)
     ax.set_ylabel(f"{ylabel} [{unit}]")
     axr.set_ylabel(f"ρxy^unc = data − fit [{unit}]")
@@ -522,7 +618,8 @@ def export_fits(res: "hh.FileResult", col: str, branch: str, H, y, unit: str, st
     rows = []
     for i, f in enumerate(stages, 1):
         r = {"stage": i, **f.as_row(), "excluded [T]": format_windows(f.exclude) or "none"}
-        for nm, v, e in zip(param_names(f.n), f.p, f.err):
+        r["errors from"] = f.boot.method() if f.boot is not None else "covariance matrix"
+        for nm, v, e in zip(param_names(f.n), f.p, f.best_err):
             r[nm] = v
             r[f"{nm} err"] = e
         r["warnings"] = " | ".join(warnings_for(f))

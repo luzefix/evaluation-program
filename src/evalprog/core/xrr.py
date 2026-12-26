@@ -21,6 +21,7 @@ Lengths in Å, densities in g/cm³, angles in degrees.
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -703,6 +704,65 @@ def fit(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, method
                    + (f" (× {factor:g} for 2θ = {start:g} … {edge:g}°)" if weight == "low" else "")
                    + "; χ² is the weighted value")
     return FitResult(names, vals, errs, float(np.mean(r.fun ** 2)), int(r.fun.size), method, log)
+
+
+TOTAL_D = "total d"          # sum of the film thicknesses in the result of robust_errors
+
+
+def robust_errors(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, weight="equal", edge=1.5,
+                  factor=5.0, start=0.0, n_fits=200, seed=1, max_seconds=90.0):
+    """Errors of the free parameters (and of the total film thickness, :data:`TOTAL_D`) from repeated
+    fits (:mod:`evalprog.core.boot`). ``model`` is the fitted model, the other arguments are those of
+    :func:`fit`. The noise model is that of log₁₀ I and follows its size along 2θ. The fits
+    start at the best fit: another fringe order is not found."""
+    from . import boot as bt
+    import os
+    model = copy.deepcopy(model)
+    tt, y = np.asarray(two_theta, float), np.asarray(intensity, float)
+    ok = np.isfinite(tt) & np.isfinite(y) & (y > 0)
+    if lo is not None:
+        ok &= tt >= lo
+    if hi is not None:
+        ok &= tt <= hi
+    tt, ly = tt[ok], np.log10(y[ok])
+    w = weights(tt, y[ok], weight, edge, factor, start=start)
+    names = list(free)
+    tr = np.array([_log_param(n) for n in names])
+    blo, bhi = (np.array([np.log10(max(free[n][i], 1e-12)) if t else free[n][i] for n, t in zip(names, tr)])
+                for i in (0, 1))
+    span = bhi - blo
+    x0 = np.array([np.log10(max(model.get(n), 1e-12)) if t else model.get(n) for n, t in zip(names, tr)])
+    x0 = np.clip(x0, blo + 1e-9 * span, bhi - 1e-9 * span)
+
+    def curves(X):
+        lin = X.copy()
+        lin[:, tr] = 10.0 ** lin[:, tr]
+        return np.log10(np.clip(model.intensity_batch(tt, names, lin), 1e-30, None))
+
+    def jac(x):
+        h = np.where(x + 1e-6 * span <= bhi, 1.0, -1.0) * 1e-6 * span
+        c = curves(np.vstack([x[None, :], x[None, :] + np.diag(h)]))
+        return ((c[1:] - c[0]) / h[:, None]).T * w[:, None]
+
+    films = [L.name for L in model.layers[:-1]]
+    col = {n: i for i, n in enumerate(names)}
+
+    def total(v):
+        return sum(v[col[f"{f}.d"]] if f"{f}.d" in col else model.get(f"{f}.d") for f in films)
+
+    def values(x):
+        v = np.where(tr, 10.0 ** np.where(tr, x, 0.0), x)
+        return np.r_[v, [total(v)] if films else []]
+
+    def refit(data, _rng):
+        r = least_squares(lambda x: (curves(x[None, :])[0] - data[0]) * w, x0, jac=jac, bounds=(blo, bhi),
+                          x_scale="jac", max_nfev=100)
+        return values(r.x), [n for n, v, a, b in zip(names, r.x, blo, bhi) if min(v - a, b - v) < 1e-6 * (b - a)]
+
+    best = curves(x0[None, :])[0]
+    threads = max(1, min(8, (os.cpu_count() or 2) // 2))        # numpy releases the GIL on the large arrays
+    return bt.run(names + ([TOTAL_D] if films else []), values(x0), [(best, ly - best, np.ones(len(tt), bool))],
+                  len(names), refit, n_fits, seed, max_seconds, threads)
 
 
 # ------------------------------------------------------------------ Kiessig fringes

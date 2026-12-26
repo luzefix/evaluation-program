@@ -190,6 +190,17 @@ Files are classified automatically as field sweeps or R(T) curves.
 All results go to `<measurement folder>/output/` (CSV with Origin header lines) and
 `output/figures/`.
 
+## Robust fit errors
+
+*Robust errors* (R(H) → Hall fit, MR / two-band, XRR) replaces the covariance errors by those of up to 200
+repeated fits to synthetic data (residual bootstrap with an autoregressive noise model,
+`core/boot.py`). Covariance errors assume independent residuals of equal size and a linear model; points on
+an interpolated field grid are correlated, which makes them too small, typically by a factor of 2–4. The log lists
+error, 68 % range and the old covariance error; database, lab book and CSV then get the new errors. Also
+given: errors of the THE hump (with an excluded window, including the extrapolation of the tanh model)
+and of the total XRR thickness with the correlation of the layers. Not included: a wrong model, other
+minima (fringe order), geometry, phase. XRR errors at only a few counts come out rather too large.
+
 ## Rocking curve
 
 Sub-tab of XRD. Reads ω scans from `.xrdml` (one curve per scan line) or two-column files
