@@ -51,7 +51,8 @@ class ZISetupDialog(QDialog):
             use.setChecked(sv.get("enabled", True))
             kind = combo(zi_lockin.MEASUREMENTS, sv.get("measurement", s.measurement))
             cv = combo(allkeys, s.voltage)
-            cc = combo(allkeys, sv.get("current") if sv.get("current") in allkeys else s.current)
+            ckeys = allkeys if s.current else [""] + list(allkeys)     # no current in the file: choose
+            cc = combo(ckeys, sv.get("current") if sv.get("current") in allkeys else s.current)
             if sv.get("voltage") in allkeys:
                 cv.setCurrentText(sv["voltage"])
             hint = QLabel()

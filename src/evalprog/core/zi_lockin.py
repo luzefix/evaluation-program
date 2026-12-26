@@ -36,6 +36,8 @@ import pandas as pd
 OE_PER_T = 1e4
 SET_FIELD_COL = "Field set [Oe]"
 _DEMOD = re.compile(r"^(DEV\d+)_d(\d+)_x$")
+VIRTUAL_DEMOD = 99          # channel number of a current that no demodulator recorded
+_VIRTUAL_COL = re.compile(r"^(DEV\d+)_d99_([xy])$")
 CSV_CHUNK_ROWS = 200_000
 
 
@@ -93,7 +95,8 @@ def read_meta(path) -> dict:
     h5py = _h5py()
     with h5py.File(h5, "r") as f:
         meta = {k: _json_attr(f.attrs, k) for k in ("config", "lockin_settings", "step", "sample",
-                                                   "conditions", "settings", "wiring")}
+                                                   "conditions", "settings", "wiring",
+                                                   "current_measured")}
         for k in ("mode", "sequence_name", "sequence_text", "created", "label", "kind"):
             if k in f.attrs:
                 v = f.attrs[k]
@@ -103,8 +106,53 @@ def read_meta(path) -> dict:
 
 def read_table(path, columns=None) -> pd.DataFrame:
     """All rows (group 'data' / the CSV). ``columns``: only these (saves memory).
-    The CSV is read in chunks, so only the selected columns are ever held in memory."""
+    The CSV is read in chunks, so only the selected columns are ever held in memory.
+    Requested '<SERIAL>_d99_x/_y' (current without a demodulator) are computed, see
+    ``virtual_currents``."""
     path = Path(path)
+    wanted = [c for c in (columns or []) if _VIRTUAL_COL.match(c)]
+    if not wanted:
+        return _read_raw(path, columns)
+    src = virtual_currents(path)
+    need = [c for c in columns if c not in wanted]
+    need += [v for k, v in src.items() if isinstance(v, str) and any(w.startswith(k + "_d") for w in wanted)]
+    if len(need) == 0:
+        need = ["T_K"]
+    df = _read_raw(path, list(dict.fromkeys(need)))
+    for c in wanted:
+        m = _VIRTUAL_COL.match(c)
+        v = src.get(m.group(1))
+        if v is None:
+            continue
+        if isinstance(v, str):      # series resistor: I_rms from the output voltage, phase 0
+            df[c] = df[v].to_numpy(float) if m.group(2) == "x" else np.where(np.isfinite(df[v]), 0.0, np.nan)
+        else:                       # one measure_current value for the whole file
+            df[c] = np.full(len(df), v[0] if m.group(2) == "x" else v[1])
+    return df
+
+
+def virtual_currents(path, meta: dict | None = None, columns: list | None = None) -> dict:
+    """Currents that are not on a demodulator (lock-ins with one demodulator): {serial: column
+    '<SERIAL>_I_ser_A' (series resistor) or (Re I, Im I) from the sequence step
+    'measure_current' (header 'current_measured')}."""
+    columns = _raw_column_names(path) if columns is None else columns
+    meta = read_meta(path) if meta is None else meta
+    out = {}
+    for ser, v in (meta.get("current_measured") or {}).items():
+        try:
+            I, phi = float(v["I_rms_A"]), np.deg2rad(float(v.get("phase_deg") or 0.0))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if I > 0:
+            out[ser.upper()] = (float(I * np.cos(phi)), float(I * np.sin(phi)))
+    for c in columns:
+        m = re.match(r"^(DEV\d+)_I_ser_A$", c)
+        if m:
+            out[m.group(1)] = c
+    return out
+
+
+def _read_raw(path: Path, columns=None) -> pd.DataFrame:
     if path.suffix.lower() in (".h5", ".hdf5"):
         h5py = _h5py()
         with h5py.File(path, "r") as f:
@@ -119,6 +167,13 @@ def read_table(path, columns=None) -> pd.DataFrame:
 
 
 def column_names(path) -> list:
+    """Columns of the file plus the computed current columns (``virtual_currents``)."""
+    cols = _raw_column_names(path)
+    extra = [f"{s}_d{VIRTUAL_DEMOD}_{ax}" for s in virtual_currents(path, columns=cols) for ax in ("x", "y")]
+    return cols + extra
+
+
+def _raw_column_names(path) -> list:
     path = Path(path)
     if path.suffix.lower() in (".h5", ".hdf5"):
         h5py = _h5py()
@@ -128,41 +183,69 @@ def column_names(path) -> list:
 
 
 def devices(path, meta: dict | None = None) -> list:
-    """Lock-ins with harmonic channels: list of dicts serial, role, label,
-    voltage (demodulator indices of the 1st, 2nd, 3rd harmonic), current (serial, demod).
-    From the configuration in the HDF5 file; without it: demodulators 0, 1, 2 = voltage,
-    current from demodulator 3 of the first lock-in that records one."""
+    """Lock-ins with harmonic channels: list of dicts serial, role, label, voltage (demodulator
+    indices), harmonics (n of each of them), slots ({position in the configuration: demodulator},
+    the numbering of the program's R1..R3), assumed (no harmonic stored in the file, the position
+    was taken), current (serial, demod; demod 99 = ``virtual_currents``). Lock-ins may have any
+    number of demodulators: channels that are not in the file are left out, never filled with 0.
+    Without a configuration: demodulators 0, 1, 2 = voltage, 3 = current."""
     meta = read_meta(path) if meta is None else meta
-    cols = column_names(path)
+    cols = _raw_column_names(path)
     present = {}
     for c in cols:
         m = _DEMOD.match(c)
         if m:
             present.setdefault(m.group(1), set()).add(int(m.group(2)))
+    virtual = virtual_currents(path, meta, cols)
+
+    def channels(ser, slots):
+        volt, harm, assumed = [], [], False
+        for pos, k in slots.items():
+            n = demod_harmonic(meta, ser, k, 0)
+            if not n:
+                n, assumed = pos, True
+            if n <= 3 and n not in harm:
+                volt.append(k)
+                harm.append(n)
+        return {"voltage": volt, "harmonics": harm, "slots": slots, "assumed": assumed}
+
     out = []
     cfg = (meta.get("config") or {}).get("lockins", {}).get("devices", [])
+    configured = any(d.get("harmonics") for d in cfg)
     for d in cfg:
         ser = d.get("serial")
         h = d.get("harmonics") or {}
-        if not d.get("enabled", True) or ser not in present or not h:
+        single = "harmonics" not in d and d.get("n_demods") == 1
+        if not d.get("enabled", True) or ser not in present or not (h or (single and configured)):
             continue
-        cur = None
+        src, k = ser, None
         if "current_demod" in h:
-            cur = (ser, int(h["current_demod"]))
+            k = int(h["current_demod"])
         elif h.get("current_from"):
             m = re.match(r"(DEV\d+)_d(\d+)", h["current_from"])
             if m:
-                cur = (m.group(1), int(m.group(2)))
-        out.append({"serial": ser, "role": h.get("role", ""), "label": d.get("label", ser),
-                    "voltage": [int(k) for k in h.get("voltage_demods", [0, 1, 2])], "current": cur})
+                src, k = m.group(1), int(m.group(2))
+        slots = {i + 1: int(v) for i, v in enumerate(h.get("voltage_demods", [0, 1, 2]))
+                 if int(v) in present[ser] and (src, k) != (ser, int(v))}
+        on_demod = k in present.get(src, ())
+        if src in virtual and (isinstance(virtual[src], str) or not on_demod):
+            cur = (src, VIRTUAL_DEMOD)      # like the program: series resistor before Curr In
+        else:
+            cur = (src, k) if on_demod else None
+        ch = channels(ser, slots)
+        if ch["voltage"]:
+            out.append({"serial": ser, "role": h.get("role", ""), "label": d.get("label", ser),
+                        "current": cur, **ch})
     if out:
         return out
     serials = sorted(present, key=lambda s: cols.index(f"{s}_d{min(present[s])}_x"))
     cur = next(((s, 3) for s in serials if 3 in present[s]), None)
+    if cur is None:
+        cur = next(((s, VIRTUAL_DEMOD) for s in serials if s in virtual), None)
     for s in serials:
-        volt = [k for k in (0, 1, 2) if k in present[s]]
-        if volt:
-            out.append({"serial": s, "role": "", "label": s, "voltage": volt, "current": cur})
+        ch = channels(s, {k + 1: k for k in (0, 1, 2) if k in present[s]})
+        if ch["voltage"]:
+            out.append({"serial": s, "role": "", "label": s, "current": cur, **ch})
     return out
 
 
@@ -349,8 +432,8 @@ def harmonics_frames(path, all_columns: list, log=print, steps: bool = False,
         used = {}
         if info is not None:    # before dropping rows, so that the interpolation sees every row
             chans = {f"{d['serial']}_d{k}": [f"{d['serial']}_d{k}_x", f"{d['serial']}_d{k}_y"]
-                     for k in d["voltage"][:3]}
-            if d["current"]:
+                     for k in d["voltage"]}
+            if d["current"] and d["current"][1] != VIRTUAL_DEMOD:
                 ck = f"{d['current'][0]}_d{d['current'][1]}"
                 chans.setdefault(ck, [ck + "_x", ck + "_y"])
             fc, used = correct_delay(full, chans, info, log)
@@ -362,7 +445,8 @@ def harmonics_frames(path, all_columns: list, log=print, steps: bool = False,
         f = pd.DataFrame({time_c: t if t is not None else nan, temp_c: df.get("T_K", nan),
                           field_c: df["H_T"] * OE_PER_T, angle_c: df.get("angle_deg", nan),
                           freq_c: df.get("f_Hz", nan)})
-        for i, k in enumerate(d["voltage"][:3]):
+        for k, n in zip(d["voltage"], d["harmonics"]):
+            i = n - 1
             f[all_columns[5 + 2 * i]] = df[f"{d['serial']}_d{k}_x"]
             f[all_columns[6 + 2 * i]] = df[f"{d['serial']}_d{k}_y"]
             for j, ax in ((5 + 2 * i, "x"), (6 + 2 * i, "y")):   # standard error of the step average
@@ -381,6 +465,15 @@ def harmonics_frames(path, all_columns: list, log=print, steps: bool = False,
             hdr["f_Hz"] = float(np.nanmedian(fr))
         if used:
             hdr["filter_delay"] = delay_text(used)
+        log(f"  {d['serial']}: harmonic(s) {', '.join(f'{n}f' for n in sorted(d['harmonics']))}"
+            + (" (not stored in the file, assumed from the demodulator order)" if d["assumed"] else ""))
+        if not d["current"]:
+            log(f"  WARNING: {d['serial']}: no excitation current in the file (no current demodulator, "
+                f"series resistor or measure_current) - no resistance")
+        elif d["current"][1] == VIRTUAL_DEMOD:
+            how = "series resistor" if isinstance(virtual_currents(path, meta).get(d["current"][0]), str) \
+                else "one measure_current value, assumed constant"
+            log(f"  {d['serial']}: current from {how}")
         out.append((d, f, hdr))
     return out
 
@@ -424,9 +517,9 @@ def rt_channels(path, delay: bool = False, log=print) -> dict:
         dv = devs.get(m.group(1))
         if m.group(4) is not None:
             src[c] = (f"{m.group(1)}_d{m.group(4)}", None)
-        elif dv and int(m.group(3)) - 1 < len(dv["voltage"]):
+        elif dv and int(m.group(3)) in dv["slots"]:
             cur = f"{dv['current'][0]}_d{dv['current'][1]}" if dv["current"] else None
-            src[c] = (f"{m.group(1)}_d{dv['voltage'][int(m.group(3)) - 1]}", cur)
+            src[c] = (f"{m.group(1)}_d{dv['slots'][int(m.group(3))]}", cur)
     icols = sorted({k + ax for _, k in src.values() if k for ax in ("_x", "_y")})
     df = read_table(path, ["time", "T_K", "H_T", "phase"] + rcols + icols)
     keep = _keep_rows(df)
@@ -507,6 +600,8 @@ def demod_keys(path, meta: dict | None = None) -> dict:
 def demod_hint(meta: dict, key: str) -> str:
     """Scalar settings of a demodulator from the file ('lockin_settings'), e.g. 'timeconstant=0.03,
     order=4'; empty if the file has none."""
+    if key.endswith(f"_d{VIRTUAL_DEMOD}"):
+        return "current from series resistor / measure_current (no demodulator)"
     m = re.match(r"^(DEV\d+)_d(\d+)$", key)
     lst = ((meta.get("lockin_settings") or {}).get(m.group(1)) or (meta.get("lockin_settings") or {}).get(
         m.group(1).lower())) if m else None
@@ -557,13 +652,16 @@ def rt_resistivity(path, setups: list, delay: bool = False, log=print) -> dict:
             if not k or f"{k}_x" not in cols or f"{k}_y" not in cols:
                 raise ValueError(f"{s.title()}: demodulator '{k or '?'}' is not in the file.")
             cand[k] = [k + "_x", k + "_y"]
+    if any(s.voltage == s.current for s in setups):
+        raise ValueError("Voltage and current must be different channels.")
     meta = read_meta(path)
     df = read_table(path, ["time", "T_K", "H_T", "phase"] + [c for v in cand.values() for c in v])
     keep = _keep_rows(df)
     used = {}
     if delay:
         info = filter_info(path)
-        df, used = correct_delay(df, cand, info, log)
+        df, used = correct_delay(df, {k: v for k, v in cand.items() if not k.endswith(f"_d{VIRTUAL_DEMOD}")},
+                                 info, log)
         if used:
             log(f"  filter delay corrected ({delay_text(used)}; from {info['source']})")
             if "T_K" in df.columns:

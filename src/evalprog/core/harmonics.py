@@ -1595,12 +1595,12 @@ def _add_rotated_columns(path: Path, serial: str, dsegs: list):
     from . import zi_lockin
     meta = zi_lockin.read_meta(path)
     dev = next((d for d in zi_lockin.devices(path, meta) if d["serial"] == serial), None)
-    if dev is None or not dev["voltage"]:
+    if dev is None or 1 not in dev["harmonics"]:
         return
-    n = zi_lockin.demod_harmonic(meta, serial, dev["voltage"][0], 1)
+    n = 1
     for g in dsegs:
         df = g["df"]
-        if all(c in df.columns for c in CURRENT_COLS):
+        if all(c in df.columns for c in CURRENT_COLS + ALL_COLUMNS[5:7]):
             rot = zi_lockin.rotate_to_current(df, [(ALL_COLUMNS[5], ALL_COLUMNS[6])], CURRENT_COLS, [n])
             df[ROT_R], df[ROT_Q] = rot[ALL_COLUMNS[5]], rot[ALL_COLUMNS[6]]
 

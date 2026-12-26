@@ -143,3 +143,29 @@ def test_rt_setup_resistivity(zi_files):
     setups[0].thickness_nm = 0.0
     d = load_rt(h5, delay=False, setups=setups, log=lambda *a: None)
     assert d.channels[0].unit == "Ohm"
+
+
+@pytest.mark.parametrize("harmonic", [1, 2])
+def test_single_demodulator(tmp_path, harmonic):
+    """One demodulator per lock-in: its column follows the stored harmonic, the others are missing
+    (not 0) and the current comes from the series resistor."""
+    import json
+    import h5py
+    df = zi_loop_table()
+    df = df[[c for c in df.columns if not (c.startswith("DEV2") or "_d1_" in c or "_d2_" in c or "_d3_" in c)]]
+    df["DEV1_I_ser_A"] = 2e-6
+    h5 = tmp_path / "20261226_single.h5"
+    write_zi_h5(h5, df)
+    with h5py.File(h5, "a") as f:
+        f.attrs["lockin_settings"] = json.dumps({"DEV1": [{"harmonic": harmonic, "timeconstant": 0.03, "order": 4}]})
+    (dev, frame, _), = zi_lockin.harmonics_frames(h5, hh.ALL_COLUMNS, delay=True)
+    assert dev["harmonics"] == [harmonic] and dev["current"] == ("DEV1", 99)
+    have = [c for c in hh.ALL_COLUMNS[5:11] if c in frame]
+    assert have == list(hh.ALL_COLUMNS[3 + 2 * harmonic:5 + 2 * harmonic])
+    assert np.allclose(frame[hh.ALL_COLUMNS[11]], 2e-6)
+    res = hh.process_path(h5, hh.Settings(write_files=False, make_plots=False), log=print)
+    assert res and all(hh.harmonic_of(c) in (harmonic, 0) for r in res for c in r.value_cols)
+    setups = zi_lockin.default_rt_setups(h5)
+    assert setups[0].current == "DEV1_d99"
+    assert zi_lockin.rt_resistivity(h5, setups)["channels"]
+    assert zi_lockin.quickscan(h5)["currents"]
