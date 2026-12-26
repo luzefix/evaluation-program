@@ -58,7 +58,9 @@ class RTTab(QWidget):
         self.files.group.layout().addRow(self.chk_delay)
 
         self.cb_geom = combo(["bar (L, w)", "van der Pauw", "none"])
-        self.sp_t = spin(20.0, 0, 1e6, 2, 1, " nm")
+        self.sp_t = spin(0.0, 0, 1e7, 2, 1, " nm")
+        from .thickness import ThicknessField
+        self.thick = ThicknessField(self, self.sp_t)
         self.sp_L = spin(1000.0, 0, 1e6, 1, 10, " µm")
         self.sp_w = spin(100.0, 0, 1e6, 1, 10, " µm")
         self.sp_f = spin(1.0, 0.01, 1.0, 4, 0.01)
@@ -69,7 +71,7 @@ class RTTab(QWidget):
         self.cb_geom.currentIndexChanged.connect(self.redraw)
         self.cb_unit.currentIndexChanged.connect(self.redraw)
         lay.addWidget(group("2  Sample && geometry", [
-            ("Type", self.cb_geom), ("Thickness t", self.sp_t), ("Length L (V contacts)", self.sp_L),
+            ("Type", self.cb_geom), ("Thickness t", self.thick.row), self.thick.lbl, ("Length L (V contacts)", self.sp_L),
             ("Width w", self.sp_w), ("vdP factor f", self.sp_f), ("ρ unit", self.cb_unit),
             info_label("optional – for ρ and R_sheet")]))
 
@@ -103,9 +105,7 @@ class RTTab(QWidget):
         lay.addWidget(self.grp_export)
         self.db = SaveToDB("R(T)", self.db_record, self, figure=self._db_figure,
                            main_axes=lambda: self.ax1)
-        from .presets import Presets
-        self.presets = Presets(self, thickness=self.sp_t)
-        self.db.sample_hooks.append(self.presets.apply)
+        self.db.sample_hooks.append(self.thick.set_sample)
         self.db.channel_hook = self._channel_sample      # one file may hold two samples (Ch1 / Ch2)
         self.ed_name = self.db.ed_sample          # sample name (used for file names and the table)
         lay.addWidget(self.db.group)
@@ -152,7 +152,7 @@ class RTTab(QWidget):
         analysis_layout(self, panel, self.tabs, self.log_box)
         self.db.marks.add(self.list, lambda _r, k, _t: self._cmp_file(k) if k is not None else None)
         self.last = None
-        remember("rt", {"geom": self.cb_geom, "t": self.sp_t, "L": self.sp_L, "w": self.sp_w, "f": self.sp_f,
+        remember("rt", {"geom": self.cb_geom, "L": self.sp_L, "w": self.sp_w, "f": self.sp_f,
                         "unit": self.cb_unit, "win": self.sp_win, "rrr": self.sp_rrr_hi})
 
     def _db_figure(self):
@@ -260,7 +260,9 @@ class RTTab(QWidget):
         setups = None
         if self.ask_zi_setup and self._is_zi(path):
             from .zi_setup_dialog import ZISetupDialog
-            dlg = ZISetupDialog(path, self)
+            from evalprog.db.naming import guess_sample
+            name = guess_sample(path, sample_names())
+            dlg = ZISetupDialog(path, self, thickness_nm=self.thick.value_for(name) if name else 0.0)
             if dlg.exec() != ZISetupDialog.Accepted:
                 self.log(f"Skipped {Path(path).name}")
                 return
@@ -361,18 +363,24 @@ class RTTab(QWidget):
         self._refresh_cmp()
         self.redraw()
 
-    def geometry(self):
+    def _sample_of(self, di, ci) -> str:
+        d = self.datasets[di]
+        return self.db.sample_for(d.path, d.channels[ci].name) or self.db.sample()
+
+    def geometry(self, key=None):
+        """Geometry of the curve ``key`` = (dataset, channel), with the thickness of its own sample."""
+        t = self.thick.value_for(self._sample_of(*key)) if key is not None else self.sp_t.value()
         kind = {0: "bar", 1: "vdp", 2: "none"}[self.cb_geom.currentIndex()]
-        return rta.Geometry(kind=kind, thickness_nm=self.sp_t.value(), length_um=self.sp_L.value(),
+        return rta.Geometry(kind=kind, thickness_nm=t, length_um=self.sp_L.value(),
                             width_um=self.sp_w.value(), vdp_f=self.sp_f.value())
 
-    def convert(self, ch, T, y, q=None):
+    def convert(self, ch, T, y, q=None, key=None):
         """Apply the selected quantity (R, rho, R_sheet, normalised). Returns (y, unit)."""
         q = self.cb_qty.currentIndex() if q is None else q
         unit = ch.unit
         if ch.kind == "R" and ch.unit == "Ohm":
-            g = self.geometry()
-            if q == 1 and g.kind != "none":
+            g = self.geometry(key)
+            if q == 1 and g.kind != "none" and g.thickness_nm > 0:      # no thickness known: R stays R
                 y = rta.resistivity(y, g, self.cb_unit.currentText())
                 unit = self.cb_unit.currentText()
             elif q == 2 and g.kind != "none":
@@ -394,7 +402,7 @@ class RTTab(QWidget):
         d = self.datasets[di]
         ch = d.channels[ci]
         T = d.temperature
-        y, unit = self.convert(ch, T, ch.values, q)
+        y, unit = self.convert(ch, T, ch.values, q, (di, ci))
         if b != "all":
             br = rta.split_branches(T, y, d.time)
             if b not in br:
@@ -535,7 +543,7 @@ class RTTab(QWidget):
         ch = d.channels[ci]
         rrr_v, rrr_lo = rta.rrr(d.temperature, ch.values, self.sp_rrr_hi.value()), None
         rho300 = float("nan")
-        g = self.geometry()
+        g = self.geometry((di, ci))
         if ch.kind == "R" and ch.unit == "Ohm" and g.kind != "none":
             try:
                 m300 = np.abs(d.temperature - 300) < 2.5
@@ -639,8 +647,10 @@ class RTTab(QWidget):
         self.db.auto()
 
     # --------------------------------------------------------------- analysis steps
-    def _rho_step(self) -> dict:
-        g = self.geometry()
+    def _rho_step(self, key=None) -> dict:
+        if key is None and self.list.currentItem() is not None:
+            key = self.list.currentItem().data(Qt.UserRole)
+        g = self.geometry(key)
         geo = dict(type="van der Pauw", f=g.vdp_f) if g.kind == "vdp" else \
             dict(type="Hall bar", L_um=g.length_um, w_um=g.width_um)
         return step("resistivity", **geo, t_nm=g.thickness_nm)
@@ -706,7 +716,7 @@ class RTTab(QWidget):
         o = np.argsort(T)
         qn = self.cb_qty.currentText().split(" (")[0]
         meta = {"Content": "R(T) curve", "Evaluated": now(), "Sample": self.ed_name.text(), "Curve": label,
-                "Geometry": str(self.geometry()), "Branch": self.cb_branch.currentText(),
+                "Geometry": str(self.geometry(self.list.currentItem().data(Qt.UserRole))), "Branch": self.cb_branch.currentText(),
                 "Derivative window": f"{self.sp_win.value()} K"}
         fd = self.datasets[it.data(Qt.UserRole)[0]].meta.get("filter_delay")
         if fd:
@@ -732,8 +742,9 @@ class RTTab(QWidget):
                 res.append(Result(k, v, None, unit))
             res.append(Result("analysis", a["mode"]))
         res += self.fit_panel.db_results((di, ci))
-        g = self.geometry()
-        settings = {"geometry": str(g), "thickness_nm": self.sp_t.value(), "channel": ch.name,
+        g = self.geometry((di, ci))
+        settings = {"geometry": str(g), "thickness_nm": g.thickness_nm,
+                    "thickness_source": self.thick.source_for(self._sample_of(di, ci)), "channel": ch.name,
                     "source": d.source, "branch": a["branch"] if a else None,
                     "derivative_window_K": self.sp_win.value(),
                     "fits": self.fit_panel.settings((di, ci)) or None}

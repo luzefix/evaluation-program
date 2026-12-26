@@ -142,9 +142,11 @@ class HarmonicsTab(QWidget):
         self.rb_xx.setChecked(True)
         self.sp_L = spin(0, 0, 1e6, 2, 10, " µm")
         self.sp_w = spin(0, 0, 1e6, 2, 10, " µm")
-        self.sp_t = spin(0, 0, 1e6, 4, 0.001, " µm")
+        self.sp_t = spin(0, 0, 1e6, 6, 0.001, " µm")
         for s_ in (self.sp_L, self.sp_w, self.sp_t):
             s_.setSpecialValueText("–")
+        from .thickness import ThicknessField
+        self.thick = ThicknessField(self, self.sp_t, nm_per_unit=1000.0)
         self.rb_hdr = QRadioButton("from header (I=)")
         self.rb_meas = QRadioButton("measured |Re I + i·Im I|")
         self.rb_hdr.setChecked(True)
@@ -157,8 +159,8 @@ class HarmonicsTab(QWidget):
                                   "the resistance R = V / I: choose 'resistance' so that nothing is divided by "
                                   "the current again (the current of the header is still used where needed).")
         lay.addWidget(fold_group("2  Sample && contacts", [
-            self.rb_xx, self.rb_xy, ("L (V contacts)", self.sp_L), ("w", self.sp_w), ("t", self.sp_t),
-            info_label("optional – for ρ, j, R_H and n"), QLabel("Current:"), self.rb_hdr, self.rb_meas,
+            self.rb_xx, self.rb_xy, ("L (V contacts)", self.sp_L), ("w", self.sp_w), ("t", self.thick.row),
+            self.thick.lbl, info_label("optional – for ρ, j, R_H and n"), QLabel("Current:"), self.rb_hdr, self.rb_meas,
             ("Values in file", self.cb_values)]))
 
         self.cb_out = combo(["V", "ρ [µΩ cm]"])
@@ -198,9 +200,7 @@ class HarmonicsTab(QWidget):
         lv.addWidget(b_out)
         self.db = SaveToDB("R(H)", self.db_record, self, figure=self._current_figure, title=self.series_title,
                            kind=self._export_kind, extra_techniques=("R(T)", "R(φ)"))
-        from .presets import Presets
-        self.presets = Presets(self, thickness=self.sp_t, nm_per_unit=1000.0)
-        self.db.sample_hooks.append(self.presets.apply)
+        self.db.sample_hooks.append(self.thick.set_sample)
         self.db.btn.setText("Save all evaluated curves to database")
 
         right = QSplitter(Qt.Vertical)
@@ -1002,6 +1002,14 @@ class HarmonicsTab(QWidget):
             raise ValueError("For output in ρ enter t (and L and w for the longitudinal geometry).")
         return s
 
+    def _sample_of(self, path) -> str:
+        return self.db.sample_for(path) or self.db.sample()
+
+    def _t_um(self, r):
+        """Thickness in µm of a sweep: as evaluated, else the one of its own sample (None: unknown)."""
+        used = getattr(getattr(r, "used", None), "t_um", 0.0)
+        return used or self.thick.value_for(self._sample_of(r.path)) * 1e-3 or None
+
     def _sorted_sweeps(self):
         return sorted(self.sweeps.values(), key=lambda r: (r.T_K is None, r.T_K or 0, r.path.name))
 
@@ -1402,8 +1410,8 @@ class HarmonicsTab(QWidget):
         if not self.sweeps and not self.rts and not self.rphis:
             raise ValueError("Run the evaluation first.")
         out = []
-        t_um = self.sp_t.value() or None
         for r in self._sorted_sweeps():
+            t_um = self._t_um(r)
             res = [Result("T", r.T_K, None, "K"), Result("I", r.current_A, None, "A"),
                    Result("f", r.f_Hz, None, "Hz"), Result("angle", r.angle, None, "deg"),
                    Result("B_max", float(np.abs(r.loop[hh.FIELD_COL]).max()) / hh.OE_PER_T, None, "T"),
@@ -1423,7 +1431,8 @@ class HarmonicsTab(QWidget):
             steps = [step("two-band fit" if c.get("kind") == "two_band" else "HLN fit",
                           **{k: v for k, v in c.items() if k != "kind"}) for c in mr_state]
             steps += self.hall_fit.db_steps(r)
-            settings = {"unit": r.unit, "field_step_Oe": r.field_step}
+            settings = {"unit": r.unit, "field_step_Oe": r.field_step,
+                        "thickness_source": getattr(r, "t_source", "") or self.thick.source_for(self._sample_of(r.path))}
             settings.update({k: str(v) for k, v in (r.meta or {}).items()})
             hall_state = self.hall_fit.state(r)
             if hall_state:
@@ -1559,9 +1568,16 @@ class HarmonicsTab(QWidget):
                 self.log(f"[{i}/{len(self.files)}] {path.name}")
                 try:
                     o = self.orient.get(path)
-                    sp = replace(s, plots_later=True, orientation=o if o and not o.is_empty() else None,
+                    smp = self._sample_of(path)       # files of several samples: each with its own thickness
+                    t_nm, t_src = self.thick.value_for(smp), self.thick.source_for(smp)
+                    if s.mode == "rho" and not t_nm:
+                        raise ValueError(f"no thickness known for {smp or 'this file'}: no ρ (group 2, t)")
+                    if len(self.files) > 1 and t_nm:
+                        self.log(f"  {smp}: t = {t_nm:g} nm ({t_src})")
+                    sp = replace(s, t_um=t_nm * 1e-3, plots_later=True, orientation=o if o and not o.is_empty() else None,
                                  device_geometry=self.zi_geo.get(path))
                     for res in hh.process_path(path, sp, self.log):
+                        res.t_source = t_src
                         res.used = sp           # settings of this evaluation (analysis steps)
                         if isinstance(res, hh.FileResult):
                             self.sweeps[str(res.path)] = res
@@ -1782,7 +1798,7 @@ class HarmonicsTab(QWidget):
         model = _pick(hh.HALL_MODELS, self.cb_hall_model.currentText(), "sat")
         quantity = _pick(hh.HALL_QUANT, self.cb_hall_q.currentText(), "rho")
         bmin = self.sp_hall_bmin.value()
-        items, unit = hh.run_hall(sel, col, bmin, model, quantity, self.sp_t.value() or None,
+        items, unit = hh.run_hall(sel, col, bmin, model, quantity, self._t_um,
                                   self.sp_dpi.value(), self.log)
         if items:
             with hh.MPL_LOCK:
@@ -1937,7 +1953,7 @@ class HarmonicsTab(QWidget):
     def _save_config(self):
         s = settings()
         s.beginGroup("harmonics")
-        for k, w in {"L": self.sp_L, "w": self.sp_w, "t": self.sp_t, "step": self.sp_step}.items():
+        for k, w in {"L": self.sp_L, "w": self.sp_w, "step": self.sp_step}.items():
             s.setValue(k, w.value())
         s.setValue("geometry", "xy" if self.rb_xy.isChecked() else "xx")
         s.setValue("current", "measured" if self.rb_meas.isChecked() else "header")
@@ -1949,7 +1965,7 @@ class HarmonicsTab(QWidget):
         s = settings()
         s.beginGroup("harmonics")
         try:
-            for k, w in {"L": self.sp_L, "w": self.sp_w, "t": self.sp_t, "step": self.sp_step}.items():
+            for k, w in {"L": self.sp_L, "w": self.sp_w, "step": self.sp_step}.items():
                 v = s.value(k)
                 if v is not None:
                     w.setValue(float(v))

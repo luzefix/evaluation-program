@@ -62,7 +62,7 @@ class NHEPanel(QWidget):
         model = next((k for k, v in hh.HALL_MODELS.items() if v == self.cb_model.currentText()), "sat")
         try:
             hh.run_hall([res], self._col(res), self.sp_bmin.value(), model, self._quantity(),
-                        self.tab.sp_t.value() or None, self.tab.sp_dpi.value(), self.tab.log)
+                        self.tab._t_um, self.tab.sp_dpi.value(), self.tab.log)
         except ValueError as e:
             show_error(self, "Hall − NHE", e)
             return

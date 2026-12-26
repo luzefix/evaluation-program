@@ -649,8 +649,12 @@ class DatabaseTab(QWidget):
         b_chk.setToolTip("Compares the lab book entry of the selected sample with the database: rows nobody "
                          "knows, rows that vanished, rows without figure, newer evaluations, empty summary cells")
         b_chk.clicked.connect(self.on_check_labbook)
+        b_thick = QPushButton("Check thicknesses …")
+        b_thick.setToolTip("R(H) and R(T) entries evaluated with another thickness than the one of their sample, "
+                           "and their conversion to it")
+        b_thick.clicked.connect(self.on_check_thickness)
         lay.addWidget(group("Entries", [b_tab, hbox(b_files, b_open), hbox(b_edit, b_move), hbox(b_del, b_csv),
-                                        hbox(b_lab, b_chk)]))
+                                        hbox(b_lab, b_chk), b_thick]))
         self.open_in_tab = None     # set by the main window: callable(list of row dicts)
 
         b_sync = QPushButton("Sync now")
@@ -1032,6 +1036,17 @@ class DatabaseTab(QWidget):
                 return
             name = names[items.index(item)]
         open_for(self, db, name)
+
+    def on_check_thickness(self):
+        from .thickness import MismatchDialog
+        names = self._selected_samples()
+        try:
+            changed = MismatchDialog(current_db(), names[0] if len(names) == 1 else None, self).exec()
+        except Exception as exc:
+            show_error(self, "Check thicknesses", exc)
+            return
+        if changed:
+            BUS.changed.emit()
 
     def on_edit_sample(self):
         names = self._selected_samples()          # also samples without measurements

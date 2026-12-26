@@ -117,6 +117,7 @@ class MRFitPanel(QWidget):
         self.cb_xx.currentIndexChanged.connect(self._pair_hall)
         self.cb_xy = combo([])
         self.cb_hln = combo([])
+        self.cb_hln.currentIndexChanged.connect(self._sample_thickness)
         for cb in (self.cb_xx, self.cb_xy, self.cb_hln, self.cb_sig):
             cb.currentIndexChanged.connect(self.show_phi)
         # the sweeps are chosen in lists (ρxx in the list of the page, ρxy here); the combos only hold the choice
@@ -186,10 +187,16 @@ class MRFitPanel(QWidget):
             if keep in items:
                 cb.setCurrentText(keep)
             cb.blockSignals(False)
-        t_um = getattr(self.tab, "sp_t", None)
-        if t_um is not None and t_um.value() and not self.sp_t.value():
-            self.sp_t.setValue(t_um.value() * 1e3)
+        self._sample_thickness()
         self._pair_hall()
+
+    def _sample_thickness(self, *_):
+        """Thickness of the sweep's sample (group 2); free to type only if none is known."""
+        r = self.tab._sweep_by_label(self.cb_hln.currentText()) if self.cb_hln.count() else None
+        t = self.tab._t_um(r) if r is not None else None
+        self.sp_t.setReadOnly(bool(t))
+        if t:
+            self.sp_t.setValue(t * 1e3)
 
     def show_phi(self, *_):
         """Which φ enters the fit (set per sweep and harmonic in the phase page)."""

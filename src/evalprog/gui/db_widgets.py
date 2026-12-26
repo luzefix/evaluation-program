@@ -942,6 +942,23 @@ class SaveToDB:
         else:
             self._set_badge()
 
+    def _thickness_warnings(self, ms) -> list:
+        """Evaluations made with another thickness than the one of their sample (not on purpose)."""
+        from evalprog.db import thickness
+        out, known = [], {}
+        for m in ms:
+            try:
+                name = self.sample_for(getattr(m, "raw_path", ""), m.label) or self.sample()
+                if not name or thickness.used_nm(m.settings) is None:
+                    continue
+                if name not in known:
+                    known[name] = thickness.of_sample(current_db(), name)
+                out.append(thickness.warning(m.settings, known[name]))
+            except Exception:
+                from evalprog import errlog
+                errlog.log.warning("thickness check failed", exc_info=True)
+        return list(dict.fromkeys(w for w in out if w))
+
     def update_key_results(self):
         """'Result: c = 3.950 Å · ε_zz = −0.21 %' from the measurement the tab would save now."""
         from evalprog.db import labbook
@@ -959,7 +976,7 @@ class SaveToDB:
         if len(lines) > 6:
             lines = lines[:6] + [f"… ({len(lines) - 6} more)"]
         text = "<b>Result:</b>&nbsp; " + " &nbsp;·&nbsp; ".join(lines) if lines else ""
-        warn = quality_warnings(ms, self.technique) if ms else []
+        warn = quality_warnings(ms, self.technique) + self._thickness_warnings(ms) if ms else []
         if warn:
             text += ("<br>" if text else "") + "<span style='color:#b35c00'><b>⚠ check:</b> " + \
                 " · ".join(warn) + "</span>"
@@ -1052,7 +1069,7 @@ class SaveToDB:
                 self._set_badge()
                 return
         # results that look wrong (bad fit, undefined error, ...) are not saved automatically
-        warn = quality_warnings(ms, self.technique)
+        warn = quality_warnings(ms, self.technique) + self._thickness_warnings(ms)
         if warn:
             if silent:
                 self._set_badge(f"⚠ not saved automatically: {warn[0]}", warn=True)

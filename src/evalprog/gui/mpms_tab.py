@@ -65,6 +65,8 @@ class MPMSTab(QWidget):
 
         # ---- sample geometry
         self.sp_t = spin(0.0, 0, 1e7, 2, 1, " nm")
+        from .thickness import ThicknessField
+        self.thick = ThicknessField(self, self.sp_t)
         self.sp_area = spin(0.0, 0, 1e4, 3, 1, " mm²")
         self.sp_vol = spin(0.0, 0, 1e3, 6, 1e-3, " cm³")
         self.sp_vol.setSpecialValueText("from t × area")
@@ -78,7 +80,7 @@ class MPMSTab(QWidget):
         self.btn_hdr = QPushButton("Mass / volume from file header")
         self.btn_hdr.clicked.connect(self.on_from_header)
         lay.addWidget(group("2  Sample geometry", [
-            ("Film thickness t", self.sp_t), ("Area", self.sp_area), ("Volume (bulk)", self.sp_vol),
+            ("Film thickness t", self.thick.row), self.thick.lbl, ("Area", self.sp_area), ("Volume (bulk)", self.sp_vol),
             ("Mass", self.sp_mass), ("Molar mass (per f.u.)", self.sp_molar),
             ("Unit cell volume", self.sp_cell), ("f.u. per cell", self.sp_fu), self.btn_hdr,
             info_label("Per volume: t × area (film) or volume. Per mass: mass. "
@@ -132,9 +134,7 @@ class MPMSTab(QWidget):
         self.export = ExportGroup(self._out_folder, [self.btn_save_data, self.btn_save_all, self.btn_save_fig])
         lay.addWidget(self.export.group)
         self.db = SaveToDB("MPMS", self.db_record, self, title=self._elab_title, figure=self._current_figure)
-        from .presets import Presets
-        self.presets = Presets(self, thickness=self.sp_t)
-        self.db.sample_hooks.append(self.presets.apply)
+        self.db.sample_hooks.append(self.thick.set_sample)
         self.ed_name = self.db.ed_sample          # sample name (file names, CSV header)
         lay.addWidget(self.db.group)
 
@@ -182,7 +182,7 @@ class MPMSTab(QWidget):
         self.db.marks.add(self.list, lambda _r, k, _t: self._cmp_file(k) if k is not None else None)
         self.db.marks.add(self.ac.cb_file, lambda _r, _k, t: next(((d.path, None) for d, _ in self.datasets
                                                                    if d.path.name == t), None))
-        remember("mpms", {"t": self.sp_t, "area": self.sp_area, "vol": self.sp_vol, "mass": self.sp_mass,
+        remember("mpms", {"area": self.sp_area, "vol": self.sp_vol, "mass": self.sp_mass,
                           "molar": self.sp_molar, "cell": self.sp_cell, "fu": self.sp_fu,
                           "xunit": self.cb_xunit, "qty": self.cb_qty})
 
@@ -836,7 +836,7 @@ class MPMSTab(QWidget):
         si = d.sample
         steps = [st for (p, _n), st in self.eval_steps.items() if p == str(d.path)]
         settings = {"option": d.option, "app": d.app, "moment column": d.columns.get("moment"),
-                    "thickness_nm": g.thickness_nm, "area_mm2": g.area_mm2,
+                    "thickness_nm": g.thickness_nm, "thickness_source": self.thick.source_for(), "area_mm2": g.area_mm2,
                     "volume_cm3": g.volume_cm3_eff(), "mass_mg": g.mass_mg,
                     "formula_units": g.formula_units, "quantity": self.cb_qty.currentText(),
                     "field unit": self.cb_xunit.currentText(), "background": self.cb_bg.currentText(),

@@ -26,7 +26,7 @@ def _load_saved() -> dict:
 
 
 class ZISetupDialog(QDialog):
-    def __init__(self, path, parent=None):
+    def __init__(self, path, parent=None, thickness_nm=0.0):
         super().__init__(parent)
         self.setWindowTitle(f"Lock-in setup – {Path(path).name}")
         self.path = Path(path)
@@ -57,7 +57,7 @@ class ZISetupDialog(QDialog):
                 cv.setCurrentText(sv["voltage"])
             hint = QLabel()
             hint.setWordWrap(True)
-            t = spin(sv.get("t", 0.0), 0, 1e6, 2, 1, " nm")
+            t = spin(thickness_nm or 0.0, 0, 1e7, 2, 1, " nm")
             w = spin(sv.get("w", 0.0), 0, 1e6, 2, 1, " µm")
             L = spin(sv.get("L", 0.0), 0, 1e6, 2, 10, " µm")
 
@@ -104,5 +104,5 @@ class ZISetupDialog(QDialog):
         for s, use, kind, cv, cc, t, w, L in self.rows:
             saved[s.serial] = {"enabled": use.isChecked(), "measurement": kind.currentText(),
                                "voltage": cv.currentText(), "current": cc.currentText(),
-                               "t": t.value(), "w": w.value(), "L": L.value()}
+                               "w": w.value(), "L": L.value()}
         settings().setValue(_KEY, json.dumps(saved))

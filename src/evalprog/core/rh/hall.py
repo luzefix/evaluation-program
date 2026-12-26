@@ -89,9 +89,10 @@ def hall_numbers(res: FileResult, fit: dict, t_m) -> dict:
 
 
 def hall_thickness(res: FileResult, t_um: float | None):
-    """Thickness (m) for R_H: from the Hall geometry if set, else the given t."""
+    """Thickness (m) for R_H: from the Hall geometry if set, else the given t (µm, or f(res) -> µm)."""
     if res.geometry == "xy" and res.rho_factor:
         return res.rho_factor
+    t_um = t_um(res) if callable(t_um) else t_um
     return t_um * 1e-6 if t_um else None
 
 
