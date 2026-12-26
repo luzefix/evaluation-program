@@ -1269,9 +1269,11 @@ class SaveToDB:
         default_title = (self.title() if self.title else "") or (f"{self.export_technique()}: {src}" if src else self.export_technique())
         from evalprog.db import labbook_config as lcfg
         thin = bool(lcfg.thin_film_slot(self.export_technique()))
+        long_title = default_title                # as earlier versions wrote it: still finds their rows
         # a new entry of a thin-film method is the sample entry itself; every other new entry is a
         # measurement entry '<Probe> – <Messart> – <Datum>' (LABBOOK_STYLE.md 1)
         from evalprog.db import labbook as lb
+        default_title = lb.short_title(long_title, self.export_technique(), [m.raw_path for m in ms], thin)
         new_title = sample if (thin or not sample) else \
             f"{sample} – {self.export_technique()} – {lb.day_of(ms)}"
         new_tags = ", ".join(x for x in (sample, self.export_technique(), lb.mp_of(ms)) if x)
@@ -1293,6 +1295,8 @@ class SaveToDB:
             from evalprog.db import labbook
             row = self.labbook_row(ms, dlg.ed_title.text().strip(), dlg.ed_comment.toPlainText().strip(),
                                    dlg.user_name(), with_results=dlg.chk_res.isChecked())
+            if dlg.ed_title.text().strip() == default_title:
+                row.aliases = [long_title]
             # the same evaluation (same title and file) already in the entry gets its Ref in
             # elab.append_row: its row is replaced and the old one kept under 'Previous evaluations'
             if dlg.chk_fig.isChecked():

@@ -141,7 +141,7 @@ def test_append_row(tmp_path, monkeypatch):
     link = elab.append_row(cfg, "experiments", 7, row, [fig], client=c)
     assert link == "https://elab.test/experiments.php?mode=view&id=7"
     up, patch = calls
-    assert up[0] == "POST" and up[1] == "experiments/7/uploads" and b'filename="fig.png"' in up[2]
+    assert up[0] == "POST" and up[1] == "experiments/7/uploads" and f'filename="fig_{labbook.ref_key(row.ref)}.png"'.encode() in up[2]
     body = __import__("json").loads(patch[2])["body"]
     assert patch[0] == "PATCH" and body.startswith("<p>old</p>")
     assert "<summary>Messtag 2026-12-03</summary>" in body and "<h3>XRD 2θ-ω</h3>" in body

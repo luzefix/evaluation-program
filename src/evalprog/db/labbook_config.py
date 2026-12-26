@@ -15,7 +15,10 @@ Never rename a heading: the program finds existing sections by it.
   then among the settings of the measurement; several sources separated by ``|`` are tried
   in turn. A pair of numbers (e.g. a range) is shown as ``a – b``. Units A, V, Hz, Ω, m, s
   get an SI prefix automatically (``1e-5 A`` -> ``10 µA``). Keep this list short (≤ 6).
-* ``results``: result keys shown in the results table, in this order. A trailing ``*``
+  Only what differs between measurements of this kind: whatever is (nearly) always the same
+  (X-ray wavelength, fit method, ...) is left out here and so appears under the settings in "Details".
+* ``results``: result keys that go into the lab book, in this order. Those in ``KEY_RESULTS`` are
+  always visible, the others are in "Details". A trailing ``*``
   matches all keys starting with the text (``"Tc*"``: Tc_onset, Tc_mid, ...). Text results
   (not numbers) are only shown when listed without ``*``.
 * ``hide`` (optional): result keys never shown, even if a ``*`` pattern matches them.
@@ -106,18 +109,17 @@ TECHNIQUES = {
     # ------------------------------------------------------------- structure
     "XRD": {
         "section": "xrd",
-        "params": [("Substrat", "substrate", ""), ("Orientierung", "orientation", ""),
-                   ("λ", "wavelength", "Å"), ("Korrektur", "correction", "")],
+        "params": [("Substrat", "substrate", "")],
         "results": ["c", "eps_zz", "zero shift Z"],
     },
     "XRC": {
         "section": "xrc",
-        "params": [("2θ", "2theta", "°"), ("Profil", "profile", "")],
+        "params": [("2θ", "2theta", "°")],
         "results": ["FWHM_arcsec", "omega0", "FWHM_arcsec diffuse", "ratio sharp/total"],
     },
     "XRF": {                         # Laue fringes / superlattice (sub-tab of the XRD tab)
         "section": "xrf",
-        "params": [("Substrat", "substrate", ""), ("λ", "wavelength", "Å")],
+        "params": [("Substrat", "substrate", "")],
         "results": ["thickness (Laue*", "unit cells*", "c (Laue fit)", "N (Laue fit)", "sigma_N*",
                     "SL period*", "SL0 2theta", "c mean*", "d_A*", "d_B*", "f_B/f_A*", "thickness (SL*"],
     },
@@ -128,7 +130,7 @@ TECHNIQUES = {
     },
     "XRR": {
         "section": "xrr",
-        "params": [("λ", "wavelength_A", "Å"), ("Fitmethode", "method", "")],
+        "params": [],
         "results": ["thickness", "roughness", "density", "total thickness", "Kiessig thickness"],
     },
     "AFM": {
@@ -210,6 +212,7 @@ THIN_FILM = {
 
 # ----------------------------------------------------------------- key results
 # The few main results of a technique, shown
+# * in the visible part of every lab book row (all other results are in its "Details"),
 # * as a label in the plot sent to the lab book (only the main plot is sent, no zoom/residual panels),
 # * in a thin-film entry: in the left cell of the method's row, under the method name.
 # Same pattern rules as "results" above.
@@ -234,6 +237,10 @@ KEY_RESULTS = {
     "Relaxation": ["tau*", "beta"],
     "f-Scan": ["fc", "tau", "Q"],
 }
+
+# result key -> name shown in the lab book
+NAMES = {"FWHM_arcsec": "FWHM", "FWHM_arcsec diffuse": "FWHM diffuse", "omega0": "ω0", "eps_zz": "ε_zz",
+         "eps_xx": "ε_xx", "rho(300 K)": "ρ(300 K)"}
 
 # shown for a technique that is not listed above
 DEFAULT = {"section": "other", "params": [], "results": []}
