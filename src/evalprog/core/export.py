@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -92,7 +93,12 @@ def write_origin(path: Path, meta: dict, columns: list):
     for row in range(3):
         lines.append(",".join(_clean(c[row]) for c in columns))
     data = pd.concat([pd.Series(np.asarray(c[3])) for c in columns], axis=1, ignore_index=True)
-    body = data.to_csv(header=False, index=False, na_rep="", float_format="%.10g")
+    if all(t.kind in "fi" for t in data.dtypes):        # the same text as to_csv, 5 x faster
+        row = ",".join("%.10g" if t.kind == "f" else "%d" for t in data.dtypes) + "\n"
+        cells = zip(*(data[c].tolist() for c in data.columns))
+        body = "".join([row % r for r in cells]).replace("nan", "")
+    else:
+        body = data.to_csv(header=False, index=False, na_rep="", float_format="%.10g")
     text = "\n".join(lines) + "\n" + body.replace("\r\n", "\n")
     with open(fit_path(path), "w", encoding="utf-8-sig", newline="") as f:
         f.write(text.replace("\n", "\r\n"))
@@ -246,6 +252,12 @@ def save_figure(path: Path, dpi: int, draw, *args, figsize=None, png_meta: dict 
 # ------------------------------------------------------------- figures in the background
 _EXPORTER = None            # one worker thread: the figures are written one after the other
 _EXPORTS: list = []         # (path, future) that nobody has collected yet
+_HURRY = threading.Event()  # somebody waits for the figures: no pauses for the user interface
+
+
+def _save_in_pause(*args, **kw):
+    MPL_LOCK.wait_for_pause(hurry=_HURRY)
+    save_figure(*args, **kw)
 
 
 def save_figure_later(path: Path, dpi: int, draw, *args, **kw):
@@ -256,7 +268,8 @@ def save_figure_later(path: Path, dpi: int, draw, *args, **kw):
     if _EXPORTER is None:
         _EXPORTER = ThreadPoolExecutor(1, thread_name_prefix="figure-export")
     meta = _png_meta(path, kw={})         # reads the widgets: here, not in the thread
-    _EXPORTS.append((Path(path), _EXPORTER.submit(save_figure, path, dpi, draw, *args, png_meta=meta, **kw)))
+    MPL_LOCK.touch()
+    _EXPORTS.append((Path(path), _EXPORTER.submit(_save_in_pause, path, dpi, draw, *args, png_meta=meta, **kw)))
 
 
 def finished_exports() -> tuple[int, list, int]:
@@ -271,7 +284,11 @@ def finished_exports() -> tuple[int, list, int]:
 def wait_exports():
     """Wait until all background figures are written (e.g. before the output folder is copied)."""
     from concurrent.futures import wait
-    wait([f for _p, f in list(_EXPORTS)])
+    _HURRY.set()
+    try:
+        wait([f for _p, f in list(_EXPORTS)])
+    finally:
+        _HURRY.clear()
 
 
 

@@ -39,6 +39,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 from scipy.optimize import least_squares
 
+from .lsq import inv_normal
 from . import boot as bt
 from . import harmonics as hh
 
@@ -267,9 +268,9 @@ def fit_branch(H, y, mask, n: int, n_starts: int = 40, seed: int = 1, p_init=Non
     J = best.jac
     with np.errstate(all="ignore"):
         try:
-            cov = np.linalg.inv(J.T @ J) * s2
+            cov = inv_normal(J) * s2
         except np.linalg.LinAlgError:
-            cov = np.linalg.pinv(J.T @ J) * s2
+            cov = inv_normal(J) * s2
         err = np.sqrt(np.abs(np.diag(cov)))
         corr = cov / np.outer(err, err)
         try:

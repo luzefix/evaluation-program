@@ -19,6 +19,7 @@ A curve for :func:`plot_curves` is a dict::
 from __future__ import annotations
 
 import threading
+import time
 
 import numpy as np
 from matplotlib.cm import ScalarMappable
@@ -34,7 +35,41 @@ except ImportError:  # older matplotlib
     _VIRIDIS = _cm.get_cmap("viridis")
 # matplotlib is not thread-safe: background plotting (figure export) and GUI drawing are
 # serialised. Re-entrant, because saving a figure draws it (see FontFigure.draw).
-MPL_LOCK = threading.RLock()
+class _PlotLock:
+    """Re-entrant lock for matplotlib (not thread safe). It remembers when the user interface needed
+    it last: the background export of figures waits for a pause, so that a click does not have to
+    wait for one figure after the other (:meth:`wait_for_pause`)."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self.last_use = 0.0
+
+    def touch(self):
+        self.last_use = time.monotonic()
+
+    def __enter__(self):
+        self._lock.acquire()
+        if threading.current_thread() is threading.main_thread():
+            self.touch()
+        return self
+
+    def __exit__(self, *exc):
+        if threading.current_thread() is threading.main_thread():
+            self.touch()
+        self._lock.release()
+
+    def wait_for_pause(self, pause=0.5, hurry=None, limit=30.0):
+        """Return when the lock was not used for ``pause`` s; at once if the event ``hurry`` is set."""
+        end = time.monotonic() + limit
+        while (now := time.monotonic()) < end:
+            left = self.last_use + pause - now
+            if left <= 0 or (hurry is not None and hurry.wait(min(left, 0.1))):
+                return
+            if hurry is None:
+                time.sleep(min(left, 0.1))
+
+
+MPL_LOCK = _PlotLock()
 
 CMAP = ListedColormap(_VIRIDIS(np.linspace(0.0, 0.9, 256)))  # without the pale yellow
 

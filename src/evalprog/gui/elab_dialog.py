@@ -3,6 +3,7 @@ and what to append (heading, text, figure, results)."""
 
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from PySide6.QtCore import QDate, Qt, QTimer
@@ -222,6 +223,8 @@ class ElabTargetDialog(QDialog):
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
         pick = None
+        # the entry of the sample: 'CIO3 …', also a piece 'CIO3b', never 'CIO38'
+        own = re.compile(re.escape(self.sample) + r"(?![0-9])", re.I) if self.sample else None
         for e in ents:
             i = self.table.rowCount()
             self.table.insertRow(i)
@@ -235,7 +238,7 @@ class ElabTargetDialog(QDialog):
                 self.table.setItem(i, j, it)
             if self.elab_id and e.get("id") == self.elab_id and self.kind() == "experiments":
                 pick = e.get("id")
-            elif pick is None and self.sample and (e.get("title") or "").lower().startswith(self.sample.lower()):
+            elif pick is None and own and own.match((e.get("title") or "").strip()):
                 pick = e.get("id")
         self.table.setSortingEnabled(True)
         self.table.sortItems(6, Qt.DescendingOrder)

@@ -29,6 +29,8 @@ from functools import lru_cache
 import numpy as np
 from scipy.optimize import differential_evolution, least_squares
 
+from .lsq import inv_normal
+
 R_E = 2.8179403262e-5          # classical electron radius in Å
 N_A = 6.02214076e23
 
@@ -691,7 +693,7 @@ def fit(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, method
     dof = max(r.fun.size - r.x.size, 1)
     s2 = float(np.sum(r.fun ** 2)) / dof
     try:
-        cov = np.linalg.pinv(r.jac.T @ r.jac) * s2
+        cov = inv_normal(r.jac) * s2
         e = np.sqrt(np.clip(np.diag(cov), 0, None))
     except np.linalg.LinAlgError:
         e = np.full(r.x.size, np.nan)

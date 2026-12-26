@@ -695,6 +695,7 @@ class DatabaseTab(QWidget):
         self.view.horizontalHeader().setResizeContentsPrecision(60)   # widths from 60 rows, not all
         self.view.setModel(self.model)
         self.view.setSortingEnabled(True)
+        self.view.horizontalHeader().setResizeContentsPrecision(60)      # column width from the first rows
         self.view.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.view.setAlternatingRowColors(True)
         self.view.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
@@ -1023,6 +1024,7 @@ class DatabaseTab(QWidget):
         if not st or self.full.empty:
             return
         attrs = dict(self.full.attrs)
+        self.full = self.full.copy()                               # in one piece again: faster from here on
         self.full[PRECURSOR_COL] = self.full["sample"].map(st)     # appended: base columns keep their place
         attrs["syn_key"] = [PRECURSOR_COL] + list(attrs.get("syn_key", []))   # shown by default
         self.full.attrs.update(attrs)

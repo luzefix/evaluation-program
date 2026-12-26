@@ -27,6 +27,12 @@ def _tokens(stem: str):
         yield m.start(), letters + num + suf
 
 
+def _plain(text) -> str:
+    """For comparing names: 'HoAgGe_Lamella13' and 'HoAgGe Lamella 13' are the same."""
+    t = re.sub(r"[\s_\-.]+", " ", str(text).lower())
+    return re.sub(r"(?<=[a-z])(?=\d)", " ", t)
+
+
 def guess_sample(path: str | Path, known: list[str] | None = None) -> str:
     """Best guess of the sample name for ``path`` ('' if nothing fits)."""
     p = Path(str(path))
@@ -34,10 +40,10 @@ def guess_sample(path: str | Path, known: list[str] | None = None) -> str:
     if known:
         series = {m.group(1) for n in known if (m := PATTERN.match(str(n)))}
         for text in candidates:
-            low = re.sub(r"[\s_\-.]+", " ", text.lower())
+            low = _plain(text)
             best = ""
             for name in known:
-                n = re.sub(r"[\s_\-.]+", " ", name.lower())
+                n = _plain(name)
                 if re.search(r"(?<![a-z0-9])" + re.escape(n) + r"(?![0-9])", low) and len(n) > len(best):
                     best = name
             if best:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+import urllib.error
 from datetime import date
 
 from PySide6.QtCore import QObject, Signal
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QLabel, QLineEdit, QMessageBox, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
 
+from evalprog import errlog
 from evalprog.db import bookings as B
 from evalprog.db import elab
 from evalprog.db import growth_review as G
@@ -61,7 +63,14 @@ def read(opener, start: str | None = None):
         stock = R.refresh(cfg)
         cands = []
         for c in G.candidates(db, stock, start):
-            if G.entry_mark(client, c.kind, c.elab_id) is False:      # said at the entry: never subtract
+            try:
+                mark = G.entry_mark(client, c.kind, c.elab_id)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (403, 404):
+                    raise                     # one entry deleted or not readable: ask about the others
+                errlog.log.warning("growth of %s: entry %s cannot be read (%s)", c.sample, c.elab_id, exc)
+                continue
+            if mark is False:                 # said at the entry: never subtract
                 R.set_booking(db, c.sample, False)
             else:
                 cands.append(c)

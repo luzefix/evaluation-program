@@ -25,6 +25,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.special import digamma
 
+from .lsq import inv_normal
 from . import boot as bt
 
 E = 1.602176634e-19
@@ -61,7 +62,7 @@ def _errors(res):
     dof = max(len(res.fun) - len(res.x), 1)
     s2 = float(np.sum(res.fun ** 2)) / dof
     try:
-        cov = np.linalg.pinv(J.T @ J) * s2
+        cov = inv_normal(J) * s2
         return np.sqrt(np.clip(np.diag(cov), 0, None))
     except np.linalg.LinAlgError:
         return np.full(len(res.x), np.nan)

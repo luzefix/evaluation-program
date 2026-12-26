@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import least_squares
 
+from ..lsq import inv_normal
 from evalprog.core.xrd.io import CU_KA1, AreaScan
 from evalprog.materials import Film, Substrate
 
@@ -182,7 +183,7 @@ def fit_peak_2d(x, z, y, *, weighting="poisson", fit_background_slope=True, robu
     dof = max(x.size - free.sum(), 1)
     chi2_red = float(np.sum(res.fun ** 2)) / dof
     try:
-        cov = np.linalg.pinv(res.jac.T @ res.jac) * chi2_red
+        cov = inv_normal(res.jac) * chi2_red
         perr_free = np.sqrt(np.clip(np.diag(cov), 0, None))
     except np.linalg.LinAlgError:
         perr_free = np.full(free.sum(), np.nan)

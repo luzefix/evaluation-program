@@ -723,8 +723,10 @@ class AFMTab(QWidget):
                 sd = self.auto.steps
                 rows.append(("Step normal (auto)", sd.angle_deg, "", "deg",
                              f"coherence {sd.coherence:.2f}; 0° = +x, 90° = down"))
-                rows.append(("Terrace width (mean slope)", sd.terrace_nm, "", "nm",
-                             f"reference step / mean slope; miscut {sd.miscut_deg:.3f}°"))
+                if sd.terrace_nm <= max(self.channel.width_nm, self.channel.height_nm):
+                    # wider than the image: the levelling has removed the slope, the value means nothing
+                    rows.append(("Terrace width (mean slope)", sd.terrace_nm, "", "nm",
+                                 f"reference step / mean slope; miscut {sd.miscut_deg:.3f}°"))
             ps = self.prof_steps
             fl_note = " (flattened)" if self.flat_view else ""
             if ps is not None and len(ps.heights):

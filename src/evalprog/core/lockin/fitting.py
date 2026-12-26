@@ -19,6 +19,7 @@ from typing import Callable
 import numpy as np
 from scipy.optimize import least_squares
 
+from ..lsq import inv_normal
 from . import io as lio
 
 WEIGHTS = {"none": "none (absolute)", "relative": "relative (1/|y|)", "errors": "1/σ (step errors)"}
@@ -255,7 +256,7 @@ def fit(model: Model, x, y, *, quantity: str = "R", err=None, weight: str = "non
     cov = np.full((npar, npar), np.nan)
     if free:
         try:
-            cf = np.linalg.pinv(J.T @ J) * (float(np.sum(r ** 2)) / dof)
+            cf = inv_normal(J) * (float(np.sum(r ** 2)) / dof)
             for a, i in enumerate(free):
                 for b, k in enumerate(free):
                     cov[i, k] = cf[a, b]

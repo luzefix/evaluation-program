@@ -3457,4 +3457,8 @@ DE = {
     'This evaluation looks unreliable:\n\n• {}\n\nWrite it into the lab book anyway?': 'Diese Auswertung sieht unzuverlässig aus:\n\n• {}\n\nTrotzdem ins Labbook schreiben?',
     '{} sweep(s) have another phase already, also used by the Hall fit:\n\n{}\n\nReplace it by φ = {}°?': '{} Sweep(s) haben schon eine andere Phase, die auch der Hall-Fit benutzt:\n\n{}\n\nDurch φ = {}° ersetzen?',
     'The entry is being changed by somebody else right now; nothing was written. Try again in a moment.': 'Der Eintrag wird gerade von jemand anderem geändert; es wurde nichts geschrieben. Bitte gleich noch einmal versuchen.',
+    'evaluated with Kα2 although the monochromator removes it (older version): 2θ correction and c are inaccurate, evaluate again': 'mit Kα2 ausgewertet, obwohl der Monochromator es entfernt (ältere Version): 2θ-Korrektur und c sind ungenau, bitte neu auswerten',
+    'the substrate fit does not describe the peak (Rwp = {}): 2θ correction unreliable': 'Der Substratfit beschreibt den Peak nicht (Rwp = {}): 2θ-Korrektur unzuverlässig',
+    "evaluated with t = {}, the sample has {} ('Check thicknesses …')":
+        "ausgewertet mit t = {}, die Probe hat {} („Dicken prüfen …“)",
 }

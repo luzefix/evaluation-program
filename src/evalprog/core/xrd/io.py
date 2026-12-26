@@ -122,6 +122,9 @@ def _read_xrdml_scans(path: Path):
         if wl.find("ratioKAlpha2KAlpha1") is not None:
             ratio = float(wl.find("ratioKAlpha2KAlpha1").text)
     meta.update(kalpha1=ka1, kalpha2=ka2, ka2_ratio=ratio)
+    mono = root.find(".//incidentBeamPath/monochromator")
+    if mono is not None:
+        meta["monochromator"] = mono.get("name", "yes")
     sample = root.find(".//sample/id")
     if sample is not None and sample.text:
         meta["sample"] = sample.text.strip()
@@ -239,9 +242,18 @@ def area_from_points(tt, om, y, wavelength=CU_KA1, meta=None, path=None) -> Area
 
 def load_scan(path):
     path = Path(path)
-    if path.suffix.lower() == ".xrdml":
-        return read_xrdml(path)
-    return read_two_column(path)
+    scan = read_xrdml(path) if path.suffix.lower() == ".xrdml" else read_two_column(path)
+    if isinstance(scan, Scan1D) and scan.ka2_ratio > 0:
+        from .peaks import has_ka2            # peaks.py needs the wavelengths of this module
+        found = has_ka2(scan.two_theta, scan.intensity, wavelength=scan.wavelength,
+                        wavelength2=scan.wavelength2 or CU_KA2, ratio=scan.ka2_ratio)
+        if found is None:                     # the data cannot tell: ask the name of the optics
+            found = not (scan.meta.get("monochromator") or "monochromator" in path.name.lower())
+        scan.meta["ka2"] = "in the data" if found else "removed by the monochromator"
+        if not found:
+            scan.ka2_ratio = 0.0
+            scan.meta["ka2_ratio"] = 0.0
+    return scan
 
 
 def load_area(path) -> AreaScan:

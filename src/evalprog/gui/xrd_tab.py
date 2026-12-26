@@ -311,7 +311,8 @@ class XRDTab(QWidget):
                              "last_fit": None, "span_range": None})
         self.files.add_item(Path(path).name)
         self.log(f"Loaded {Path(path).name}: {scan.two_theta.size} points, "
-                 f"{scan.two_theta.min():.2f}–{scan.two_theta.max():.2f}°, λ = {scan.wavelength:.5f} Å")
+                 f"{scan.two_theta.min():.2f}–{scan.two_theta.max():.2f}°, λ = {scan.wavelength:.5f} Å, "
+                 f"Kα2: {scan.meta.get('ka2', '?')}")
         self._refresh_cmp()
         self._cur = -1                       # the new entry is complete, nothing to store
         self.list.setCurrentRow(len(self.entries) - 1)
@@ -713,7 +714,10 @@ class XRDTab(QWidget):
                 res.append(Result("FWHM substrate", sp.fit.main.fwhm, _pos(sp.fit.main.fwhm_err), "deg", sp.label))
         res += self.fringes.db_results()
         settings = {"correction": c.describe(), "wavelength": self.scan.wavelength,
-                    "substrate": self.cb_sub.currentText(), "orientation": self.cb_orient.currentText()}
+                    "substrate": self.cb_sub.currentText(), "orientation": self.cb_orient.currentText(),
+                    "ka2": self.scan.meta.get("ka2", "in the data")}
+        if self.sub_result is not None and self.sub_result.peaks:
+            settings["substrate_rwp"] = round(max(sp.fit.r_wp for sp in self.sub_result.peaks), 3)
         steps = []
         if self.sub_result is not None:
             steps.append(step("substrate peaks", substrate=self.sub_result.substrate.label,

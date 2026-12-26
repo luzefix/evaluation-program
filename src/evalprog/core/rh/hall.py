@@ -4,6 +4,7 @@ Part of :mod:`evalprog.core.harmonics`; import it through that module."""
 
 from __future__ import annotations
 
+from ..lsq import inv_normal
 from evalprog.core.harmonics import *  # noqa: F401,F403  (shared constants, helpers, numpy …)
 from evalprog.core.harmonics import _clean  # noqa: F401
 
@@ -61,7 +62,7 @@ def lstsq_errors(X, y, copies: float = 1.0):
     if dof <= 0:
         return coef, np.full(X.shape[1], np.nan)
     s2 = float(np.sum((y - X @ coef) ** 2)) / copies / dof
-    return coef, np.sqrt(np.clip(np.diag(np.linalg.pinv(X.T @ X)), 0, None) * copies * s2)
+    return coef, np.sqrt(np.clip(np.diag(inv_normal(X)), 0, None) * copies * s2)
 
 
 def _fit_normal_hall(res: FileResult, col: str, bmin_T: float, model: str) -> dict:

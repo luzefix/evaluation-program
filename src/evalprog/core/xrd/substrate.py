@@ -168,6 +168,12 @@ def find_and_fit(two_theta, intensity, substrate: Substrate, *, wavelength=CU_KA
         except Exception as exc:  # pragma: no cover - defensive
             res.skipped.append((label, f"fit failed: {exc}"))
             continue
+        # main peak = the strongest one at the maximum: the fit may have moved the first one into the
+        # shoulder and described the peak itself with the extra one
+        near = [q for q in fr.peaks if abs(q.center - x_peak) <= 3 * max(fw, 0.02)]
+        if near:
+            top = max(near, key=lambda q: q.height)
+            fr.peaks.sort(key=lambda q: q is not top)
         pk = fr.main
         if abs(pk.center - x_peak) > 3 * max(fw, 0.02):
             # the fit has wandered to the extra peak: refit with single peak

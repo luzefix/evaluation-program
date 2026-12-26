@@ -50,6 +50,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.signal import find_peaks, savgol_filter
 
+from ..lsq import inv_normal
 from .io import CU_KA1, CU_KA2, KA2_RATIO
 
 ASSUMPTIONS = (
@@ -567,7 +568,7 @@ def _fit_log(x, y, mask, model, p0, lo, hi):
     dof = max(int(mask.sum()) - len(p0), 1)
     chi2 = float(np.sum(res.fun ** 2)) / dof
     try:
-        cov = np.linalg.pinv(res.jac.T @ res.jac) * chi2
+        cov = inv_normal(res.jac) * chi2
         perr = np.sqrt(np.clip(np.diag(cov), 0, None))
     except np.linalg.LinAlgError:
         perr = np.full(len(p0), np.nan)

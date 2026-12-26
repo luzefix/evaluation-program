@@ -501,6 +501,8 @@ def _fit_film_peak(x, y, guess, refl, sub_peaks, correction, phase, wl1, wl2, ra
     pk = fr.main
     if not fr.success or abs(pk.center - guess) > 0.5 or not np.isfinite(pk.center_err):
         return None
+    if pk.fwhm < float(np.median(np.diff(xr))) or pk.center_err > pk.fwhm:      # one noisy point, not a peak
+        return None
     tt = float(correction.apply(pk.center))
     try:
         peak = make_film_peak(phase, refl["hkl"], tt, pk.center_err, pk.fwhm, wl1, refl["model"],

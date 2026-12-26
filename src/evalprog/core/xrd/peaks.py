@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import least_squares
 
+from ..lsq import inv_normal
 from .io import CU_KA1, CU_KA2, KA2_RATIO
 
 LN2 = np.log(2.0)
@@ -197,8 +198,7 @@ def fit_peaks(x, y, centers=None, *, split=False, wavelength=CU_KA1, wavelength2
     chi2 = float(np.sum(((y_fit - y) / sig) ** 2)) if weights != "log" else float(np.sum(res.fun ** 2))
     chi2_red = chi2 / dof
     try:
-        jtj = res.jac.T @ res.jac
-        cov = np.linalg.pinv(jtj) * chi2_red
+        cov = inv_normal(res.jac) * chi2_red
         perr = np.sqrt(np.clip(np.diag(cov), 0, None))
     except np.linalg.LinAlgError:
         perr = np.full_like(p, np.nan)
@@ -259,3 +259,43 @@ def fit_with_extra_peak(x, y, main_center, *, max_extra=1, **kw) -> FitResult:
         else:
             break
     return best
+
+def has_ka2(x, y, *, wavelength=CU_KA1, wavelength2=CU_KA2, ratio=KA2_RATIO, n_peaks=4) -> bool | None:
+    """Does the scan contain K-alpha2? The strongest sharp peaks are fitted with and without the
+    satellite; None if they cannot tell (weak or too broad peaks). A hybrid monochromator removes
+    K-alpha2, but its files still say 'ratio 0.5'; a satellite in the model that is not in the
+    data moves and widens every fitted peak."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if x.size < 20:
+        return None
+    left, with_, without = y.copy(), 0.0, 0.0
+    for _ in range(3 * n_peaks):
+        i = int(np.argmax(left))
+        c, h = x[i], left[i]
+        sep = float(ka2_position(c, wavelength, wavelength2) - c)
+        near = np.abs(x - c) <= 0.5
+        bg = float(np.median(y[near]))
+        left[np.abs(x - c) <= 1.0] = -np.inf
+        if h < 200:                       # counts: nothing strong left
+            break
+        w = estimate_fwhm(x, y, i, bg)
+        m = (x >= c - 4 * max(w, sep)) & (x <= c + 4 * max(w, sep))
+        if h < 20 * max(bg, 1.0) or not np.isfinite(sep) or w > 3 * sep or m.sum() < 10 or i in (0, x.size - 1):
+            continue
+        try:
+            a = fit_peaks(x[m], y[m], [c], wavelength=wavelength, wavelength2=wavelength2, ka2_ratio=ratio)
+            b = fit_peaks(x[m], y[m], [c], wavelength=wavelength, wavelength2=wavelength2, ka2_ratio=0.0)
+        except ValueError:
+            continue
+        # misfit relative to the better one: every peak counts the same
+        best = max(min(a.chi2_red, b.chi2_red), 1e-12)
+        with_ += np.log(max(a.chi2_red, 1e-12) / best)
+        without += np.log(max(b.chi2_red, 1e-12) / best)
+        n_peaks -= 1
+        if not n_peaks:
+            break
+    if abs(with_ - without) < 0.4:
+        return None
+    return bool(with_ < without)

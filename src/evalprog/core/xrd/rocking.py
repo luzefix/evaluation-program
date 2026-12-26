@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import least_squares
 
+from ..lsq import inv_normal
 from . import io as xio
 from .peaks import pseudo_voigt
 
@@ -350,8 +351,7 @@ def fit_rocking(x, y, model: str = "pvoigt", background: str = "linear", diffuse
     dof = max(x.size - p.size, 1)
     chi2_red = float(np.sum(res.fun ** 2) / dof)
     try:
-        jtj = res.jac.T @ res.jac
-        cov = np.linalg.pinv(jtj) * chi2_red
+        cov = inv_normal(res.jac) * chi2_red
     except Exception:
         cov = None
 

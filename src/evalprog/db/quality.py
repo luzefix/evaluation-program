@@ -16,6 +16,7 @@ from . import labbook_config as cfg
 
 OUTDATED = "⚠ "         # in front of results / curves whose measurement was evaluated differently afterwards
 R2_MIN = 0.5            # below: the fit model does not describe the data
+RWP_MAX = 0.5           # weighted misfit of a substrate peak (XRD); a good fit is below 0.2
 REL_ERR_MAX = 1.0       # error larger than the value
 REL_ERR_MIN = 1e-9      # error numerically zero: the fit parameter is not determined
 STRAIN_MAX = {"XRD": 5.0, "RSM": 5.0, "TEM": 10.0}     # %; TEM from an image is less exact
@@ -92,6 +93,13 @@ def warnings_for(ms, technique: str = "") -> list[str]:
                 if x and r.key == "fc" and _num(r.value) and not min(x) / FC_RANGE <= r.value <= max(x) * FC_RANGE:
                     out.append(f"fc = {r.value:.3g} Hz is far outside the measured {min(x):.3g} … {max(x):.3g} Hz")
         if tech == "XRD":
+            name = str(getattr(m, "raw_path", "") or "").lower()
+            if "ka2" not in settings and "monochromator" in name and " z = " in f" {settings.get('correction') or ''}".lower():
+                out.append("evaluated with Kα2 although the monochromator removes it (older version): "
+                           "2θ correction and c are inaccurate, evaluate again")
+            if _num(settings.get("substrate_rwp")) and settings["substrate_rwp"] > RWP_MAX:
+                out.append(f"the substrate fit does not describe the peak (Rwp = {settings['substrate_rwp']:.2f}): "
+                           "2θ correction unreliable")
             subs = [r.value for r in res if r.key == "FWHM substrate" and _num(r.value) and r.value > 0]
             for r in res:
                 if r.key == "FWHM" and _num(r.value) and r.label and \
@@ -122,4 +130,9 @@ def flagged(db) -> dict[int, list[str]]:
         if mid in ms:
             ms[mid].results.append(Result(key, value, error, unit or "", label or ""))
     out = {mid: warnings_for(m) for mid, m in ms.items()}
+    from .thickness import length_text, mismatches
+    for x in mismatches(db):                # the thickness of the sample was changed after the evaluation
+        if x.affected and x.id in out:
+            out[x.id].append(f"evaluated with t = {length_text(x.used)}, the sample has {x.known.text()} "
+                             "('Check thicknesses …')")
     return {mid: w for mid, w in out.items() if w}
