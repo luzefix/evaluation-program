@@ -452,12 +452,15 @@ class SaveToDB:
     def __init__(self, technique: str, build: Callable[[], Measurement], parent=None,
                  name_edit: QLineEdit | None = None, figure: Callable | None = None,
                  title: Callable[[], str] | None = None, main_axes: Callable | None = None,
-                 kind: Callable[[], str | None] | None = None, extra_techniques=()):
+                 kind: Callable[[], str | None] | None = None, extra_techniques=(),
+                 labbook_figures: Callable | None = None):
         self.technique = technique
         self.extra_techniques = tuple(extra_techniques)   # other techniques this tab saves (R(H) tab: R(T))
         # kind of evaluation currently shown (e.g. 'XRF' for the fringes sub-tab of the XRD tab); an
         # export of another kind is its own row in the lab book, it never replaces the other one
         self._kind = kind
+        # several figures for one lab book row (e.g. AFM image and height histogram); None: ``figure``
+        self.labbook_figures = labbook_figures
         # main panel of the figure for the lab book (None: the whole figure); zoom, residual and
         # derivative panels are left out of the lab book, the key results go into a label instead
         self.main_axes = main_axes
@@ -1284,7 +1287,7 @@ class SaveToDB:
             return
         import tempfile
         from PySide6.QtWidgets import QApplication
-        fig_path = None
+        fig_paths = []
         try:
             QApplication.setOverrideCursor(Qt.WaitCursor)
             new = dlg.new_entry()
@@ -1300,18 +1303,18 @@ class SaveToDB:
             # the same evaluation (same title and file) already in the entry gets its Ref in
             # elab.append_row: its row is replaced and the old one kept under 'Previous evaluations'
             if dlg.chk_fig.isChecked():
-                fig_path = Path(tempfile.gettempdir()) / labbook.figure_name(sample, row.technique, row.when, row.mp)
-                fig_path = self._labbook_figure(fig_path, ms)
-            link = elab.append_row(cfg, kind, eid, row, [fig_path], client=client)
+                p = Path(tempfile.gettempdir()) / labbook.figure_name(sample, row.technique, row.when, row.mp)
+                fig_paths = self._labbook_paths(p, ms)
+            link = elab.append_row(cfg, kind, eid, row, fig_paths, client=client)
             self._connect_entry(client, kind, eid, s, sample, row, new is not None)
         except Exception as exc:
             QApplication.restoreOverrideCursor()
             show_error(self.parent, "elabFTW", exc)
             return
         finally:
-            if fig_path is not None:
+            for p in fig_paths:
                 try:
-                    fig_path.unlink()
+                    p.unlink()
                 except OSError:
                     pass
         QApplication.restoreOverrideCursor()
@@ -1344,6 +1347,13 @@ class SaveToDB:
         except Exception:  # noqa: BLE001
             pass
 
+
+    def _labbook_paths(self, path, ms) -> list:
+        """The PNG file(s) of the lab book row."""
+        if self.labbook_figures is None:
+            return [self._labbook_figure(path, ms)]
+        return [save_canvas(fig, path if i == 0 else path.with_name(f"{path.stem}_{i + 1}{path.suffix}"), 150)
+                for i, fig in enumerate(self.labbook_figures())]
 
     def _labbook_figure(self, path, ms):
         """PNG for the lab book: only the main panel with the key results as a label, if the tab

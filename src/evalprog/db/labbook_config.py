@@ -21,6 +21,7 @@ Never rename a heading: the program finds existing sections by it.
   always visible, the others are in "Details". A trailing ``*``
   matches all keys starting with the text (``"Tc*"``: Tc_onset, Tc_mid, ...). Text results
   (not numbers) are only shown when listed without ``*``.
+* ``heading`` (optional): name of a parameter shown next to the day in a thin-film entry.
 * ``hide`` (optional): result keys never shown, even if a ``*`` pattern matches them.
 """
 
@@ -136,7 +137,10 @@ TECHNIQUES = {
     "AFM": {
         "section": "afm",
         "params": [("Kanal", "channel", ""), ("Bildbreite", "width_nm", "nm")],
-        "results": ["Sq", "Sa", "Step height*", "Mean terrace width*", "Terrace width*", "Miscut angle",
+        "heading": "Bildbreite",         # tells several images of one film apart (Sq depends on it)
+        # step analysis: height histogram, line profile (staircase fit), lines drawn along step edges
+        "results": ["Sq", "Sa", "Step height*", "Step 1→2*", "Step 2→3*", "Step 3→4*", "Mean |step|*",
+                    "Line step*", "Mean terrace width*", "Terrace width*", "Miscut angle",
                     "pits: density", "islands: density"],
     },
     "TEM": {
@@ -222,7 +226,7 @@ KEY_RESULTS = {
     "XRF": ["thickness (Laue fit)", "thickness (Laue fringes)", "SL period (fit)", "SL period (satellites)"],
     "RSM": ["a_ip", "c", "relaxation"],
     "XRR": ["thickness", "roughness"],
-    "AFM": ["Sq"],
+    "AFM": ["Sq", "Step height*", "Mean |step|*", "Line step*", "Mean terrace width*", "Miscut angle"],
     "TEM": ["thickness", "repeat_perp", "strain_perp"],
     "Ellipsometry": ["total thickness", "n", "k", "growth rate"],
     "EBSD": ["ECD mean", "ECD median", "grains"],

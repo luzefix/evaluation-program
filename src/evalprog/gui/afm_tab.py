@@ -305,7 +305,8 @@ class AFMTab(QWidget):
         self.export = ExportGroup(lambda: self._out_dir() if self.file is not None else None,
                                   [self.btn_save_z, self.btn_save_prof, self.btn_save_res, self.btn_save_fig])
         lay.addWidget(self.export.group)
-        self.db = SaveToDB("AFM", self.db_record, self, figure=self._current_figure)
+        self.db = SaveToDB("AFM", self.db_record, self, figure=self._current_figure,
+                           labbook_figures=self._labbook_figures)
         lay.addWidget(self.db.group)
         self.lbl_log = info_label("")      # corrections log (also in the log below)
 
@@ -428,6 +429,21 @@ class AFMTab(QWidget):
         return {"curves": curves, "xlabel": "spatial frequency (µm⁻¹)", "ylabel": f"PSD ({unit}² nm)",
                 "xlog": True, "ylog": True, "path": path,
                 "columns": ("f", "1/um", "PSD", f"{unit}^2 nm")}
+
+    def _labbook_figures(self) -> list:
+        """Figures of one lab book row: the image with the profile (or the drawn step lines), and the
+        height histogram if a step height was fitted to it. The histogram or PSD is also sent if
+        its tab is open, the comparison alone."""
+        if self.result is None or self.tabs.currentWidget() is self.cmp:
+            return [self._current_figure()]
+        self.flush_plots()
+        idx = self.tabs.currentIndex()
+        figs = [self.plot.figure]
+        if idx == self._tab_hist or (self.levelfit is not None and self.levelfit.ladder):
+            figs.append(self.plot_hist.figure)
+        if idx == self._tab_psd:
+            figs.append(self.plot_psd.figure)
+        return figs
 
     def _current_figure(self):
         w = self.tabs.currentWidget()
