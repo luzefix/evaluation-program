@@ -26,7 +26,9 @@ def _load_saved() -> dict:
 
 
 class ZISetupDialog(QDialog):
-    def __init__(self, path, parent=None, thickness_nm=0.0):
+    def __init__(self, path, parent=None, thickness_nm=0.0, current=None):
+        """``current``: {"setups": [...] or None} of an already loaded file (or a saved entry):
+        shown instead of the remembered values."""
         super().__init__(parent)
         self.setWindowTitle(f"Lock-in setup – {Path(path).name}")
         self.path = Path(path)
@@ -34,6 +36,11 @@ class ZISetupDialog(QDialog):
         self.keys = zi_lockin.demod_keys(self.path)
         allkeys = [k for ks in self.keys.values() for k in ks]
         saved = _load_saved()
+        thick = {}
+        for d in (current or {}).get("setups") or []:
+            saved[d["serial"]] = {"enabled": d["enabled"], "measurement": d["measurement"], "voltage": d["voltage"],
+                                  "current": d["current"], "w": d["width_um"], "L": d["length_um"]}
+            thick[d["serial"]] = d["thickness_nm"]
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(
             "Per lock-in: which demodulator measures the voltage and which one the current "
@@ -57,7 +64,7 @@ class ZISetupDialog(QDialog):
                 cv.setCurrentText(sv["voltage"])
             hint = QLabel()
             hint.setWordWrap(True)
-            t = spin(thickness_nm or 0.0, 0, 1e7, 2, 1, " nm")
+            t = spin(thick.get(s.serial) or thickness_nm or 0.0, 0, 1e7, 2, 1, " nm")
             w = spin(sv.get("w", 0.0), 0, 1e6, 2, 1, " µm")
             L = spin(sv.get("L", 0.0), 0, 1e6, 2, 10, " µm")
 
@@ -80,6 +87,7 @@ class ZISetupDialog(QDialog):
             lay.addWidget(box)
             self.rows.append((s, use, kind, cv, cc, t, w, L))
         self.chk_own = QCheckBox("Use the resistances the program computed (all demodulators/harmonics) instead")
+        self.chk_own.setChecked(current is not None and current.get("setups") is None)
         lay.addWidget(self.chk_own)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)

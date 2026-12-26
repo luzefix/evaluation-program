@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,7 @@ class RTTab(QWidget):
         self.results = []      # summary rows
         self.marker = None
         self.ask_zi_setup = True    # lock-in program files: ask for demodulators / geometry (False: tests)
+        self.stored_setups = {}     # file key -> lock-in setup of a saved entry, used instead of asking
         self._build()
 
     def _build(self):
@@ -59,6 +61,11 @@ class RTTab(QWidget):
         self.chk_delay.setToolTip("Shifts T and H by the lock-in filter delay n·τ of each demodulator "
                                   "(T_corr(t) = T(t − n·τ)). Applies to files loaded afterwards.")
         self.files.group.layout().addRow(self.chk_delay)
+        self.btn_zi = QPushButton("Lock-in setup …")
+        self.btn_zi.setToolTip("Demodulators, MR / Hall and sample dimensions of the highlighted lock-in program "
+                               "file. The file is loaded again with the new setup.")
+        self.btn_zi.clicked.connect(self.on_zi_setup)
+        self.files.group.layout().addRow(self.btn_zi)
 
         self.cb_geom = combo(["bar (L, w)", "van der Pauw", "none"])
         self.sp_t = spin(0.0, 0, 1e7, 2, 1, " nm")
@@ -280,19 +287,14 @@ class RTTab(QWidget):
         if any(str(d.path) == str(path) for d in self.datasets):
             self.log(f"Already loaded: {Path(path).name}")
             return
-        setups = None
-        if self.ask_zi_setup and self._is_zi(path):
-            from .zi_setup_dialog import ZISetupDialog
-            from evalprog.db.naming import guess_sample
-            name = guess_sample(path, sample_names())
-            dlg = ZISetupDialog(path, self, thickness_nm=self.thick.value_for(name) if name else 0.0)
-            if dlg.exec() != ZISetupDialog.Accepted:
+        stored = self.stored_setups.pop(_fkey(path), None)
+        if stored is None and self.ask_zi_setup and self._is_zi(path):
+            stored = self._ask_zi_setup(path)
+            if stored is None:
                 self.log(f"Skipped {Path(path).name}")
                 return
-            dlg.remember()
-            setups = dlg.setups()
         try:
-            d = load_rt(path, delay=self.chk_delay.isChecked(), log=self.log, setups=setups)
+            d = self._load(path, stored)
         except Exception as exc:
             show_error(self, "Could not read file", exc, path=path)
             return
@@ -314,6 +316,66 @@ class RTTab(QWidget):
         if not self._loading:
             self._refresh_cmp()
         self.redraw()
+
+    # ----------------------------------------------------- lock-in setup
+    def _ask_zi_setup(self, path, current=None):
+        """Setup dialog: {"setups": [...] or None (columns of the program), "delay": bool}, or None."""
+        from .zi_setup_dialog import ZISetupDialog
+        from evalprog.db.naming import guess_sample
+        name = guess_sample(path, sample_names())
+        dlg = ZISetupDialog(path, self, thickness_nm=self.thick.value_for(name) if name else 0.0, current=current)
+        if dlg.exec() != ZISetupDialog.Accepted:
+            return None
+        dlg.remember()
+        setups = dlg.setups()
+        return {"setups": None if setups is None else [asdict(s) for s in setups],
+                "delay": self.chk_delay.isChecked()}
+
+    def _load(self, path, stored):
+        """``stored``: lock-in setup as returned by :meth:`_ask_zi_setup` (also kept in the database
+        entry, settings['_zi_setup']); None for all other files."""
+        if stored is None:
+            return load_rt(path, delay=self.chk_delay.isChecked(), log=self.log)
+        from evalprog.core.zi_lockin import RTSetup
+        setups = stored.get("setups")
+        d = load_rt(path, delay=stored.get("delay", True), log=self.log,
+                    setups=None if setups is None else [RTSetup(**s) for s in setups])
+        d.meta = dict(d.meta or {}, zi_setup=stored)
+        return d
+
+    def _reload(self, di, stored):
+        """Load dataset ``di`` again with another lock-in setup."""
+        path = self.datasets[di].path
+        self.on_remove([r for r in range(self.list.count()) if self.list.item(r).data(Qt.UserRole)[0] == di])
+        self.stored_setups[_fkey(path)] = stored
+        self.add_file(path)
+
+    def use_setup(self, path, stored):
+        """Setup of a saved entry for ``path``: used when the file is loaded (no dialog); a file that
+        is loaded with another setup is loaded again."""
+        for di, d in enumerate(self.datasets):
+            if _fkey(d.path) == _fkey(path):
+                if (d.meta or {}).get("zi_setup") != stored:
+                    self._reload(di, stored)
+                return
+        self.stored_setups[_fkey(path)] = stored
+
+    def on_zi_setup(self):
+        it = self.list.currentItem()
+        di = it.data(Qt.UserRole)[0] if it is not None else None
+        if di is None or not self._is_zi(self.datasets[di].path):
+            show_error(self, "Lock-in setup", ValueError("Highlight a curve of a lock-in program file (.h5) first."))
+            return
+        d = self.datasets[di]
+        stored = self._ask_zi_setup(d.path, (d.meta or {}).get("zi_setup"))
+        if stored is None:
+            return
+        try:
+            self._load(d.path, stored)          # an unusable setup keeps the file as it is
+        except Exception as exc:
+            show_error(self, "Lock-in setup", exc, path=d.path)
+            return
+        self._reload(di, stored)
 
     def show_curves(self, wanted):
         """Tick the curves ``wanted`` = [(path, channel name)] instead of the default first channel
@@ -387,6 +449,7 @@ class RTTab(QWidget):
                    if self.list.item(i).checkState() == Qt.Checked}
         for i in sorted(drop):
             self.log(f"Removed {Path(self.datasets[i].path).name}")
+        self.files.clear()         # first: the signals below redraw and must not see old rows
         self.datasets = [self.datasets[i] for i in keep]
         self.analysed = {(remap[di], ci): v for (di, ci), v in self.analysed.items() if di in remap}
         fp = self.fit_panel
@@ -394,7 +457,6 @@ class RTTab(QWidget):
         fp.fits[:], fp.colors[:] = [fp.fits[i] for i in idx], [fp.colors[i] for i in idx]
         fp.keys[:] = [(remap[fp.keys[i][0]], fp.keys[i][1]) for i in idx]
         fp._refresh()
-        self.files.clear()
         for di, d in enumerate(self.datasets):
             old = keep[di]
             for ci, ch in enumerate(d.channels):
@@ -832,6 +894,8 @@ class RTTab(QWidget):
                     "source": d.source, "branch": a["branch"] if a else None,
                     "derivative_window_K": self.sp_win.value(),
                     "fits": self.fit_panel.settings((di, ci)) or None}
+        if (d.meta or {}).get("zi_setup"):
+            settings["_zi_setup"] = d.meta["zi_setup"]   # opening the entry does not ask again
         if ch.kind != "R":              # ρ already in the file: made with the thickness given there
             own = ((d.meta or {}).get("thickness_nm") or {}).get(ch.name)
             settings.update(geometry="as in the file", thickness_nm=own or None,

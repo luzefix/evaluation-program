@@ -354,6 +354,14 @@ class MainWindow(QMainWindow):
                     tab.db.set_file_sample(r["open"], r["sample"], r.get("label"))
             for p in paths:
                 tab.db._file_samples.setdefault(_fkey(p), rs[-1]["sample"])
+            if key == "rt":                  # lock-in setup stored with the entry: no dialog
+                for r in sorted((r for r in rs if r.get("id") is not None), key=lambda r: int(r["id"])):
+                    try:
+                        stored = (current_db().measurement(int(r["id"])).get("settings") or {}).get("_zi_setup")
+                    except KeyError:
+                        continue
+                    if stored:
+                        tab.use_setup(r["open"], stored)
             import_files(self, key, paths, show=False)
             tab.db.set_source(paths[-1])
             self._restore_controls(tab, rs)
