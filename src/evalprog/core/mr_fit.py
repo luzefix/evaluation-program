@@ -25,6 +25,8 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.special import digamma
 
+from . import boot as bt
+
 E = 1.602176634e-19
 HBAR = 1.054571817e-34
 G0 = E ** 2 / (2 * np.pi ** 2 * HBAR)        # e²/(2π²ħ) ≈ 1.233e-5 S
@@ -80,6 +82,27 @@ class TwoBandFit:
     rxy_fit: np.ndarray
     rms_rel: float
     log: list = field(default_factory=list)
+    x: np.ndarray | None = None  # fitted parameters: ln n, ln μ
+    fix_rho0: bool = False
+    boot: "bt.Boot | None" = None      # robust errors (:func:`two_band_errors`), n and μ in m^-3, m^2/Vs
+
+    def set_boot(self, b: "bt.Boot"):
+        """Replace the covariance errors by those from repeated fits."""
+        nb = len(self.kinds)
+        self.boot = b
+        self.n_err, self.mu_err = np.asarray(b.err[:nb], float), np.asarray(b.err[nb:], float)
+
+    def ranges(self) -> dict:
+        """quantity (as in :meth:`table`) -> (16 %, 84 %) in the unit of the table; {} without boot."""
+        if self.boot is None:
+            return {}
+        nb, b = len(self.kinds), self.boot
+        q = [r[0] for r in self.table()]
+        out = {}
+        for i in range(nb):
+            out[q[2 * i]] = (b.lo[i] * 1e-6, b.hi[i] * 1e-6)
+            out[q[2 * i + 1]] = (b.lo[nb + i] * 1e4, b.hi[nb + i] * 1e4)
+        return out
 
     def table(self):
         """Rows (quantity, value, error, unit)."""
@@ -103,6 +126,31 @@ def two_band_rho(B, n, mu, kinds):
         sxy += s * ni * E * mi ** 2 * B / d
     den = sxx ** 2 + sxy ** 2
     return sxx / den, sxy / den
+
+
+def _two_band_limits(nb):
+    """Physical limits of (ln n, ln μ): n 1e14 … 1e24 cm⁻³, μ 1e-2 … 1e5 cm²/Vs."""
+    return (np.log(np.r_[np.full(nb, 1e20), np.full(nb, 1e-6)]),
+            np.log(np.r_[np.full(nb, 1e30), np.full(nb, 10.0)]))
+
+
+def _two_band_scale(rxx, rxy):
+    return np.abs(rxx).max(), max(np.abs(rxy).max(), 1e-30)
+
+
+def _unpack(p, nb, rho0=None):
+    n, mu = np.exp(p[:nb]), np.exp(p[nb:])
+    if rho0 is not None:                   # scale densities so that Σ n e μ = 1/ρ0
+        n = n / (E * np.sum(n * mu) * rho0)
+    return n, mu
+
+
+def _two_band_resid(grid, rxx, rxy, kinds, fix_rho0, sx, sy):
+    def resid(p):
+        n, mu = _unpack(p, len(kinds), rxx[0] if fix_rho0 else None)
+        fx, fy = two_band_rho(grid, n, mu, kinds)
+        return np.concatenate([(fx - rxx) / sx, (fy - rxy) / sy])
+    return resid
 
 
 def fit_two_band(B_xx, rho_xx, B_xy, rho_xy, kinds=("h", "e"), bmax=None, fix_rho0=False, guess=None):
@@ -130,23 +178,12 @@ def fit_two_band(B_xx, rho_xx, B_xy, rho_xy, kinds=("h", "e"), bmax=None, fix_rh
         m0 = np.array([mu_0 * (1.0 if i == 0 else 3.0) for i in range(nb)])
     else:
         n0, m0 = map(np.asarray, guess)
-    sx, sy = np.abs(rxx).max(), max(np.abs(rxy).max(), 1e-30)
-
-    # physical limits: n 1e14 … 1e24 cm⁻³, μ 1e-2 … 1e5 cm²/Vs (log parameters)
-    lo = np.log(np.r_[np.full(nb, 1e20), np.full(nb, 1e-6)])
-    hi = np.log(np.r_[np.full(nb, 1e30), np.full(nb, 10.0)])
+    lo, hi = _two_band_limits(nb)
 
     def unpack(p):
-        n = np.exp(p[:nb])
-        mu = np.exp(p[nb:])
-        if fix_rho0:                       # scale densities so that Σ n e μ = 1/ρ0
-            n = n / (E * np.sum(n * mu) * rho0)
-        return n, mu
+        return _unpack(p, nb, rho0 if fix_rho0 else None)
 
-    def resid(p):
-        n, mu = unpack(p)
-        fx, fy = two_band_rho(grid, n, mu, kinds)
-        return np.concatenate([(fx - rxx) / sx, (fy - rxy) / sy])
+    resid = _two_band_resid(grid, rxx, rxy, kinds, fix_rho0, *_two_band_scale(rxx, rxy))
 
     best = None
     for scale in (1.0, 0.3, 3.0, 10.0):          # a few starts: two-band fits have local minima
@@ -166,8 +203,36 @@ def fit_two_band(B_xx, rho_xx, B_xy, rho_xy, kinds=("h", "e"), bmax=None, fix_rh
     fx, fy = two_band_rho(grid, n, mu, kinds)
     rms = float(np.sqrt(np.mean(best.fun ** 2)))
     if fix_rho0:
-        log.append("Σ n e μ fixed to 1/ρxx(0): density errors are approximate.")
-    return TwoBandFit(tuple(kinds), n, mu, n_err, mu_err, grid, rxx, rxy, fx, fy, rms, log)
+        log.append("Σ n e μ fixed to 1/ρxx(0): density errors are approximate ('Robust errors' treats this "
+                   "correctly).")
+    return TwoBandFit(tuple(kinds), n, mu, n_err, mu_err, grid, rxx, rxy, fx, fy, rms, log, best.x, fix_rho0)
+
+
+def two_band_errors(fit: TwoBandFit, n_fits: int = 200, seed: int = 1, max_seconds: float = 60.0) -> "bt.Boot":
+    """Errors of n and μ from repeated fits (:mod:`evalprog.core.boot`); ρxx and ρxy get independent
+    noise. Two bands of the same kind are matched to those of the best fit (their order is
+    arbitrary). Store the result with :meth:`TwoBandFit.set_boot`."""
+    nb, kinds, grid = len(fit.kinds), fit.kinds, fit.B
+    lo, hi = _two_band_limits(nb)
+    scale = _two_band_scale(fit.rxx, fit.rxy)
+    names = [f"n{i + 1}" for i in range(nb)] + [f"mu{i + 1}" for i in range(nb)]
+    best = np.log(np.r_[fit.n, fit.mu])
+
+    def refit(data, _rng):
+        r = least_squares(_two_band_resid(grid, data[0], data[1], kinds, fit.fix_rho0, *scale),
+                          np.clip(fit.x, lo + 1e-6, hi - 1e-6), bounds=(lo, hi), max_nfev=500)
+        n, mu = _unpack(r.x, nb, data[0][0] if fit.fix_rho0 else None)
+        v = np.log(np.r_[n, mu])
+        if nb == 2 and kinds[0] == kinds[1]:
+            swapped = v[[1, 0, 3, 2]]
+            if np.sum((swapped - best) ** 2) < np.sum((v - best) ** 2):
+                v = swapped
+        return np.exp(v), [nm for nm, x, a, b in zip(names, r.x, lo, hi) if min(x - a, b - x) < 1e-5 * (b - a)]
+
+    every = np.ones(len(grid), bool)
+    return bt.run(names, np.r_[fit.n, fit.mu], [(fit.rxx_fit, fit.rxx - fit.rxx_fit, every),
+                                                (fit.rxy_fit, fit.rxy - fit.rxy_fit, every)],
+                  2 * nb - bool(fit.fix_rho0), refit, n_fits, seed, max_seconds)
 
 
 # ============================================================ HLN

@@ -190,6 +190,17 @@ Files are classified automatically as field sweeps or R(T) curves.
 All results go to `<measurement folder>/output/` (CSV with Origin header lines) and
 `output/figures/`.
 
+## Robust fit errors
+
+*Robust errors* (R(H) → Hall fit, MR / two-band, XRR) replaces the covariance errors by those of up to 200
+repeated fits to synthetic data (residual bootstrap with an autoregressive noise model,
+`core/boot.py`). Covariance errors assume independent residuals of equal size and a linear model; points on
+an interpolated field grid are correlated, which makes them too small, typically by a factor of 2–4. The log lists
+error, 68 % range and the old covariance error; database, lab book and CSV then get the new errors. Also
+given: errors of the THE hump (with an excluded window, including the extrapolation of the tanh model)
+and of the total XRR thickness with the correlation of the layers. Not included: a wrong model, other
+minima (fringe order), geometry, phase. XRR errors at only a few counts come out rather too large.
+
 ## Rocking curve
 
 Sub-tab of XRD. Reads ω scans from `.xrdml` (one curve per scan line) or two-column files
@@ -355,6 +366,23 @@ measurement (R(T) without a stored field at 0 T), a field result (Hall-fit Hc, c
 …) at its temperature. Series are grouped as *technique · key*; tick the ones that belong to
 the diagram. Manual points can be added for features without a stored result. *Save* writes
 CSV + PNG.
+
+## Sample explorer
+
+Searches all samples of the database and plots one quantity against another, e.g. Tc against
+thickness, strain or growth temperature. Nothing is evaluated or written on this page. Filters
+are combined with *and* (*Tc mid (K) > 5* and *Thickness (nm) < 20*); a sample without the value
+does not meet the filter, and the line above the plot says how many were left out for that reason.
+
+The first quantities of the lists combine several methods, the table shows the source of every value:
+thickness = XRR total, else lab book, XRR Kiessig, XRD Laue, TEM (often a single layer), typed in;
+ε_zz and c = XRD, else RSM. Within a method the latest saved measurement counts. Tc is only taken at
+|µ0H| ≤ 0.01 T or without a stored field. Bilayers have no combined c or strain (use the columns per
+phase), and strain values above 10 % are left out. Open symbols: value from the lab book or typed in.
+
+*Which parameter next?* lists every growth and structure parameter with the number of samples that
+have y as well, the samples where y is still to be measured, the range covered, how many different
+values were used and Spearman's rank correlation (a hint, not a proof). Double-click plots the row.
 
 ## Ellipsometry
 

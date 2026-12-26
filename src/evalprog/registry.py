@@ -62,6 +62,7 @@ METHODS: list[Method] = [
     # ---- Lab
     Method("madgrowth", "MAD growth", "Lab", "film", "mad_growth_tab", "MADGrowthTab"),
     Method("database", "Database", "Lab", "both", "db_tab", "DatabaseTab"),
+    Method("explore", "Sample explorer", "Lab", "both", "explore_tab", "SampleExplorerTab"),
     Method("plan", "Planer", "Lab", "both", "plan_tab", "PlanTab"),
     Method("todos", "To-dos", "Lab", "both", "todo_tab", "TodoTab"),
     Method("resources", "Resources", "Lab", "both", "resources_tab", "ResourcesTab"),

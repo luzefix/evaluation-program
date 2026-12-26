@@ -94,6 +94,12 @@ class HallFitPanel(QWidget):
         b_seq.setToolTip("Three stages in sequence with the same window (warm start).")
         b_seq.clicked.connect(self.on_sequence)
         self._fit_buttons = [b_stage, b_seq]
+        self.b_boot = QPushButton("Robust errors")
+        self.b_boot.setToolTip("Errors from 200 repeated fits to synthetic data with the noise of this measurement "
+                              "(bootstrap). Unlike the covariance errors they are right for correlated parameters and "
+                              "for residuals that are correlated along the curve. Not included: a wrong model, other "
+                              "minima far away, geometry and phase. Runs in the background.")
+        self.b_boot.clicked.connect(lambda: self.on_errors())
         b_reset = QPushButton("Reset stages")
         b_reset.clicked.connect(self.on_reset)
         b_save = QPushButton("Save CSV + PNG")
@@ -124,7 +130,7 @@ class HallFitPanel(QWidget):
         v.addWidget(hbox("Channels", self.sp_n, "Excluded", self.ed_win, self.btn_pick, b_clrwin))
         v.addWidget(hbox("tight", self.sp_tight, "Bounds", self.ed_bounds, "Starts", self.sp_starts,
                          "Seed", self.sp_seed))
-        v.addWidget(hbox(b_stage, b_seq, b_reset, b_save, info))
+        v.addWidget(hbox(b_stage, b_seq, self.b_boot, b_reset, b_save, info))
         v.addWidget(split, 1)
 
     # ------------------------------------------------------------ state
@@ -371,6 +377,49 @@ class HallFitPanel(QWidget):
         self.table.clearSelection()
         self.redraw()
 
+    def on_errors(self, wait=False):
+        """Errors of the selected stage (default: the last one) from repeated fits, in the background."""
+        try:
+            res, run = self._current(create=False)
+            f = self._selected_stage(run)
+            if f is None:
+                raise ValueError("Fit at least one stage first.")
+        except ValueError as e:
+            show_error(self, "Hall fit", e)
+            return
+        H, y = run["H"], run["y"]
+        self.tab.log(f"Hall fit {res.path.name}: robust errors of the {f.n}-channel stage …")
+
+        def robust_errors():
+            return hf.robust_errors(H, y, f)
+
+        def done(result):
+            if not any(f is s for r in self.runs.values() for s in r["stages"]):
+                self.tab.log("Robust errors discarded: the fit was reset meanwhile.")
+                return
+            f.boot, f.band = result
+            self._log_errors(res, run, f)
+            self._fill_table()
+            self.redraw()
+
+        if wait:
+            done(robust_errors())
+        else:
+            run_async(self, robust_errors, done, buttons=[self.b_boot], busy_cursor=False)
+
+    def _log_errors(self, res, run, f):
+        u, b = run["unit"], f.boot
+        self.tab.log(f"Hall fit {res.path.name}, {f.n} ch, robust errors: {b.method()}")
+        units = [f"{u}/T"] + [x for _ in range(f.n) for x in (u, "T", "T")] + \
+            [u if k == "THE_max" else "T" for k in b.names[f.k:]]
+        for i, (nm, un) in enumerate(zip(b.names, units)):
+            cov = f" (covariance ± {f.err[i]:.1e})" if i < f.k else ""
+            self.tab.log(f"  {nm} = {b.values[i]:.4e} ± {b.err[i]:.1e} {un}, 68 %: {b.lo[i]:.4e} … {b.hi[i]:.4e}{cov}")
+        if not f.exclude:
+            self.tab.log("  No THE errors: they need an excluded window (else the hump is part of the fitted data).")
+        for w in b.warnings():
+            self.tab.log(f"  WARNING: {w}")
+
     def _log_stage(self, res, run, f):
         u = run["unit"]
         i = len(run["stages"])
@@ -429,7 +478,7 @@ class HallFitPanel(QWidget):
             u = run["unit"]
             label = f"Hall fit {hh.short_name(col)} {branch}" + (" noNHE" if nhe else "") + (f" phi{phi:g}" if phi else "")
             units = [f"{u}/T"] + [x for _ in range(f.n) for x in (u, "T", "T")]
-            for nm, v, e, un in zip(hf.param_names(f.n), f.p, f.err, units):
+            for nm, v, e, un in zip(hf.param_names(f.n), f.p, f.best_err, units):
                 out.append(Result(nm, float(v), float(e) if np.isfinite(e) else None, un, label))
             out.append(Result("excluded", hf.format_windows(f.exclude) or "none", None, "T", label))
             if phi:
@@ -439,7 +488,8 @@ class HallFitPanel(QWidget):
             # topological Hall hump of the residual: amplitude and its field range (phase diagram)
             units = {"THE_max": u, "H_THE_peak": "T", "H_THE_onset": "T", "H_THE_end": "T"}
             for k, v in hf.the_features(run["H"], run["y"], f).items():
-                out.append(Result(k, v, None, units[k], label))
+                e = f.boot.get(k) if f.boot is not None else None
+                out.append(Result(k, v, e[0] if e else None, units[k], label))
         return out
 
     def db_curves(self, res) -> list:
@@ -489,7 +539,8 @@ class HallFitPanel(QWidget):
             if path == str(res.path) and run["stages"]:
                 f = run["stages"][-1]
                 out.append(step("Hall fit", signal=hh.short_name(col), branch=branch, channels=f.n,
-                                stages=len(run["stages"]), excluded_T=hf.format_windows(f.exclude) or None))
+                                stages=len(run["stages"]), excluded_T=hf.format_windows(f.exclude) or None,
+                                errors=f.boot.method() if f.boot is not None else None))
         return out
 
     def state(self, res) -> list:

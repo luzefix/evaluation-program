@@ -102,6 +102,8 @@ class XRRTab(QWidget):
         self.free = {"I0", "bkg", "film.rho", "film.d", "film.sigma", "substrate.sigma"}
         self.bounds: dict = {}
         self.errors: dict = {}
+        self.boot = None                # (Boot, fitted model): errors from repeated fits
+        self._fit_args = None           # (scan, free, lo, hi, weighting) of the last fit
         self.fitted = False
         self.kiessig = None
         self._undo = None
@@ -218,6 +220,14 @@ class XRRTab(QWidget):
         b_fit = QPushButton("▶  Fit")
         b_fit.clicked.connect(self.on_fit)
         self.b_fit = b_fit
+        self.b_boot = QPushButton("Robust errors")
+        self.b_boot.setToolTip("Errors from 200 repeated fits to synthetic data with the noise of this measurement "
+                              "(bootstrap). Unlike the covariance errors they are right for correlated parameters and "
+                              "for residuals that are correlated along the curve. Not included: a wrong model, other "
+                              "minima far away, geometry and phase. Runs in the background."
+                               " Also gives the error of the total thickness, in which the correlation of the "
+                               "layer thicknesses counts. May take a minute.")
+        self.b_boot.clicked.connect(lambda: self.on_errors())
         b_undo = QPushButton("Undo fit")
         b_undo.clicked.connect(self.on_undo)
         b_k = QPushButton("Thickness from fringes")
@@ -228,7 +238,7 @@ class XRRTab(QWidget):
             ("Range 2θ", hbox(self.sp_lo, "…", self.sp_hi)), self.btn_pick,
             ("Method", self.cb_method), ("Generations", self.sp_gen), ("Weighting", self.cb_weight),
             ("", self.row_w), ("x axis", self.cb_x),
-            hbox(b_fit, b_undo), b_k]))
+            hbox(b_fit, b_undo), self.b_boot, b_k]))
 
         b_save = QPushButton("Save CSV + PNG")
         b_save.clicked.connect(self.on_save)
@@ -709,11 +719,60 @@ class XRRTab(QWidget):
             if self._scan() is not s or self.model != start:
                 self.log("XRR fit discarded: scan or layer model was changed meanwhile.")
                 return
-            self._undo = (start, dict(self.errors), self.fitted)
+            self._undo = (start, dict(self.errors), self.fitted, self.boot, self._fit_args)
             self.model = work
+            self.boot, self._fit_args = None, (s, free, lo, hi, weighting)
             self._fit_done(res)
 
         run_async(self, fit_model, done, buttons=[self.b_fit])
+
+    def robust(self):
+        """Errors from repeated fits if they belong to the model on screen, else None."""
+        return self.boot[0] if self.boot is not None and self.fitted and self.boot[1] == self.model else None
+
+    def on_errors(self, wait=False):
+        """Errors of the last fit from repeated fits, in the background."""
+        if not self.fitted or self._fit_args is None or self._fit_args[0] is not self._scan():
+            show_error(self, "XRR", ValueError("Fit this scan first (the errors belong to an unchanged fit)."))
+            return
+        s, free, lo, hi, weighting = self._fit_args
+        model, n_fits = copy.deepcopy(self.model), 100 if self.model.use_sigma_d else 200
+        self.log(f"XRR {self._title()}: robust errors, up to {n_fits} repeated fits in the background …")
+
+        def robust_errors():
+            return xrr.robust_errors(model, s.two_theta, s.intensity, free, lo, hi, n_fits=n_fits, **weighting)
+
+        def done(b):
+            if self._scan() is not s or not self.fitted or self.model != model:
+                self.log("Robust errors discarded: scan or layer model was changed meanwhile.")
+                return
+            cov, self.boot = dict(self.errors), (b, model)
+            self.errors.update({n: e for n, e in zip(b.names, b.err) if n != xrr.TOTAL_D and np.isfinite(e)})
+            self.log(f"XRR robust errors: {b.method()}")
+            for i, n in enumerate(b.names):
+                old = f" (covariance ± {cov[n]:.2g})" if n in cov else ""
+                name = "total film thickness (Å)" if n == xrr.TOTAL_D else self._label(n)
+                self.log(f"  {name} = {b.values[i]:.5g} ± {b.err[i]:.2g}, 68 %: {b.lo[i]:.5g} … {b.hi[i]:.5g}{old}")
+            for w in b.warnings():
+                self.log(f"  WARNING: {w}")
+            self._fill_params()
+            self._fill_results(self.last_fit.chi2)
+
+        if wait:
+            done(robust_errors())
+        else:
+            run_async(self, robust_errors, done, buttons=[self.b_boot], busy_cursor=False)
+
+    def _total_error(self):
+        """1σ error of the total film thickness in nm, None if unknown. Without repeated fits the
+        covariance of the layer thicknesses is neglected."""
+        b = self.robust()
+        t = b.get(xrr.TOTAL_D) if b is not None else None
+        if t is not None:
+            return t[0] / 10
+        errs = [self.errors.get(f"{L.name}.d") for L in self.model.layers[:-1]]
+        return (float(np.sqrt(sum(e * e for e in errs))) / 10
+                if errs and all(e is not None and np.isfinite(e) for e in errs) else None)
 
     def _fit_done(self, res):
         self.errors = dict(zip(res.names, res.errors))
@@ -754,7 +813,7 @@ class XRRTab(QWidget):
     def on_undo(self):
         if self._undo is None:
             return
-        self.model, self.errors, self.fitted = self._undo
+        self.model, self.errors, self.fitted, self.boot, self._fit_args = self._undo
         self._undo = None
         self.chk_sigd.blockSignals(True)
         self.chk_sigd.setChecked(self.model.use_sigma_d)
@@ -801,7 +860,8 @@ class XRRTab(QWidget):
                 n = f"{L.name}.{p}"
                 rows.append((f"{L.name}: {sym}", getattr(L, p), self.errors.get(n, float("nan")), unit))
             rows.append((f"{L.name}: SLD", L.sld * 1e6, float("nan"), "10⁻⁶ Å⁻²"))
-        rows.append(("total film thickness", tot / 10, float("nan"), "nm"))
+        e = self._total_error()
+        rows.append(("total film thickness", tot / 10, e if e is not None else float("nan"), "nm"))
         if self.model.use_sigma_d:
             rows.append(("thickness spread σ_d", self.model.sigma_d / 10,
                          self.errors.get(xrr.SIGMA_D, float("nan")) / 10, "nm"))
@@ -857,6 +917,7 @@ class XRRTab(QWidget):
                     "Thickness fluctuation": (f"Gaussian, sigma_d = {self.model.sigma_d:.4g} A (incoherent average)"
                                               if self.model.use_sigma_d else "off"),
                     "Fitted": "yes" if self.fitted else "no (model only)",
+                    "Errors from": self.robust().method() if self.robust() is not None else "covariance matrix",
                     "Weighting": self.cb_weight.currentText() + (f" (x {self.sp_w_fac.value():g} for 2theta = "
                                                                   f"{self.sp_w_from.value():g} - {self.sp_w_edge.value():g} deg)"
                                                                   if self.cb_weight.currentIndex() == 2 else "")}
@@ -906,9 +967,7 @@ class XRRTab(QWidget):
                 res.append(Result(key, float(v * k), float(e * k) if e is not None and np.isfinite(e) else None,
                                   unit, L.name))
         films = self.model.layers[:-1]
-        errs = [self.errors.get(f"{L.name}.d") for L in films]
-        tot_err = (float(np.sqrt(sum(e * e for e in errs))) / 10
-                   if films and all(e is not None and np.isfinite(e) for e in errs) else None)
+        tot_err, robust = self._total_error(), self.robust()
         # film thickness of the sample (sum of the film layers): also goes into the thin-film summary table
         res.append(Result("total thickness", sum(L.d for L in films) / 10, tot_err, "nm"))
         if self.model.use_sigma_d:
@@ -925,6 +984,8 @@ class XRRTab(QWidget):
                     "layers": [{"name": L.name, "formula": L.formula} for L in self.model.layers],
                     "thickness_fluctuation": bool(self.model.use_sigma_d),
                     "free": sorted(self.free), "method": self.cb_method.currentText(), **self._weighting()}
+        if robust is not None:
+            settings["fit_errors"] = robust.state()
         q = xrr.q_of(s.two_theta, self.model.wavelength)
         curves = [Curve("data", q, s.intensity.astype(float), "q (1/A)", "I (counts)", single=True,
                         kind="XRR data", main=True, axes="logy"),
@@ -934,7 +995,8 @@ class XRRTab(QWidget):
                  step("layer model", layers=[f"{L.name} ({L.formula})" for L in self.model.layers],
                       thickness_spread=bool(self.model.use_sigma_d)),
                  step("fit", method=self.cb_method.currentText(), two_theta_min=lo, two_theta_max=hi,
-                      free=sorted(self.free), **self._weighting())]
+                      free=sorted(self.free), errors=robust.method() if robust is not None else None,
+                      **self._weighting())]
         if self.kiessig:
             steps.append(step("Kiessig fringes"))
         return Measurement(sample="", technique="XRR", raw_path=str(s.path), measured_at=file_date(s.path),
