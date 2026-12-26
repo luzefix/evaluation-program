@@ -409,6 +409,7 @@ class Edit:
     text: str                       # Cell.text as read
     values: dict                    # new values (only the ones to set), e.g. {"mass": 15.7}
     chem: Resource | None = None    # prec: new chemical
+    clear: tuple = ()               # values to remove, e.g. ("mass",) or ("chem",); only with overwrite
 
 
 def _num_html(v) -> str:
@@ -427,9 +428,12 @@ def _replace_value(right: str, val: str) -> str:
 
 
 def _new_inner(cell: Cell, inner: str, ed: Edit) -> str:
-    v = {**(cell.values or {}), **{k: x for k, x in ed.values.items() if x not in (None, "")}}
+    v = {**(cell.values or {}), **{k: x for k, x in ed.values.items() if x not in (None, "")},
+         **{k: None for k in ed.clear}}
     if cell.kind == "prec":
         n = int(cell.label[4:])
+        if "chem" in ed.clear and ed.chem is None:
+            return cell_html(n, None, "", v.get("mass"))
         if ed.chem is None:
             head = re.split(r"<strong>\s*m\s*</strong>|\bm\s*:", inner, maxsplit=1, flags=re.I)[0]
             head = re.sub(r"(<br\s*/?>|\s|&nbsp;|\xa0)+$", "", head)
@@ -441,13 +445,13 @@ def _new_inner(cell: Cell, inner: str, ed: Edit) -> str:
         return f"<strong>Dep</strong>: {f(v.get('volume'))} µl in {f(v.get('sps'))} sps"
     if cell.kind == "solvent":
         m = re.match(r"^(?:\s|&nbsp;|\xa0|<[^>]+>|[\d.,])*ml\b", inner, re.I)
-        return f"<strong>{_num_html(v['volume'])} </strong>ml" + inner[m.end():]
+        return (f"<strong>{_num_html(v['volume'])} </strong>" if v["volume"] is not None else "") + "ml" + inner[m.end():]
     if cell.kind == "eq":
         left, right = _split_outside_tags(inner, "=")
-        return f"{left}={_replace_value(right, _num_html(v['value']))}"
+        return f"{left}={_replace_value(right, _num_html(v['value']) if v['value'] is not None else '')}"
     if cell.kind == "kv":
         left, _right = _split_outside_tags(inner, ":")
-        val = v["value"]
+        val = v["value"] if v["value"] is not None else ""
         val = _num_html(val) if isinstance(val, (int, float)) else html.escape(str(val))
         return f"{left}: {val}"
     raise ValueError(f"cell {cell.row + 1}/{cell.col + 1} cannot be edited")
@@ -455,7 +459,7 @@ def _new_inner(cell: Cell, inner: str, ed: Edit) -> str:
 
 def apply_edits(body: str, edits: list[Edit], overwrite: bool = False) -> tuple[str, list[str], list[int]]:
     """Write the edited values into the growth table. Filled values are only replaced with
-    ``overwrite``. Each changed cell is read back and checked. Returns (body, changes, chemical ids)."""
+    ``overwrite``, and only then removed (``Edit.clear``). Each changed cell is read back and checked. Returns (body, changes, chemical ids)."""
     rows = _growth_rows(body)
     at = {(c.row, c.col): (c, s, e, inner) for r in rows for c, s, e, inner in r}
     repl, changes, links, expect = [], [], [], []
@@ -470,9 +474,11 @@ def apply_edits(body: str, edits: list[Edit], overwrite: bool = False) -> tuple[
         vals = {k: x for k, x in ed.values.items()
                 if x not in (None, "") and (overwrite or (cell.values or {}).get(k) in (None, ""))}
         chem = ed.chem if ed.chem is not None and (overwrite or not (cell.values or {}).get("chem")) else None
-        if not vals and chem is None:
+        clear = tuple(k for k in ed.clear if overwrite and (cell.values or {}).get(k) not in (None, "")
+                      and k not in vals and not (k == "chem" and chem is not None))
+        if not vals and chem is None and not clear:
             continue
-        new = _new_inner(cell, inner, Edit(ed.row, ed.col, ed.text, vals, chem))
+        new = _new_inner(cell, inner, Edit(ed.row, ed.col, ed.text, vals, chem, clear))
         repl.append((s, e, new))
         name = (cell.layer + cell.label).strip()
         what = []
@@ -486,14 +492,21 @@ def apply_edits(body: str, edits: list[Edit], overwrite: bool = False) -> tuple[
             what.append(f"{k if k not in ('value',) else ''} {xs}{unit.rstrip()}".strip()
                         + (f" (was {_fmt_mass(old) if isinstance(old, (int, float)) else old})"
                            if old not in (None, "") else ""))
+        for k in clear:
+            old = cell.values[k]
+            what.append(f"{k if k != 'value' else ''} removed".strip()
+                        + f" (was {_fmt_mass(old) if isinstance(old, (int, float)) else old})")
         changes.append(f"{name}: " + ", ".join(what))
-        expect.append((ed.row, ed.col, vals, chem))
+        expect.append((ed.row, ed.col, vals, chem, clear))
     for s, e, new in sorted(repl, reverse=True):
         body = body[:s] + new + body[e:]
     # read back: every value must parse as written
     back = {(c.row, c.col): c for r in growth_table(body) for c in r}
-    for r, c, vals, chem in expect:
+    for r, c, vals, chem, clear in expect:
         got = back.get((r, c))
+        for k in clear:
+            if got is None or (got.values or {}).get(k) not in (None, ""):
+                raise RuntimeError(f"Could not remove {k} from cell {r + 1}/{c + 1}.")
         for k, x in vals.items():
             g = (got.values or {}).get(k) if got else None
             ok = (abs(float(g) - float(x)) < 1e-9) if isinstance(x, (int, float)) and isinstance(g, (int, float)) \
