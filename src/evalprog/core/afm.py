@@ -1156,14 +1156,17 @@ def _level_width(x, smooth, lv, a0, sep, bw) -> float:
 
 def _ladder_fit(centers, cerr, reference_step, floor=1e-6) -> dict:
     """Weighted straight line L = L0 + n·d over all levels (n = integer number of
-    reference steps). Centre errors are floored (a fit at a bound can return 0 or
+    reference steps). Only if neighbouring levels are mostly one step apart: for levels
+    many steps apart n follows from the reference value, so d would come out close to
+    it whatever the data say. Centre errors are floored (a fit at a bound can return 0 or
     inf/NaN), the normal equations are solved with a pseudo-inverse; on any failure
     an empty dict is returned instead of raising."""
     if not reference_step or len(centers) < 2:
         return {}
     try:
         n = np.round((centers - centers[0]) / reference_step).astype(int)
-        if len(np.unique(n)) < 2:
+        gaps = np.diff(np.unique(n))
+        if len(gaps) == 0 or np.median(gaps) > 1.5 or gaps.max() > 3:
             return {}
         e = np.asarray(cerr, float).copy()
         e[~np.isfinite(e)] = np.nan
