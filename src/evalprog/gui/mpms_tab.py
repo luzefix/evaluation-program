@@ -772,7 +772,13 @@ class MPMSTab(QWidget):
                 "Geometry": f"thickness {g.thickness_nm} nm, area {g.area_mm2} mm2, volume "
                             f"{g.volume_cm3_eff():.6g} cm3, mass {g.mass_mg} mg, f.u. {g.formula_units:.6g}",
                 "Background": self.cb_bg.currentText()}
-        write_frame(p, meta, out.rename(columns={"x": c0["x_label"], "y": c0["y_label"], "y_err": "y error"}))
+        names = {"x": c0["x_label"], "y": c0["y_label"], "y_err": "y error"}
+        # x / y of the plot is often one of the raw columns: two columns must not get one name
+        for raw in ("T (K)", "H (Oe)", "time (s)", "m (emu)"):
+            if raw in (c0["x_label"], c0["y_label"]):
+                quantity, unit = raw.split(" ", 1)
+                names[raw] = f"{quantity} measured {unit}"
+        write_frame(p, meta, out.rename(columns=names))
         self.log(f"Saved: {p}")
         self.db.attach(p, "curve csv")
 

@@ -752,6 +752,9 @@ class XRDTab(QWidget):
             return
         p = f"{self._base()}_xrd_results.csv"
         df = self.results_frame()
+        if df.empty:
+            show_error(self, "Save results", ValueError("No results yet: fit a peak first."))
+            return
         write_frame(p, {"Content": "XRD fit results", "Evaluated": now(), "File": self.scan.path,
                         "Correction": self.correction.describe()}, df)
         self.log(f"Results saved: {p}")

@@ -540,6 +540,8 @@ class SpectroscopyPanel:
         self.plot_maps.draw()
 
     def draw(self):
+        if not hasattr(self, "ax"):       # a remembered check box fires before the plot pages exist
+            return
         for ax in (self.ax, self.ax_sub):
             ax.clear()
         if self.edx is not None:

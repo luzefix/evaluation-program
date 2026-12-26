@@ -269,17 +269,22 @@ class HeatCapacityTab(QWidget):
         redo them with other settings."""
         cur = self.list.currentRow()
         keys = [e["key"] for e in entries]
-        for r in range(self.list.count()):
-            if self.list.item(r).data(Qt.UserRole) not in keys:
-                continue
-            self.list.blockSignals(True)
-            self.list.setCurrentRow(r)
-            self.list.blockSignals(False)
-            for fn in (self._detect, self._low_fit):
-                try:
-                    fn()
-                except Exception as exc:
-                    self.log(f"  (automatic) {exc}")
+        self._batch = True          # no redraw per curve (a file with many fields froze the window)
+        try:
+            for r in range(self.list.count()):
+                if self.list.item(r).data(Qt.UserRole) not in keys:
+                    continue
+                self.list.blockSignals(True)
+                self.list.setCurrentRow(r)
+                self.list.blockSignals(False)
+                for fn in (self._detect, self._low_fit):
+                    try:
+                        fn()
+                    except Exception as exc:
+                        self.log(f"  (automatic) {exc}")
+        finally:
+            self._batch = False
+        self._refresh_table()
         self.list.blockSignals(True)
         self.list.setCurrentRow(cur)
         self.list.blockSignals(False)
@@ -497,6 +502,8 @@ class HeatCapacityTab(QWidget):
         self.db.auto()
 
     def _refresh_table(self):
+        if getattr(self, "_batch", False):
+            return
         rows = [(r["curve"], r["key"], r["value"], r["err"] if r["err"] is not None else "", r["unit"], r["note"])
                 for r in self.rows.values()]
         self.table.set_rows(rows)
@@ -728,6 +735,8 @@ class HeatCapacityTab(QWidget):
         return [cyc[i % len(cyc)] for i in range(n)]
 
     def redraw(self, *_):
+        if getattr(self, "_batch", False):
+            return
         try:
             self._redraw()
         except Exception as exc:                      # never break the GUI on a plotting problem

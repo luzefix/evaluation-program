@@ -28,7 +28,7 @@ from PySide6.QtCore import QEventLoop, QObject, Qt, QThread, QTimer, Signal, Slo
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
-                               QLabel, QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QTabWidget, QToolButton,
+                               QLabel, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox, QSplitter, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from evalprog.core import plotstyle as ps
@@ -946,7 +946,7 @@ REMEMBERED: dict[str, dict] = {}     # settings group -> widgets (used by gui/wo
 
 
 def widget_value(w):
-    if isinstance(w, QCheckBox):
+    if isinstance(w, (QCheckBox, QRadioButton)):
         return w.isChecked()
     if isinstance(w, (QDoubleSpinBox, QSpinBox)):
         return w.value()
@@ -962,6 +962,9 @@ def set_widget_value(w, v) -> bool:
     try:
         if isinstance(w, QCheckBox):
             w.setChecked(v is True or str(v).lower() == "true")
+        elif isinstance(w, QRadioButton):
+            if v is True or str(v).lower() == "true":     # False: the other button of the group is set
+                w.setChecked(True)
         elif isinstance(w, QDoubleSpinBox):
             w.setValue(float(v))
         elif isinstance(w, QSpinBox):

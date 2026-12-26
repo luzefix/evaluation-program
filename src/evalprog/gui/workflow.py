@@ -19,7 +19,7 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFileDialog, QSpinBox,
+                               QFileDialog, QRadioButton, QSpinBox,
                                QHBoxLayout, QInputDialog, QLabel, QListWidget, QMessageBox, QProgressBar,
                                QMenu, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
@@ -32,7 +32,7 @@ PRESET_DIR = Path.home() / ".evaluation_program" / "presets"
 
 
 # ------------------------------------------------------------------ presets
-_KINDS = (QCheckBox, QSpinBox, QDoubleSpinBox, QComboBox)
+_KINDS = (QCheckBox, QRadioButton, QSpinBox, QDoubleSpinBox, QComboBox)
 _SKIP = ("cb_channel", "cb_file", "cb_entry", "cb_sample", "cb_run")    # depend on the loaded data
 
 
@@ -47,9 +47,9 @@ def preset_group(tab) -> str:
 
 
 def preset_widgets(tab) -> dict:
-    """All controls of a tab (attributes sp_*, cb_*, chk_*) keyed by attribute name."""
+    """All controls of a tab (attributes sp_*, cb_*, chk_*, rb_*) keyed by attribute name."""
     return {k: w for k, w in vars(tab).items()
-            if isinstance(w, _KINDS) and k.startswith(("sp_", "cb_", "chk_")) and k not in _SKIP}
+            if isinstance(w, _KINDS) and k.startswith(("sp_", "cb_", "chk_", "rb_")) and k not in _SKIP}
 
 
 def _preset_file(group: str) -> Path:

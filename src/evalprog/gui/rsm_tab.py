@@ -673,6 +673,9 @@ class RSMTab(QWidget):
     def on_save(self):
         if self.rsm is None:
             return
+        if not self.peaks:
+            show_error(self, "Save results", ValueError("No results yet: fit a film peak first."))
+            return
         base = output_dir(self.path) / self.path.stem if self.path else Path.home() / "rsm"
         p = f"{base}_rsm_results.csv"
         meta = {"Content": "RSM fit results", "Evaluated": now(), "File": self.path}

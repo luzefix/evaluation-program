@@ -363,6 +363,8 @@ def consumption_series(item: StockItem, uses: list[Use]) -> tuple[list[str], lis
 
 def refresh(cfg: dict | None = None, path=None) -> list[StockItem]:
     cfg = cfg or elab.load_config()
+    if not elab.is_configured(cfg):
+        raise ValueError("elabFTW is not set up (Database tab, Connection …).")
     stock = fetch(elab.Client(cfg))
     save_cache(stock, path)
     return stock
