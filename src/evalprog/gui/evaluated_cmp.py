@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QCheckBox
 
 from evalprog.db import evaluated as ev
 
-from .widgets import combo
+from .widgets import combo, nothing_left
 
 SCOPES = ["loaded files", "samples of the loaded files", "whole database"]
 MAIN = "as evaluated (main curve)"
@@ -175,8 +175,8 @@ class EvaluatedSource:
                     continue
                 rows.append((e, n, c, e.curves.get(n, {})))
         if not rows:
-            raise ValueError("None of the marked evaluations has this curve (see log)." if keys else
-                             "Mark saved evaluations in the list.")
+            raise nothing_left("None of the marked evaluations has this curve", skipped) if keys else \
+                ValueError("Mark saved evaluations in the list.")
         xl = Counter(c.x_label for _e, _n, c, _d in rows).most_common(1)[0][0]
         curves, units, axes, ylabels, proc, old = [], {}, Counter(), [], ev.Processing(), 0
         for e, n, c, d in rows:

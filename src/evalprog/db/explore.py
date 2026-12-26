@@ -11,6 +11,7 @@ Rules that decide about a value:
 * A measurement with results for several phases (bilayer) gives no combined c or strain, since
   one number would be arbitrary; the single columns ('XRD c mean [CaIrO3] (Å)') stay available.
 * Several reflections of one phase are averaged.
+* RRR > 1000 was divided by the zero resistance of a superconductor and is left out.
 * |strain| > 10 % is a wrong assignment of the peak and is left out (listed in ``ignored``).
 """
 
@@ -43,7 +44,7 @@ QUANTITIES = [
     Quantity("Tc mid (K)", TC_FAMILY, (("R(T)", "Tc_mid"), (LAB, "result: T_c"), (LAB, "result: RRR or T_c"))),
     Quantity("Tc onset (K)", TC_FAMILY, (("R(T)", "Tc_onset"),)),
     Quantity("Tc zero (K)", TC_FAMILY, (("R(T)", "Tc_zero"),)),
-    Quantity("RRR (300 K)", "RRR", (("R(T)", "RRR (300 K)"), (LAB, "result: RRR"))),
+    Quantity("RRR (300 K)", "RRR", (("R(T)", "RRR (300 K)"), (LAB, "result: RRR")), 1000.0),       # above: R(T_min) of a superconductor
     # TEM last: its 'thickness' is often a single layer of a stack
     Quantity("Thickness (nm)", "thickness", (("XRR", "total thickness"), (LAB, "result: d"),
                                              ("XRR", "Kiessig thickness"), ("XRD", "thickness (Laue fit)"),

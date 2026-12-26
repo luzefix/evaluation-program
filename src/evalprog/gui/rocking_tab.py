@@ -22,7 +22,7 @@ from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, anal
                      flush_debounced, output_dir,
                      pair, remember, tab_page)
 from .db_widgets import SaveToDB, current_db, file_date
-from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, open_files,
+from .widgets import (PlotWidget, nothing_left, ResultsTable, combo, group, hbox, info_label, open_files,
                       scroll_panel, settings, show_error, spin)
 
 TECHNIQUE = "XRC"
@@ -214,7 +214,7 @@ class RockingTab(QWidget):
                            "steps": [self._centre_step(e)] if rel else []})
             first = first or s.path
         if not curves:
-            raise ValueError("None of the marked scans can be shown (see log).")
+            raise nothing_left("None of the marked scans can be shown", skipped)
         xl = ("Δω (\")" if sc != 1.0 else "Δω (°)") if rel else "ω (°)"
         yl = "Intensity" + (" (normalised)" if norm else " (counts)")
         return {"curves": curves, "xlabel": xl, "ylabel": yl, "ylog": log, "skipped": skipped, "path": first,

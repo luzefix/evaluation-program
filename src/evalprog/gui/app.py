@@ -337,7 +337,7 @@ class MainWindow(QMainWindow):
             tab = getattr(self, IMPORTERS[key].attr)
             # each file keeps the sample it was saved under (no 'Which sample?' on opening)
             for r in rs:
-                tab.db._file_samples[_fkey(r["raw_path"])] = r["sample"]
+                tab.db.set_file_sample(r["raw_path"], r["sample"], r.get("label"))
             for p in paths:
                 tab.db._file_samples.setdefault(_fkey(p), rs[-1]["sample"])
             import_files(self, key, paths, show=False)

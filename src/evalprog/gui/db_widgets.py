@@ -482,6 +482,11 @@ class SaveToDB:
         # sample of every loaded file (key: _fkey(path)); a tab may hold files of several samples,
         # each measurement is saved under the sample of its own raw file
         self._file_samples: dict[str, str] = {}
+        # a file with one sample per channel: f(path, label or None) -> (channel, sample from the file
+        # name), ('', '') for an ordinary file. The samples are then kept per (file, channel)
+        self.channel_hook: Callable | None = None
+        self._channel_samples: dict[tuple, str] = {}
+        self._part = ""                 # channel shown now ('' for an ordinary file)
         self._last_sample = ""          # proposed in the pop-up when the next file is not recognised
         self._ask_timer = QTimer()
         self._ask_timer.setSingleShot(True)
@@ -505,6 +510,12 @@ class SaveToDB:
                             "The measurement is then marked in the lists, and the Comparison can use it "
                             "('Use evaluated data').")
         self.btn.clicked.connect(self.on_save)
+        self.chk_raw = QCheckBox("copy the raw file to the chair drive")
+        self.chk_raw.setToolTip("On 'Save to database': copies the raw file to <archive>/<series>/<sample>/<method>/raw/ "
+                                "in the background, if it is not there yet. The original stays where it is.")
+        self.chk_raw.setChecked(str(settings().value("archive_copy_raw", "true")).lower() == "true")
+        self.chk_raw.toggled.connect(lambda v: settings().setValue("archive_copy_raw", "true" if v else "false"))
+        self._raw_queue: list = []
         self.btn_elab = QPushButton("Append plot to elabFTW entry …")
         self.btn_elab.setToolTip("Adds one row (figure, key measurement parameters, main results, data path) "
                                  "to the 'Messtag' block of an elabFTW entry, same layout for every tab "
@@ -539,7 +550,8 @@ class SaveToDB:
         self.lbl = info_label("")
         rows = [("Sample", self.ed_sample)] if self.own_edit else []
         self.group = group("Database", rows + [("Sample type", self.cb_type), ("Note", self.ed_note),
-                                               self.chk_auto, self.chk_replace, self.btn, self.btn_arch,
+                                               self.chk_auto, self.chk_replace, self.chk_raw, self.btn,
+                                               self.btn_arch,
                                                self.chk_loc, self.btn_elab, self.btn_go_db, self.btn_go_lab,
                                                self.badge, self.lbl, self.lbl_key])
         self.ed_sample.textChanged.connect(lambda *_: self._set_badge())
@@ -710,7 +722,7 @@ class SaveToDB:
     def _on_name(self):
         name = self.sample()
         if self._source and name and self._sample_ok(name):
-            self._file_samples[_fkey(self._source)] = known_sample(name) or name
+            self._note_sample(known_sample(name) or name)
         try:
             s = current_db().get_sample(name)
         except Exception:
@@ -731,6 +743,31 @@ class SaveToDB:
     def sample(self) -> str:
         return self.ed_sample.text().strip()
 
+    # ---- sample of a file, or of one channel of it
+    def _channel(self, path, label=None) -> tuple:
+        try:
+            return self.channel_hook(path, label) if self.channel_hook and path else ("", "")
+        except Exception:
+            return "", ""
+
+    def _src_id(self) -> str:
+        """What the sample field stands for: the source file, with its channel if it has several samples."""
+        return f"{self._source}|{self._part}" if self._part else self._source
+
+    def _note_sample(self, name: str):
+        if self._part:
+            self._channel_samples[(_fkey(self._source), self._part)] = name
+        else:
+            self._file_samples[_fkey(self._source)] = name
+
+    def set_file_sample(self, path, name: str, label=None):
+        """Sample a saved measurement belongs to (opened from the database)."""
+        part = self._channel(path, label or "")[0]
+        if part:
+            self._channel_samples[(_fkey(path), part)] = name
+        else:
+            self._file_samples[_fkey(path)] = name
+
     def set_source(self, path):
         """A file was loaded or highlighted: shows its sample. That is the sample chosen for this
         file before, else the one recognised from the file name. If neither exists the field is
@@ -741,12 +778,15 @@ class SaveToDB:
         if self.sample():
             self._last_sample = self.sample()
         self._source = str(path)
-        name = self._file_samples.get(_fkey(path))
+        self._part, guess = self._channel(path)
+        name = self._channel_samples.get((_fkey(path), self._part)) if self._part else \
+            self._file_samples.get(_fkey(path))
         if not name:
-            guess = guess_sample(path, sample_names())
+            if not self._part:
+                guess = guess_sample(path, sample_names())
             name = known_sample(guess) or guess
             if known_sample(guess):
-                self._file_samples[_fkey(path)] = name
+                self._note_sample(name)
         self.ed_sample.blockSignals(True)
         self.ed_sample.setText(name or "")
         self.ed_sample.blockSignals(False)
@@ -756,11 +796,15 @@ class SaveToDB:
         self._ctl_timer.start()        # saved evaluation of this file?
         self._set_badge()      # not recognised: asked on the first evaluation / save (see auto)
 
-    def sample_for(self, raw_path) -> str:
+    def sample_for(self, raw_path, label=None) -> str:
         """Sample chosen / recognised for the raw file ``raw_path`` ('' if none). Matches also
-        derived names such as '<file>_DEV123_d0.h5' of '<file>.h5'."""
+        derived names such as '<file>_DEV123_d0.h5' of '<file>.h5'. ``label``: the measurement in the
+        file, for files with one sample per channel."""
         if not raw_path:
             return ""
+        part, guess = self._channel(raw_path, label)
+        if part:
+            return self._channel_samples.get((_fkey(raw_path), part)) or known_sample(guess) or ""
         k = _fkey(raw_path)
         if k in self._file_samples:
             return self._file_samples[k]
@@ -777,7 +821,7 @@ class SaveToDB:
         out = []
         for m in ms:
             p = getattr(m, "raw_path", "") or ""
-            if p and not self.sample_for(p) and _fkey(p) != _fkey(self._source) and p not in out:
+            if p and not self.sample_for(p, m.label) and _fkey(p) != _fkey(self._source) and p not in out:
                 out.append(p)
         return out
 
@@ -825,9 +869,9 @@ class SaveToDB:
             self._set_badge()
             return
         src = self._source
-        if src in self._asked or self._sample_ok(self.sample()):
+        if self._src_id() in self._asked or self._sample_ok(self.sample()):
             return
-        self._asked.add(src)
+        self._asked.add(self._src_id())
         r = ask_sample(self.parent, self.technique, src, self.sample() or self._last_for(src),
                        self.cb_type.currentText())
         if r is None:
@@ -841,7 +885,7 @@ class SaveToDB:
     def _apply_choice(self, name: str, stype: str, new: bool):
         self.ed_sample.setText(name)
         if self._source:
-            self._file_samples[_fkey(self._source)] = name
+            self._note_sample(name)
         if new:
             self._confirmed_new.add(name.lower())
             self.cb_type.setEnabled(True)
@@ -890,7 +934,7 @@ class SaveToDB:
         """Call after every evaluation: saves (debounced) if automatic saving is on."""
         self._touch = True
         self._key_timer.start()
-        if not self._sample_ok(self.sample()) and self._source not in self._asked:
+        if not self._sample_ok(self.sample()) and self._src_id() not in self._asked:
             self._ask_timer.start()          # 'Which sample?' once the evaluation has finished
             return
         if self.chk_auto.isChecked() and self.sample():
@@ -919,7 +963,7 @@ class SaveToDB:
         if warn:
             text += ("<br>" if text else "") + "<span style='color:#b35c00'><b>⚠ check:</b> " + \
                 " · ".join(warn) + "</span>"
-        names = list(dict.fromkeys(n for n in (self.sample_for(getattr(m, "raw_path", "")) for m in ms) if n))
+        names = list(dict.fromkeys(n for n in (self.sample_for(getattr(m, "raw_path", ""), m.label) for m in ms) if n))
         if len(names) > 1:
             text += ("<br>" if text else "") + f"Files of {len(names)} samples: {', '.join(names)} " \
                 "(each is saved under its own sample)"
@@ -964,7 +1008,7 @@ class SaveToDB:
             if note:
                 self.lbl.setText(f"file {Path(files[-1][1]).name} noted at the saved evaluation.")
             return
-        self._pending_files.setdefault(self._source, []).extend(files)
+        self._pending_files.setdefault(self._src_id(), []).extend(files)
         text = "this evaluation is not in the database yet – press 'Save to database' to keep it."
         self.lbl.setText(self.lbl.text() + "<br>" + text if not note else "Exported; " + text)
 
@@ -1024,11 +1068,12 @@ class SaveToDB:
             db = current_db()
             per = {}
             for m in ms:
-                per[id(m)] = self.sample_for(getattr(m, "raw_path", "")) or name
+                per[id(m)] = self.sample_for(getattr(m, "raw_path", ""), m.label) or name
             names = list(dict.fromkeys(per.values()))
             new_names = [n for n in names if db.get_sample(n) is None]
-            files = list(files) + self._pending_files.get(self._source, [])
+            files = list(files) + self._pending_files.get(self._src_id(), [])
             offline = getattr(db, "offline", False)
+            raws = []
             for m in ms:
                 m.sample = per[id(m)]
                 m.technique = m.technique or self.technique
@@ -1042,10 +1087,12 @@ class SaveToDB:
                 if warn:
                     m.notes = ((m.notes or "") + " ⚠ " + "; ".join(warn)).strip()
                 evaluated.attach(m)         # analysis steps, what each curve is
-                db.save_measurement(m, replace=self.chk_replace.isChecked())
+                mid = db.save_measurement(m, replace=self.chk_replace.isChecked())
                 if offline:
                     self.marks.keep_offline(m)
-            self._pending_files.pop(self._source, None)
+                elif m.raw_path:
+                    raws.append((mid, m.sample, (db.get_sample(m.sample) or {}).get("series"), m.technique, m.raw_path))
+            self._pending_files.pop(self._src_id(), None)
             self._touched.update(evaluated.norm_path(m.raw_path) for m in ms)
         except Exception as exc:
             return fail(str(exc), exc)
@@ -1079,12 +1126,60 @@ class SaveToDB:
         self._on_name()
         self.marks.saved()
         changed_soon()
+        self._keep_raw(db, raws)
+
+    def _keep_raw(self, db, raws):
+        """Copies the raw files of saved measurements to the chair drive in the background."""
+        import os
+        if not raws or not self.chk_raw.isChecked():
+            return
+        # a private database without a chosen archive folder: nothing is put on the drive unasked
+        if not (db.network or os.environ.get("EVALPROG_ARCHIVE_ROOT") or settings().value("archive_root", "")):
+            return
+        root = archive_root(ask=False)
+        if root:
+            self._raw_queue.append((root, raws))
+            self._next_raw()
+
+    def _next_raw(self):
+        from .common import run_async
+        if not self._raw_queue or "copy_raw_files" in self.parent.__dict__.get("_async_jobs", {}):
+            return
+        root, raws = self._raw_queue.pop(0)
+
+        def copy_raw_files():
+            from evalprog.db import push
+            t, out = push.FolderTransport(root), []
+            for mid, sample, series, tech, raw in raws:
+                try:
+                    out.append((mid, raw, push.copy_raw(t, sample, tech, raw, series), ""))
+                except Exception as exc:  # noqa: BLE001 - the measurement is saved, only the copy failed
+                    out.append((mid, raw, None, str(exc) or type(exc).__name__))
+            return out
+
+        def done(out):
+            from evalprog import errlog
+            bad = list(dict.fromkeys(f"{Path(raw).name}: {err}" for _m, raw, _p, err in out if err))
+            for mid, _raw, path, _err in out:
+                if path:
+                    try:
+                        current_db().add_files(mid, [("raw data copy", str(path))])
+                    except Exception:  # noqa: BLE001 - entry replaced meanwhile or drive gone
+                        pass
+            if bad:
+                errlog.log.warning("raw file not copied: %s", "; ".join(bad))
+                self.lbl.setText(self.lbl.text() + "<br><b>Raw file not copied</b> to the chair drive: " + "; ".join(bad))
+            elif any(p for _m, _r, p, _e in out):
+                self.lbl.setText(self.lbl.text() + " Raw file copied to the chair drive.")
+            QTimer.singleShot(0, self._next_raw)
+
+        run_async(self.parent, copy_raw_files, done, busy_cursor=False)
 
     def _of_sample(self, ms, name: str):
         """(measurements of sample ``name``, note about files of other samples in the tab)."""
         keep, other = [], []
         for m in ms:
-            s = self.sample_for(getattr(m, "raw_path", "")) or name
+            s = self.sample_for(getattr(m, "raw_path", ""), m.label) or name
             if s.lower() == name.lower():
                 keep.append(m)
             else:

@@ -19,9 +19,9 @@ from evalprog.core.export import now, save_canvas, safe_name, write_frame, write
 
 from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, analysis_layout, debounced, output_dir,
                      pair, remember, tab_page)
-from .db_widgets import SaveToDB, file_date
+from .db_widgets import SaveToDB, file_date, sample_names
 from .rt_fit_panel import RTFitPanel
-from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, open_files,
+from .widgets import (PlotWidget, nothing_left, ResultsTable, combo, group, hbox, info_label, open_files,
                       scroll_panel, show_error, spin)
 
 RESULT_NAMES = {0: ["Tc_onset", "Tc_mid", "Tc_zero", "Tc_onset_tangent", "dTc"],
@@ -106,6 +106,7 @@ class RTTab(QWidget):
         from .presets import Presets
         self.presets = Presets(self, thickness=self.sp_t)
         self.db.sample_hooks.append(self.presets.apply)
+        self.db.channel_hook = self._channel_sample      # one file may hold two samples (Ch1 / Ch2)
         self.ed_name = self.db.ed_sample          # sample name (used for file names and the table)
         lay.addWidget(self.db.group)
         self.analysed = {}     # (dataset, channel) -> {"values": {...}, "mode": str, "branch": str}
@@ -229,7 +230,7 @@ class RTTab(QWidget):
                     o2 = np.argsort(rc[0])
                     right.append({"x": rc[0][o2], "y": rc[1][o2], "unit": rc[3]})
         if not curves:
-            raise ValueError("None of the marked curves has data (see log).")
+            raise nothing_left("None of the marked curves has data", skipped)
         qname = QUANTITIES[q].split(" (")[0]
         spec = {"curves": curves, "xlabel": "T (K)", "ylabel": f"{qname} ({unit})", "skipped": skipped,
                 "param_units": {"B": "T", "I": "µA"}, "path": first,
@@ -276,13 +277,49 @@ class RTTab(QWidget):
             self.files.add_item(f"{Path(path).name} | {ch.name}", (di, ci), checked=ci == 0)
         # the new file becomes the highlighted one (analysis, plot and sample follow it); the
         # sample is recognised from the file name or asked for, never the file name itself
-        self.list.setCurrentRow(self.list.count() - len(d.channels))
+        bad = (d.meta or {}).get("default_geometry", [])
+        first = next((i for i, ch in enumerate(d.channels) if ch.name not in bad), 0)
+        self.list.setCurrentRow(self.list.count() - len(d.channels) + first)
         self.db.set_source(path)
+        self._log_channels(d, bad)
         self._auto_analyse()
         self.log(f"Loaded {Path(path).name}: {d.source}, {len(d.channels)} channel(s), "
                  f"{np.nanmin(d.temperature):.2f}…{np.nanmax(d.temperature):.2f} K, {len(d.temperature)} points")
         self._refresh_cmp()
         self.redraw()
+
+    # ---- several samples in one file (PPMS resistivity option: one sample per bridge)
+    def _channel_sample(self, path, label=None) -> tuple:
+        """(channel, sample) of the curve ``label`` of ``path`` if the file name gives a sample for
+        each channel ('Ch1_CIO39_Ch2_CIO40'), else ('', ''). Without ``label``: the highlighted curve."""
+        from evalprog.db import naming
+        named = naming.channel_samples(path, sample_names())
+        if len({n.lower() for _c, n in named}) < 2:
+            return "", ""
+        d = next((d for d in self.datasets if d is not None and str(d.path) == str(path)), None)
+        if label is None and d is not None:
+            it = self.list.currentItem()
+            key = it.data(Qt.UserRole) if it is not None else None
+            hit = key is not None and key[0] < len(self.datasets) and self.datasets[key[0]] is d
+            label = d.channels[key[1] if hit else 0].name
+        ch = naming.channel_number(label or "")
+        if ch is None:
+            return "", ""
+        measured = {naming.channel_number(c.name) for c in d.channels} - {None} if d is not None else {ch}
+        return str(ch), naming.assign_channels(named, measured).get(ch, "")
+
+    def _log_channels(self, d, bad):
+        found = {}
+        for ch in d.channels:
+            part, name = self._channel_sample(d.path, ch.name)
+            if part:
+                found[ch.name.split(" Resist")[0]] = name or "not clear from the file name, will be asked"
+        if found:
+            self.log(f"{Path(d.path).name}: samples by channel: "
+                     + ", ".join(f"{k} → {v}" for k, v in found.items()))
+        if bad:
+            self.log(f"  WARNING: {', '.join(bad)}: cross section and length were left at 1 in MultiVu, this is "
+                     "not the resistivity of the sample. Use the resistance and set the geometry here.")
 
     def on_remove(self, rows):
         """Remove the files of the marked curves (all their channels)."""
@@ -496,7 +533,7 @@ class RTTab(QWidget):
         di, ci = it.data(Qt.UserRole)
         d = self.datasets[di]
         ch = d.channels[ci]
-        rrr_v = rta.rrr(d.temperature, ch.values, self.sp_rrr_hi.value())
+        rrr_v, rrr_lo = rta.rrr(d.temperature, ch.values, self.sp_rrr_hi.value()), None
         rho300 = float("nan")
         g = self.geometry()
         if ch.kind == "R" and ch.unit == "Ohm" and g.kind != "none":
@@ -512,6 +549,7 @@ class RTTab(QWidget):
                 r = rta.superconducting_transition(T, y, window_K=win, onset_frac=self.sp_on.value() / 100,
                                                    low_frac=self.sp_low.value() / 100,
                                                    zero_frac=self.sp_zero.value() / 100, t_range=rng)
+                rrr_v, rrr_lo = rta.rrr_normal(d.temperature, ch.values, r, self.sp_rrr_hi.value())
                 s, i0 = r.normal_fit
                 tt = np.linspace(r.t_low if np.isfinite(r.t_low) else T.min(), r.normal_range[1], 50)
                 self.last = {"markers": [(r.t_onset, "onset", "tab:red"), (r.t_mid, "mid", "tab:orange"),
@@ -568,7 +606,8 @@ class RTTab(QWidget):
             self._fail("Analysis failed", exc, quiet)
             return
         if np.isfinite(rrr_v):
-            txt += f"<br>RRR (R({self.sp_rrr_hi.value():.0f} K)/R(T_min)) = {rrr_v:.3f}"
+            low = "T_min" if rrr_lo is None else f"{rrr_lo:.1f} K, just above T_c"
+            txt += f"<br>RRR (R({self.sp_rrr_hi.value():.0f} K)/R({low})) = {rrr_v:.3f}"
         if np.isfinite(rho300):
             txt += f"<br>ρ(300 K) = {rho300:.4g} {self.cb_unit.currentText()}"
         if self.marker is not None:
@@ -582,13 +621,15 @@ class RTTab(QWidget):
             hdr[4 + i] = f"{n} (K)" if n else "–"
         self.table.setHorizontalHeaderLabels(hdr)
         vals = {n: v for n, v in zip(names, row[4:9]) if n and np.isfinite(v)}
-        vals[f"RRR ({self.sp_rrr_hi.value():.0f} K)"] = rrr_v
-        vals["rho(300 K)"] = rho300
+        if np.isfinite(rrr_v):
+            vals[f"RRR ({self.sp_rrr_hi.value():.0f} K)"] = rrr_v
+        if np.isfinite(rho300):
+            vals["rho(300 K)"] = rho300
         if self.marker is not None:
             vals["T_manual"] = self.marker
         self.analysed[(di, ci)] = {"values": vals, "mode": MODES[mode], "branch": self.cb_branch.currentText(),
                                    "rho_unit": self.cb_unit.currentText(),
-                                   "steps": self._analysis_steps(mode, rrr_v, rho300)}
+                                   "steps": self._analysis_steps(mode, rrr_v, rho300, rrr_lo)}
         self.lbl_res.setText(txt)
         self.log(f"Analysis {label} ({MODES[mode]}, {self.cb_branch.currentText()}): "
                  + txt.replace("<br>", "; "))
@@ -624,7 +665,7 @@ class RTTab(QWidget):
             out.append(step("branch", branch=branch))
         return out
 
-    def _analysis_steps(self, mode: int, rrr_v: float, rho300: float) -> list:
+    def _analysis_steps(self, mode: int, rrr_v: float, rho300: float, rrr_lo=None) -> list:
         """The evaluation of the highlighted curve with the settings used for it."""
         p = dict(branch=self.cb_branch.currentText(), quantity=self.cb_qty.currentText(),
                  derivative_window_K=self.sp_win.value(), T_min_K=self.sp_tmin.value() or None,
@@ -634,7 +675,7 @@ class RTTab(QWidget):
                      zero_percent=self.sp_zero.value())
         out = [step(MODES[mode], **p)]
         if np.isfinite(rrr_v):
-            out.append(step("RRR", T_high_K=self.sp_rrr_hi.value()))
+            out.append(step("RRR", T_high_K=self.sp_rrr_hi.value(), T_low_K=rrr_lo))
         if np.isfinite(rho300):
             out.append(self._rho_step())
         if self.marker is not None:
@@ -700,6 +741,8 @@ class RTTab(QWidget):
         T = np.asarray(d.temperature, float)
         if np.isfinite(T).any():
             settings["T_range_K"] = [round(float(np.nanmin(T)), 1), round(float(np.nanmax(T)), 1)]
+        if ch.name in (d.meta or {}).get("default_geometry", []):
+            settings["default_geometry"] = True
         if d.current_A:
             settings["I_A"] = float(d.current_A)
         hdr = (d.meta or {}).get("instrument_header") or {}

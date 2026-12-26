@@ -986,6 +986,8 @@ class XRRTab(QWidget):
                     "free": sorted(self.free), "method": self.cb_method.currentText(), **self._weighting()}
         if robust is not None:
             settings["fit_errors"] = robust.state()
+        if getattr(self, "last_fit", None) is not None and self.last_fit.at_bound:
+            settings["at_bound"] = list(self.last_fit.at_bound)
         q = xrr.q_of(s.two_theta, self.model.wavelength)
         curves = [Curve("data", q, s.intensity.astype(float), "q (1/A)", "I (counts)", single=True,
                         kind="XRR data", main=True, axes="logy"),

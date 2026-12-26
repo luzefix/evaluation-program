@@ -256,6 +256,15 @@ def explain_error(exc) -> str:
     return f"{msg}\n\n{hint}" if hint else msg
 
 
+def nothing_left(text: str, skipped=(), n: int = 5) -> ValueError:
+    """Error for 'nothing to show' that names the reasons (texts 'file: reason'), not only the log."""
+    why = list(dict.fromkeys(str(s) for s in skipped))
+    if not why:
+        return ValueError(text + ".")
+    more = f"\n… and {len(why) - n} more (see log)" if len(why) > n else ""
+    return ValueError(text + ":\n\n• " + "\n• ".join(why[:n]) + more)
+
+
 def show_error(parent, title, exc, path=None):
     """Warning box; the full traceback is under 'Show details' and in the error log.
     With ``path`` the file name and folder are named in the box."""

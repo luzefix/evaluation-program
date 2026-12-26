@@ -29,7 +29,7 @@ from .common import (ComparisonPanel, ExportGroup, FileListGroup, LogPanel, anal
                      pair, remember, tab_page)
 from .db_widgets import SaveToDB, file_date
 from .mpms_ac import ACPanel
-from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, open_files,
+from .widgets import (PlotWidget, nothing_left, ResultsTable, combo, group, hbox, info_label, open_files,
                       scroll_panel, show_error, spin)
 
 AUTO = "auto"
@@ -236,7 +236,7 @@ class MPMSTab(QWidget):
                            "steps": c["steps"]})
             first = first or d.path
         if not curves:
-            raise ValueError("None of the marked curves can be shown (see log).")
+            raise nothing_left("None of the marked curves can be shown", skipped)
         xl, yl = kind_ref
         return {"curves": curves, "xlabel": xl, "ylabel": yl, "skipped": skipped, "path": first,
                 "param_units": {"H": "Oe", "T": "K"}, "columns": (xl, "", yl, ""),

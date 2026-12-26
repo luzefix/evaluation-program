@@ -29,7 +29,7 @@ from . import analyzed as an
 from .hall_fit_panel import the_tuple
 from .induction_page import InductionPage
 from .rh_page import RHPage
-from .widgets import (PlotWidget, combo, fold_group, hbox, info_label, ispin, open_files, scroll_panel,
+from .widgets import (PlotWidget, nothing_left, combo, fold_group, hbox, info_label, ispin, open_files, scroll_panel,
                       settings, show_error, spin)
 
 
@@ -1707,7 +1707,7 @@ class HarmonicsTab(QWidget):
         for sk in skipped:
             self.log(f"  WARNING: R(T) skipped – {sk}")
         if not curves:
-            show_error(self, "R(T)", ValueError("None of the marked curves can be shown (see log)."))
+            show_error(self, "R(T)", nothing_left("None of the marked curves can be shown", skipped))
             return
         if " / " in unit:
             self.log(f"  WARNING: different units ({unit})")
@@ -1849,7 +1849,7 @@ class HarmonicsTab(QWidget):
         for sk in skipped:
             self.log(f"  WARNING: skipped – {sk}")
         if not curves:
-            show_error(self, "Comparison", ValueError("None of the marked measurements can be evaluated (see log)."))
+            show_error(self, "Comparison", nothing_left("None of the marked measurements can be evaluated", skipped))
             return
         if " / " in unit:
             self.log(f"  WARNING: different units ({unit})")

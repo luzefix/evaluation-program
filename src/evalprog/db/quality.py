@@ -16,6 +16,9 @@ from . import labbook_config as cfg
 R2_MIN = 0.5            # below: the fit model does not describe the data
 REL_ERR_MAX = 1.0       # error larger than the value
 REL_ERR_MIN = 1e-9      # error numerically zero: the fit parameter is not determined
+STRAIN_MAX = {"XRD": 5.0, "RSM": 5.0, "TEM": 10.0}     # %; TEM from an image is less exact
+RRR_MAX = 1000.0        # R at the lowest temperature is (nearly) zero: superconductor or no contact
+FC_RANGE = 10.0         # f-Scan: fc further than this factor outside the measured frequencies
 RSM_OFFSET_MAX = 1.0    # deg; larger corrections are almost always a wrong reference peak
 
 
@@ -50,6 +53,27 @@ def warnings_for(ms, technique: str = "") -> list[str]:
                     out.append(f"{_name(r)}: error larger than the value")
                 elif rel < REL_ERR_MIN:
                     out.append(f"{_name(r)}: error undefined (parameter not determined by the data)")
+        lim = STRAIN_MAX.get(tech)
+        for r in res:
+            if lim and r.key.startswith(("eps_", "strain_")) and _num(r.value) and abs(r.value) > lim:
+                out.append(f"{_name(r)} = {r.value:.3g} %: too large for a strained film (wrong phase or reflection?)")
+            if tech == "R(T)" and r.key.startswith("RRR") and _num(r.value) and abs(r.value) > RRR_MAX:
+                out.append(f"{r.key} = {r.value:.3g}: R at the lowest temperature is almost zero")
+        settings = getattr(m, "settings", None) or {}
+        if settings.get("default_geometry"):
+            out.append("resistivity without sample size (cross section and length were 1 in MultiVu)")
+        if tech == "XRR":
+            for n in settings.get("at_bound") or []:
+                out.append(f"{n} ended at its min or max: widen the limits")
+            if not settings.get("at_bound"):
+                for r in res:
+                    if r.key in ("thickness", "roughness", "density") and _num(r.error) and r.error == 0:
+                        out.append(f"{_name(r)} = {r.value:.3g} ± 0: sits at a fit limit")
+        if tech == "f-Scan":
+            x = [v for c in getattr(m, "curves", None) or [] if not c.fit_of for v in c.x if _num(float(v)) and v > 0]
+            for r in res:
+                if x and r.key == "fc" and _num(r.value) and not min(x) / FC_RANGE <= r.value <= max(x) * FC_RANGE:
+                    out.append(f"fc = {r.value:.3g} Hz is far outside the measured {min(x):.3g} … {max(x):.3g} Hz")
         if tech == "XRD":
             subs = [r.value for r in res if r.key == "FWHM substrate" and _num(r.value) and r.value > 0]
             for r in res:
@@ -61,3 +85,24 @@ def warnings_for(ms, technique: str = "") -> list[str]:
                 if r.key in ("delta 2theta", "delta omega") and _num(r.value) and abs(r.value) > RSM_OFFSET_MAX:
                     out.append(f"offset correction {r.key} = {r.value:.2f}° (wrong substrate reflection?)")
     return list(dict.fromkeys(out))
+
+
+def flagged(db) -> dict[int, list[str]]:
+    """{measurement id: warnings} for everything stored, also entries saved before a check existed.
+    Nothing is written. Curves are not read, so fc of a frequency scan is only checked when saving."""
+    import json
+
+    from .store import Measurement, Result
+    ms: dict[int, Measurement] = {}
+    for mid, tech, st in db.con.execute("SELECT id, technique, settings FROM measurements"):
+        try:
+            settings = json.loads(st or "{}")
+        except ValueError:
+            settings = {}
+        ms[mid] = Measurement(sample="", technique=tech, settings=settings if isinstance(settings, dict) else {})
+    for mid, key, label, value, error, unit in db.con.execute(
+            "SELECT measurement_id, key, label, value, error, unit FROM results WHERE value IS NOT NULL"):
+        if mid in ms:
+            ms[mid].results.append(Result(key, value, error, unit or "", label or ""))
+    out = {mid: warnings_for(m) for mid, m in ms.items()}
+    return {mid: w for mid, w in out.items() if w}

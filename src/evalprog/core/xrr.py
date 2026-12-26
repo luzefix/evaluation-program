@@ -561,6 +561,7 @@ class FitResult:
     n: int
     method: str
     log: list = field(default_factory=list)
+    at_bound: list = field(default_factory=list)      # parameters that ended at their min or max
 
 
 def default_bounds(name, value):
@@ -703,7 +704,7 @@ def fit(model: Model, two_theta, intensity, free: dict, lo=None, hi=None, method
         log.append(f"weighting: {WEIGHTS.get(weight, weight)}"
                    + (f" (× {factor:g} for 2θ = {start:g} … {edge:g}°)" if weight == "low" else "")
                    + "; χ² is the weighted value")
-    return FitResult(names, vals, errs, float(np.mean(r.fun ** 2)), int(r.fun.size), method, log)
+    return FitResult(names, vals, errs, float(np.mean(r.fun ** 2)), int(r.fun.size), method, log, at_bound)
 
 
 TOTAL_D = "total d"          # sum of the film thicknesses in the result of robust_errors

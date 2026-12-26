@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, Qt, QThread, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton,
@@ -42,6 +42,7 @@ class FrameModel(QAbstractTableModel):
 
     def __init__(self, df=None):
         super().__init__()
+        self.flags: dict = {}            # measurement id -> warnings
         self._set(df if df is not None else pd.DataFrame())
 
     def _set(self, df):
@@ -49,6 +50,11 @@ class FrameModel(QAbstractTableModel):
         # groups) every time – 120 000 cells took 30 s in resizeColumnsToContents
         self.df = df
         self._vals = df.to_numpy(dtype=object)
+        key = "ids" if "ids" in df.columns else "id" if "id" in df.columns else None
+        # warnings of each row (see evalprog.db.quality), from the measurements it consists of
+        self._warn = [list(dict.fromkeys(w for i in (v if isinstance(v, (list, tuple)) else [v])
+                                         for w in self.flags.get(i, []))) for v in df[key]] \
+            if key and self.flags else []
 
     def set_frame(self, df):
         self.beginResetModel()
@@ -65,6 +71,14 @@ class FrameModel(QAbstractTableModel):
         if not index.isValid():
             return None
         v = self._vals[index.row(), index.column()]
+        warn = self._warn[index.row()] if self._warn else []
+        if warn and self.df.columns[index.column()] == "sample":
+            if role == Qt.DisplayRole:
+                return f"⚠ {v}"
+            if role == Qt.ForegroundRole:
+                return QColor("#b35c00")
+            if role == Qt.ToolTipRole:
+                return "Check this evaluation:\n• " + "\n• ".join(warn)
         if role == Qt.DisplayRole:
             if v is None or (isinstance(v, float) and np.isnan(v)):
                 return ""
@@ -689,6 +703,11 @@ class DatabaseTab(QWidget):
             db = current_db()
             self.full = db.table(all_samples=True)     # lab-book samples without measurements too
             self._add_precursor_status(db)
+            try:
+                from evalprog.db.quality import flagged
+                self.model.flags = flagged(db)
+            except Exception:
+                self.model.flags = {}
             where = getattr(db, "shared_path", None) or db.path
             self.lbl_db.setText(f"{where}<br>{db_status(db)}<br>{len(db.sample_names())} samples, "
                                 f"{int(self.full['id'].notna().sum())} measurements")

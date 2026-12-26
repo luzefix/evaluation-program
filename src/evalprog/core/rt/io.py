@@ -108,7 +108,10 @@ def read_qd_dat(path) -> RTData:
         vals = df[c].to_numpy(float)
         if np.isfinite(vals).sum() < 3:
             continue
-        if "resistivity" in lc:
+        written = re.search(r"\(([^()]*)\)\s*$", lc)
+        if "resistivity" in lc and written and written.group(1).strip() in ("ohm", "ohms"):
+            chans.append(Channel(c, vals, "Ohm", "R"))      # units set to Ohm in MultiVu: a resistance
+        elif "resistivity" in lc:
             unit = "Ohm cm" if "cm" in lc else "Ohm m"
             chans.append(Channel(c, vals, unit, "rho"))
         else:
@@ -124,7 +127,22 @@ def read_qd_dat(path) -> RTData:
     return RTData(path=path, temperature=df[tcol].to_numpy(float), channels=chans,
                   time=df[time_col].to_numpy(float) if time_col else None,
                   field_oe=df[fcol].to_numpy(float) if fcol else None,
-                  source=src, meta={"header": header}, table=df)
+                  source=src, meta={"header": header, "default_geometry": _default_geometry(header, chans)},
+                  table=df)
+
+
+def _default_geometry(header: str, chans) -> list:
+    """Names of the resistivity columns whose cross section and length were left at 1 in MultiVu:
+    the values are the resistance times a constant, not the resistivity of the sample."""
+    size = {(int(n), what.lower()): float(v) for v, n, what in
+            re.findall(rf"INFO,\s*({_NUM})\s*,\s*Sample(\d) (Cross Section|Length)", header)}
+    out = []
+    for c in chans:
+        m = re.search(r"bridge (\d)", c.name, re.I)
+        if c.kind == "rho" and m and size.get((int(m.group(1)), "cross section")) == 1 \
+                and size.get((int(m.group(1)), "length")) == 1:
+            out.append(c.name)
+    return out
 
 
 # --------------------------------------------------------------------------

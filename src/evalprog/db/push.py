@@ -33,6 +33,7 @@ import json
 import os
 import re
 import shutil
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -334,6 +335,35 @@ def _result_items(t: Transport, base: str, mdir: str, m: Measurement, series: st
         out.append(Item("curves", f"{folder}/{name(suffix, v)}",
                         data=df.to_csv(index=False, lineterminator="\n").encode("utf-8-sig"), label=what))
     return out
+
+
+_RAW_LOCK = threading.Lock()           # several tabs may save at the same time (one manifest per sample)
+
+
+def copy_raw(t: Transport, sample: str, technique: str, raw_path, series: str | None = None):
+    """Copy one raw file to ``<series>/<sample>/<method>/raw/``, the place :func:`push_sample` uses.
+    Returns its path / address there, None if the file already lies below the target. Never
+    overwrites the file of another source, and an unchanged file is not copied again."""
+    from evalprog.core.harmonics import real_path
+    src = real_path(raw_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"{src} not found")
+    if _below(src, t.local_root()):
+        return None
+    base = f"{ar.series_of(sample, series)}/{ar.safe(sample)}"
+    with _RAW_LOCK:
+        old = t.read(f"{base}/{MANIFEST}")
+        try:
+            manifest = json.loads((old or b"{}").decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            manifest = {}
+        it = Item("raw data", _Names(t, base, manifest).get(f"{ar.method_dir(technique)}/raw", src.name, str(src)), src)
+        if not _same(t, it):
+            t.copy(it.rel, src)
+        if manifest.get(it.rel) != str(src):
+            manifest[it.rel] = str(src)
+            t.write(f"{base}/{MANIFEST}", json.dumps(manifest, indent=1, ensure_ascii=False).encode("utf-8"))
+    return t.describe(it.rel)
 
 
 # --------------------------------------------------------------------- run

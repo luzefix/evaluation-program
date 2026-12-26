@@ -217,8 +217,11 @@ class InductionPanel(QWidget):
         try:
             res = self._res()
             ref = self._ref()
-            if res is None or ref is None:
-                raise ValueError("Choose a sweep and a reference field range (lo ≠ hi).")
+            if res is None:
+                raise ValueError("No sweep is chosen: evaluate the files first (Run) and pick one under 'Sweep'.")
+            if ref is None:
+                raise ValueError("The reference field range is empty: both limits are "
+                                 f"{self.sp_ref_lo.value():g} T. Enter two different fields.")
             z = ind.raw_impedance(res, self.sp_f.value() or None)
             B = z["B"] / hh.OE_PER_T
             m = (B >= min(ref)) & (B <= max(ref)) & np.isfinite(z["X"]) & np.isfinite(z["Y"])

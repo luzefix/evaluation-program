@@ -271,6 +271,18 @@ def rrr(T, R, t_high=300.0, t_low=None, window=5.0):
     return float(R[hi].mean() / r_lo) if r_lo != 0 else float("nan")
 
 
+def rrr_normal(T, R, sc: SCResult, t_high=300.0, window=5.0):
+    """(RRR, T_low) of a superconductor: R(t_high) / R just above the transition, where the
+    normal-state line of :func:`superconducting_transition` starts. Without a transition in the
+    data the lowest temperature is used (T_low = None)."""
+    lo = float(sc.normal_range[0])
+    if not np.isfinite(sc.t_mid) or not np.isfinite(lo):
+        return rrr(T, R, t_high, window=window), None
+    if lo + window > t_high - window / 2:            # no normal state below t_high
+        return float("nan"), None
+    return rrr(T, R, t_high, t_low=lo + window / 2, window=window), lo + window / 2
+
+
 def activation_energy(T, R, t_range):
     """Arrhenius fit ln R = ln R0 + Ea / (kB T) in ``t_range``. Returns Ea (meV), R0."""
     T = np.asarray(T, float)
