@@ -283,6 +283,7 @@ DE = {
     '{} samples ({} of {} measurements) — result columns show the latest saved value, double-click a row for its measurements': '{} Proben ({} von {} Messungen) — Ergebnisspalten zeigen den zuletzt gespeicherten Wert, Doppelklick auf eine Zeile zeigt ihre Messungen',
     '{} of {} measurements — click a header to sort, double-click a row to open it{}': '{} von {} Messungen — Klick auf den Kopf sortiert, Doppelklick auf eine Zeile öffnet sie{}',
     'Open measurement': 'Messung öffnen',
+    "❗ Raw data not backed up: the file is not on the chair drive (it is copied there by 'Save to database').": '❗ Rohdaten nicht gesichert: Die Datei liegt nicht auf dem Lehrstuhllaufwerk (kopiert wird sie beim „In Datenbank speichern“).',
     'Raw file not found: opened the copy on the chair drive ({}).': 'Rohdatei nicht gefunden: Kopie vom Lehrstuhllaufwerk geöffnet ({}).',
     "Opened to look at: nothing written to output/. 'Start evaluation' writes the files.": 'Nur zum Ansehen geöffnet: nichts nach output/ geschrieben. „Auswertung starten“ schreibt die Dateien.',
     'Overlay': 'Überlagern',

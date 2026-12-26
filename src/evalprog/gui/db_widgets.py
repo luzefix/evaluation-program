@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
+from PySide6.QtWidgets import (QLabel, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QWidget)
 
 from evalprog.core.export import save_canvas
@@ -61,6 +61,14 @@ def original_raw(raw_path):
         return orig
     o = Path(orig)
     return str(o.parent / Path(str(raw_path)).name.replace(copy.stem, o.stem, 1))
+
+
+NOT_BACKED_UP = "❗ not backed up"
+
+
+def chair_root():
+    """Archive folder on the chair drive, without asking for one."""
+    return archive_root(None, ask=False)
 
 
 def raw_to_open(row: dict) -> str | None:
@@ -578,6 +586,10 @@ class SaveToDB:
         self.chk_raw.setChecked(str(settings().value("archive_copy_raw", "true")).lower() == "true")
         self.chk_raw.toggled.connect(lambda v: settings().setValue("archive_copy_raw", "true" if v else "false"))
         self._raw_queue: list = []
+        self.lbl_raw = QLabel()             # ❗ raw file only here (USB stick, local disk)
+        self.lbl_raw.setWordWrap(True)
+        self.lbl_raw.setStyleSheet("color: #c62828; font-weight: 600;")
+        self.lbl_raw.setVisible(False)
         self.btn_elab = QPushButton("Append plot to elabFTW entry …")
         self.btn_elab.setToolTip("Adds one row (figure, key measurement parameters, main results, data path) "
                                  "to the 'Messtag' block of an elabFTW entry, same layout for every tab "
@@ -615,7 +627,7 @@ class SaveToDB:
                                                self.chk_auto, self.chk_replace, self.chk_raw, self.btn,
                                                self.btn_arch,
                                                self.chk_loc, self.btn_elab, self.btn_go_db, self.btn_go_lab,
-                                               self.badge, self.lbl, self.lbl_key])
+                                               self.badge, self.lbl, self.lbl_key, self.lbl_raw])
         self.ed_sample.textChanged.connect(lambda *_: self._set_badge())
         self._set_badge()
         BUS.changed.connect(self._refresh_completer)
@@ -752,7 +764,7 @@ class SaveToDB:
         self.group = bar
 
         # fold: collapsed = one row with the sample, the saved / not-saved badge and the save button
-        keep = {self.btn, self.badge, self.ed_sample, self.lbl_key}
+        keep = {self.btn, self.badge, self.ed_sample, self.lbl_key, self.lbl_raw}
         keep_labels = {w for w in bar.findChildren(QLabel) if w.text() == fields[0][0]} if fields else set()
         hide_when_folded = [w for w in bar.findChildren(QWidget, options=Qt.FindDirectChildrenOnly)
                             if w not in keep and w not in keep_labels]
@@ -780,6 +792,26 @@ class SaveToDB:
         c = QCompleter(names, self.ed_sample)
         c.setCaseSensitivity(Qt.CaseInsensitive)
         self.ed_sample.setCompleter(c)
+
+    def _mark_raw(self):
+        """❗ under the save bar while the raw file of the highlighted measurement is not on the
+        chair drive."""
+        from evalprog.core.harmonics import real_path
+        from evalprog.db import push
+        state = None
+        try:
+            if self._source:
+                raw = real_path(original_raw(self._source))
+                name = self.sample()
+                series = (current_db().get_sample(name) or {}).get("series") if name else None
+                # opened from the chair-drive copy: the loaded file itself is the safe one
+                state = push.backed_up(chair_root(), name or "?", self._source, (), series) or \
+                    push.backed_up(chair_root(), name or "?", raw, (), series)
+        except Exception:  # noqa: BLE001 - only a hint
+            state = None
+        self.lbl_raw.setText("❗ Raw data not backed up: the file is not on the chair drive (it is copied "
+                             "there by 'Save to database').")
+        self.lbl_raw.setVisible(state is False)
 
     def _on_name(self):
         name = self.sample()
@@ -853,6 +885,7 @@ class SaveToDB:
         self.ed_sample.setText(name or "")
         self.ed_sample.blockSignals(False)
         self._on_name()
+        self._mark_raw()
         self.lbl.setText("")
         self._state = ""
         self._ctl_timer.start()        # saved evaluation of this file?
@@ -1256,6 +1289,7 @@ class SaveToDB:
                 self.lbl.setText(self.lbl.text() + "<br><b>Raw file not copied</b> to the chair drive: " + "; ".join(bad))
             elif any(p for _m, _r, p, _e in out):
                 self.lbl.setText(self.lbl.text() + " Raw file copied to the chair drive.")
+            self._mark_raw()
             QTimer.singleShot(0, self._next_raw)
 
         run_async(self.parent, copy_raw_files, done, busy_cursor=False)

@@ -52,9 +52,9 @@ def per_sample(df: pd.DataFrame) -> pd.DataFrame:
 def default_columns(df: pd.DataFrame, attrs: dict, sample_view: bool, details: bool, all_syn: bool) -> list:
     """Visible columns in display order: sample info, key synthesis parameters, main
     results, then (on request) details, remaining synthesis parameters and file info."""
-    head = (["sample", "material", "substrate", "orientation", "thickness_nm", "space_group", MISMATCH_COLUMN,
+    head = (["sample", "backup", "material", "substrate", "orientation", "thickness_nm", "space_group", MISMATCH_COLUMN,
              "techniques", "measurements"] if sample_view else
-            ["sample", "technique", "date", "material", "substrate", "orientation", "thickness_nm", "space_group",
+            ["sample", "technique", "date", "backup", "material", "substrate", "orientation", "thickness_nm", "space_group",
              MISMATCH_COLUMN])
     cols_ = head + attrs.get("syn_key", []) + attrs.get("main", [])
     if details:
@@ -68,7 +68,7 @@ def default_columns(df: pd.DataFrame, attrs: dict, sample_view: bool, details: b
     return [c for c in dict.fromkeys(cols_) if c in df.columns]
 
 
-SAMPLE_INFO = ["sample", "technique", "sample_type", "material", "substrate", "orientation", "thickness_nm",
+SAMPLE_INFO = ["sample", "backup", "technique", "sample_type", "material", "substrate", "orientation", "thickness_nm",
                "series", "techniques", "measurements"]
 FILE_INFO = ["date", "label", "measured_at", "saved_at", "raw_path", "files"]
 

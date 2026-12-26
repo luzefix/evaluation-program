@@ -375,7 +375,26 @@ def copy_raw(t: Transport, sample: str, technique: str, raw_path, series: str | 
     return t.describe(it.rel)
 
 
-def find_copy(root, sample: str, raw_path, recorded=(), series: str | None = None) -> Path | None:
+def _on_share(path, root) -> bool:
+    """``path`` lies on the network share of ``root`` (or below ``root``, if that is a local folder)."""
+    r = ar.unc_path(root).replace("/", "\\")
+    if not r.startswith("\\\\"):
+        return _below(Path(str(path)), Path(root))
+    share = r.lower().split("\\")[:4]                      # '', '', server, share
+    return ar.unc_path(path).replace("/", "\\").lower().split("\\")[:4] == share
+
+
+def backed_up(root, sample: str, raw_path, recorded=(), series: str | None = None,
+              manifests: dict | None = None) -> bool | None:
+    """Is the raw file safe: already on the chair drive, or copied there? None if that cannot be
+    told (no chair drive configured or not reachable)."""
+    if not raw_path or not root or not Path(root).is_dir():
+        return None
+    return _on_share(raw_path, root) or find_copy(root, sample, raw_path, recorded, series, manifests) is not None
+
+
+def find_copy(root, sample: str, raw_path, recorded=(), series: str | None = None,
+              manifests: dict | None = None) -> Path | None:
     """The copy of a raw file below ``root`` (chair drive), for when the original (e.g. on a USB
     stick) is not there: a path recorded with the measurement, else looked up in the manifest of
     the sample folder. None if there is none."""
@@ -389,11 +408,15 @@ def find_copy(root, sample: str, raw_path, recorded=(), series: str | None = Non
             return Path(r)
     if not root:
         return None
-    try:
-        manifest = json.loads((Path(root) / ar.series_of(sample, series) / ar.safe(sample) / MANIFEST)
-                              .read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    file = Path(root) / ar.series_of(sample, series) / ar.safe(sample) / MANIFEST
+    manifest = (manifests or {}).get(file)
+    if manifest is None:
+        try:
+            manifest = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = {}
+        if manifests is not None:              # several entries of one sample: read the file once
+            manifests[file] = manifest
     for w in wanted:
         for rel, src in manifest.items():
             if "/raw/" in rel and os.path.normcase(str(src)) == os.path.normcase(str(w)):

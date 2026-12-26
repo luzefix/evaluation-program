@@ -21,15 +21,33 @@ from evalprog.db.store import BASE_COLUMNS, SAMPLE_TYPES, TECHNIQUES, ConflictEr
 
 from . import column_picker
 from .common import _THREADS
-from .db_widgets import BUS, archive_root, current_db, db_status
+from .db_widgets import BUS, NOT_BACKED_UP, archive_root, chair_root, current_db, db_status
 from .widgets import PlotWidget, combo, fmt, group, hbox, info_label, scroll_panel, settings, show_error, spin
 
 PRECURSOR_COL = "precursors"
-MEASUREMENT_COLUMNS = {"id", "technique", "date", "label", "measured_at", "saved_at", "raw_path", "files"}
+MEASUREMENT_COLUMNS = {"id", "technique", "date", "backup", "label", "measured_at", "saved_at", "raw_path", "files"}
 OPS = ["=", "≠", "<", "≤", ">", "≥", "contains", "is set", "is empty"]
 NORMALISE = ["none", "max = 1", "min-max", "at x (value below)"]
 COLORS = ["tab:blue", "tab:red", "tab:green", "tab:purple", "tab:orange", "tab:brown", "tab:pink",
           "tab:gray", "tab:olive", "tab:cyan"]
+
+
+def _not_backed_up(db, full) -> set:
+    """Ids of measurements whose raw file is neither on the chair drive nor copied there."""
+    from evalprog.db import push
+    root, out, manifests = chair_root(), set(), {}
+    if not root or not len(full):
+        return out
+    recorded: dict = {}
+    for mid, path in db.con.execute("SELECT measurement_id, path FROM files WHERE role = 'raw data copy'"):
+        recorded.setdefault(mid, []).append(path)
+    series = {n: s for n, s in db.con.execute("SELECT name, series FROM samples")}
+    m = full[full["id"].notna()]
+    for mid, sample, raw in zip(m["id"], m["sample"], m["raw_path"]):
+        if isinstance(raw, str) and raw and push.backed_up(root, sample, raw, recorded.get(int(mid), ()),
+                                                           series.get(sample), manifests) is False:
+            out.add(mid)
+    return out
 
 
 def datetime_now() -> str:
@@ -726,6 +744,10 @@ class DatabaseTab(QWidget):
             self.full = db.table(all_samples=True)     # lab-book samples without measurements too
             self._add_precursor_status(db)
             try:
+                self.unsecured = _not_backed_up(db, self.full)
+            except Exception:          # noqa: BLE001 - only a hint
+                self.unsecured = set()
+            try:
                 from evalprog.db.quality import flagged
                 self.model.checks = flagged(db)
             except Exception:
@@ -837,6 +859,15 @@ class DatabaseTab(QWidget):
             measured = df["measured_at"].fillna("").astype(str).str[:10]
             saved = df["saved_at"].fillna("").astype(str).str[:10] + " (saved)"
             df = df.assign(date=measured.where(measured != "", saved))
+        # ❗ raw file only on a USB stick / local disk (None, not '': the column hides if all is safe)
+        bad = getattr(self, "unsecured", set())
+        if bad and self.per_sample_mode() and "ids" in df.columns:
+            def note(ids):
+                n = sum(i in bad for i in ids)
+                return f"❗ {n} of {len(ids)} not backed up" if n else None
+            df = df.assign(backup=df["ids"].map(note))
+        elif bad and not self.per_sample_mode() and "id" in df.columns:
+            df = df.assign(backup=[NOT_BACKED_UP if i in bad else None for i in df["id"]])
         return df
 
     def show_sample(self, name: str):
