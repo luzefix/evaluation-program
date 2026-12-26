@@ -385,12 +385,22 @@ def _on_share(path, root) -> bool:
 
 
 def backed_up(root, sample: str, raw_path, recorded=(), series: str | None = None,
-              manifests: dict | None = None) -> bool | None:
+              manifests: dict | None = None, checked: bool = False) -> bool | None:
     """Is the raw file safe: already on the chair drive, or copied there? None if that cannot be
-    told (no chair drive configured or not reachable)."""
-    if not raw_path or not root or not Path(root).is_dir():
+    told (no chair drive configured or not reachable). A copy made before the file changed (saved
+    while the measurement was still running) does not count. ``checked``: ``root`` is known to exist."""
+    if not raw_path or not root or not (checked or Path(root).is_dir()):
         return None
-    return _on_share(raw_path, root) or find_copy(root, sample, raw_path, recorded, series, manifests) is not None
+    if _on_share(raw_path, root):
+        return True
+    copy = find_copy(root, sample, raw_path, recorded, series, manifests)
+    if copy is None:
+        return False
+    from evalprog.core.harmonics import real_path
+    try:
+        return real_path(raw_path).stat().st_size == copy.stat().st_size
+    except OSError:                        # the original is gone: the copy is what there is
+        return True
 
 
 def find_copy(root, sample: str, raw_path, recorded=(), series: str | None = None,

@@ -397,8 +397,25 @@ class MainWindow(QMainWindow):
                                          "settings: saved by an older version).", 15000)
             return
         bad = apply_controls(tab, ctl)
+        self._restore_thickness(tab, rows)
         self.statusBar().showMessage(f"Opened with the settings saved on {when}"
                                      + (f" ({len(bad)} could not be set)" if bad else "") + ".", 15000)
+
+    def _restore_thickness(self, tab, rows):
+        """Every opened entry with the thickness it was evaluated with, for its own sample. If the sample
+        has another one now, that is shown and the warning of the entry stays."""
+        from evalprog.db import thickness as th
+        if not hasattr(tab, "thick"):
+            return
+        for r in rows:
+            try:
+                st = current_db().measurement(int(r["id"])).get("settings") or {}
+            except (KeyError, TypeError, ValueError):
+                continue
+            if st.get("geometry") == "as in the file":         # ρ was in the file, the field was not used
+                continue
+            src = str(st.get("thickness_source") or "")
+            tab.thick.use(r["sample"], th.used_nm(st), src if src.startswith(th.OWN) else "of the saved entry")
 
     def open_plan_files(self, paths, which, sample=""):
         """Data files of a plan task (Planer tab) into their analysis tab."""

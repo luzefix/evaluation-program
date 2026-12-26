@@ -66,6 +66,7 @@ class ThicknessField(QObject):
         self.tab, self.sp, self.f = tab, sp, nm_per_unit
         self.name, self.known = "", None
         self._own = {}                     # sample -> nm typed for this evaluation
+        self._src = {}                     # sample -> origin of that value if it was not typed
         self._cache = {}                   # other samples of the tab, read again when the sample changes
         self._busy = False
         self.chk = QCheckBox("other")
@@ -127,9 +128,26 @@ class ThicknessField(QObject):
         """For the settings of an evaluation: where its thickness comes from."""
         key = (sample or "").strip().lower() or self.name.lower()
         if key in self._own:
-            return f"{th.OWN}, typed for this evaluation"
+            return self._src.get(key) or f"{th.OWN}, typed for this evaluation"
         k = self.known if key == self.name.lower() else self._cached(sample)
         return k.source if k else ""
+
+    def use(self, sample: str, nm, source: str):
+        """Thickness of a saved entry or of a data file for ``sample`` (which need not be the one shown).
+        A value that differs from the sample's is kept, but not as chosen on purpose: the warning stays."""
+        key = (sample or "").strip().lower()
+        if not key or not nm or nm <= 0:
+            return
+        self._cache.pop(key, None)
+        known = self._lookup(sample)
+        if known is not None and not th.differs(nm, known.nm):
+            self._own.pop(key, None)
+            self._src.pop(key, None)
+        else:
+            self._own[key], self._src[key] = float(nm), source
+        if key == self.name.lower():
+            self.known = known
+            self._apply()
 
     # ---- field
     def _put(self, nm):
@@ -143,6 +161,7 @@ class ThicknessField(QObject):
         if self._busy:
             return
         nm = self.sp.value() * self.f
+        self._src.pop(self.name.lower(), None)
         if nm <= 0 or (self.known and abs(nm - self.known.nm) <= 1e-3 * self.known.nm + 0.5 * self.f * 10 ** -self.sp.decimals()):
             self._own.pop(self.name.lower(), None)
         else:
@@ -173,7 +192,11 @@ class ThicknessField(QObject):
         self._lock(self.known is not None and not own)
         self.sp.setStyleSheet("QDoubleSpinBox { color: #b35c00; font-weight: bold; }" if own and self.known else "")
         if own and self.known:
-            t = f"<span style='color:#b35c00'>other thickness, the sample has {self.known.text()}</span>"
+            src = self._src.get(self.name.lower(), "")
+            t = f"<span style='color:#b35c00'>other thickness{f' ({src})' if src and not src.startswith(th.OWN) else ''}, " \
+                f"the sample has {self.known.text()}</span>"
+        elif own and self._src.get(self.name.lower()):
+            t = f"{self._src[self.name.lower()]}; 'Sample …' keeps it for all tabs"
         elif own:
             t = "typed here only; 'Sample …' keeps it for all tabs"
         elif self.known:

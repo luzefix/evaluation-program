@@ -421,6 +421,8 @@ def apply_controls(tab, values: dict) -> list[str]:
     from .common import set_widget_value
     from .workflow import preset_widgets
     widgets = preset_widgets(tab)
+    if hasattr(tab, "thick"):              # belongs to the sample: ThicknessField.use()
+        values = {k: v for k, v in values.items() if widgets.get(k) is not tab.thick.sp}
     bad = []
     for k in sorted(values, key=lambda k: not k.startswith("cb_")):
         w = widgets.get(k)
@@ -800,7 +802,7 @@ class SaveToDB:
         from evalprog.db import push
         state = None
         try:
-            if self._source:
+            if self._source and not getattr(current_db(), "offline", False):     # drive gone: would block
                 raw = real_path(original_raw(self._source))
                 name = self.sample()
                 series = (current_db().get_sample(name) or {}).get("series") if name else None
@@ -1127,7 +1129,8 @@ class SaveToDB:
         text = "this evaluation is not in the database yet – press 'Save to database' to keep it."
         self.lbl.setText(self.lbl.text() + "<br>" + text if not note else "Exported; " + text)
 
-    def _save(self, silent=False, files=()):
+    def _save(self, silent=False, files=()) -> str | None:
+        """Saves the evaluation of the tab; returns why it was not saved, None if it was."""
         name = self.sample()
 
         def fail(msg, exc=None):
@@ -1137,6 +1140,7 @@ class SaveToDB:
                 show_error(self.parent, "Save to database", exc)
             else:
                 QMessageBox.information(self.parent, "Save to database", msg)
+            return msg
 
         if not name or not self._sample_ok(name):
             if silent:
@@ -1146,7 +1150,7 @@ class SaveToDB:
             r = ask_sample(self.parent, self.technique, self._source, name, self.cb_type.currentText())
             if r is None:
                 self._set_badge()
-                return
+                return "no sample chosen"
             self._apply_choice(*r)
             name = self.sample()
         try:
@@ -1165,7 +1169,7 @@ class SaveToDB:
                 return fail(f"{len(loose)} file(s) without a sample (e.g. {Path(loose[0]).name}).")
             if not self._ask_files(loose):
                 self._set_badge()
-                return
+                return "no sample chosen"
         # results that look wrong (bad fit, undefined error, ...) are not saved automatically
         warn = quality_warnings(ms, self.technique) + self._thickness_warnings(ms)
         if warn:
@@ -1178,7 +1182,7 @@ class SaveToDB:
                 "This evaluation looks unreliable:\n\n• " + "\n• ".join(warn) + "\n\nSave it anyway?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if ans != QMessageBox.Yes:
-                return
+                return "declined"
         try:
             db = current_db()
             per = {}

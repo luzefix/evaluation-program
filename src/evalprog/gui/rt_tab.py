@@ -235,7 +235,7 @@ class RTTab(QWidget):
                 except ValueError:
                     pass
             curves.append({"x": T[o], "y": y[o], "p": p, "parts": parts, "name": label, "der": der,
-                           "steps": self._data_steps(d, d.channels[ci], q, br)})
+                           "steps": self._data_steps(d, d.channels[ci], q, br, (di, ci))})
             first = first or d.path
             if right_sig:
                 cj = next((j for j, ch in enumerate(d.channels) if ch.name == right_sig), None)
@@ -805,14 +805,15 @@ class RTTab(QWidget):
         fd = (d.meta or {}).get("filter_delay")
         return [step("lock-in delay correction", settings=str(fd))] if fd else []
 
-    def _data_steps(self, d, ch, qty: int, branch: str) -> list:
+    def _data_steps(self, d, ch, qty: int, branch: str, key=None) -> list:
         """What :meth:`_curve` does to a channel for this quantity and branch."""
         out = self._delay_steps(d)
-        if ch.kind == "R" and ch.unit == "Ohm" and self.geometry().kind != "none":
+        g = self.geometry(key)
+        if ch.kind == "R" and ch.unit == "Ohm" and g.kind != "none":
             if qty == 1:
-                out.append(self._rho_step())
+                if g.thickness_nm > 0:             # as in convert(): without a thickness R stays R
+                    out.append(self._rho_step(key))
             elif qty == 2:
-                g = self.geometry()
                 out.append(step("sheet resistance", factor=g.sheet_factor()))
         if qty == 3:
             out.append(step("normalised", T_K=self.sp_rrr_hi.value()))
@@ -939,7 +940,7 @@ class RTTab(QWidget):
         if c is not None and c[0].size:
             qn = QUANTITIES[q].split(" (")[0] if ch.kind == "R" else ch.kind
             curves.append(Curve(f"evaluated {qn} {br} ({c[3]})", c[0], c[1], "T (K)", f"{qn} ({c[3]})",
-                                kind=f"{qn} ({c[3]})", params=par, steps=self._data_steps(d, ch, q, br)))
+                                kind=f"{qn} ({c[3]})", params=par, steps=self._data_steps(d, ch, q, br, (di, ci))))
         main = curves[-1]
         main.main = True
         fits = self.fit_panel.db_curves((di, ci))

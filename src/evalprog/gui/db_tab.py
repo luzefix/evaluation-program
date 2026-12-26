@@ -36,7 +36,7 @@ def _not_backed_up(db, full) -> set:
     """Ids of measurements whose raw file is neither on the chair drive nor copied there."""
     from evalprog.db import push
     root, out, manifests = chair_root(), set(), {}
-    if not root or not len(full):
+    if not root or not len(full) or getattr(db, "offline", False) or not Path(root).is_dir():
         return out
     recorded: dict = {}
     for mid, path in db.con.execute("SELECT measurement_id, path FROM files WHERE role = 'raw data copy'"):
@@ -45,7 +45,7 @@ def _not_backed_up(db, full) -> set:
     m = full[full["id"].notna()]
     for mid, sample, raw in zip(m["id"], m["sample"], m["raw_path"]):
         if isinstance(raw, str) and raw and push.backed_up(root, sample, raw, recorded.get(int(mid), ()),
-                                                           series.get(sample), manifests) is False:
+                                                           series.get(sample), manifests, checked=True) is False:
             out.add(mid)
     return out
 

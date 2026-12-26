@@ -24,7 +24,7 @@ from evalprog.db.evaluated import step
 from evalprog.db.store import Curve, Measurement, Result
 
 from .common import PlotFontsDialog, evaluated_comparison, form, legend_menu, pair
-from .db_widgets import SaveToDB, file_date
+from .db_widgets import SaveToDB, _fkey, file_date
 from . import analyzed as an
 from .hall_fit_panel import the_tuple
 from .induction_page import InductionPage
@@ -107,6 +107,7 @@ class HarmonicsTab(QWidget):
         self._last_cmp = None
         self.ask_zi_scan = True     # lock-in program files: quick scan dialog on adding (False: tests)
         self.zi_geo: dict[Path, dict] = {}              # lock-in program files: {serial: xx|xy|skip}
+        self.file_t: dict[str, float] = {}              # file -> thickness (nm) written in it
         self.orient: dict[Path, hh.Orientation] = {}    # crystal orientation per measurement file
         self._orient_dirty: set[str] = set()             # evaluated sweeps whose CSV needs the new orientation
         self._orient_timer = QTimer(self)
@@ -210,6 +211,7 @@ class HarmonicsTab(QWidget):
         self.db = SaveToDB("R(H)", self.db_record, self, figure=self._current_figure, title=self.series_title,
                            kind=self._export_kind, extra_techniques=("R(T)", "R(φ)"))
         self.db.sample_hooks.append(self.thick.set_sample)
+        self.db.sample_hooks.append(self._file_thickness)
         self.db.btn.setText("Save all evaluated curves to database")
 
         right = QSplitter(Qt.Vertical)
@@ -1290,13 +1292,21 @@ class HarmonicsTab(QWidget):
             dlg.remember()
             self.zi_geo[p] = dlg.geometry()
             dims = dlg.info.get("dims", {})       # sample size from the file's wiring record (only empty fields)
-            for sp_, k, f in ((self.sp_L, "length_um", 1.0), (self.sp_w, "width_um", 1.0),
-                              (self.sp_t, "thickness_nm", 1e-3)):
+            for sp_, k in ((self.sp_L, "length_um"), (self.sp_w, "width_um")):
                 if k in dims and sp_.value() == 0:
-                    sp_.setValue(dims[k] * f)
-                    self.log(f"  {k.split('_')[0]} = {dims[k] * f:g} µm taken from the file")
+                    sp_.setValue(dims[k])
+                    self.log(f"  {k.split('_')[0]} = {dims[k]:g} µm taken from the file")
+            if dims.get("thickness_nm"):          # used once the sample of the file is known
+                self.file_t[_fkey(p)] = dims["thickness_nm"]
             names = {v: n for n, v in CHOICES.items()}
             self.log(f"{p.name}: " + ", ".join(f"{k} → {names[v]}" for k, v in self.zi_geo[p].items()))
+
+    def _file_thickness(self, name, _info=None):
+        """Thickness written in the lock-in file, for a sample without a known one."""
+        t = self.file_t.get(_fkey(self.db._source)) if self.db._source else None
+        if t and name and self.thick.known is None and not self.thick.value_for(name):
+            self.thick.use(name, t, "from the measurement file")
+            self.log(f"  {name}: thickness = {t:g} nm taken from the file")
 
     def _drop_duplicate_files(self):
         """The lock-in program writes <name>.h5, a CSV copy <name>.csv and the averaged steps
@@ -1585,9 +1595,14 @@ class HarmonicsTab(QWidget):
             self.ind_page.show_method(self.hall_fit)
         return n
 
-    def on_run(self, *_, write=True):
-        """Evaluate the loaded files. ``write=False`` (opened from the database): only show the
-        result, no files are written into output/."""
+    def batch_evaluate(self):
+        """Batch evaluation (Evaluation menu): the loaded files that have no result yet."""
+        done = {hh.real_path(r.path) for d in (self.sweeps, self.rts, self.rphis) for r in d.values()}
+        self.on_run(only=[p for p in self.files if p not in done])
+
+    def on_run(self, *_, write=True, only=None):
+        """Evaluate the loaded files (or ``only`` these). ``write=False`` (opened from the database): only
+        show the result, no files are written into output/."""
         if not self.files:
             show_error(self, "No files", ValueError("Add measurement files first."))
             return
@@ -1608,7 +1623,7 @@ class HarmonicsTab(QWidget):
                  f"{'V' if s.mode == 'voltage' else 'ρ'}, {hh.METHODS[s.method]} ===")
         ok = 0
         try:
-            files = list(self.files)
+            files = list(self.files if only is None else only)
             for i, path in enumerate(files, 1):
                 if path not in self.files:          # removed while the evaluation runs
                     continue

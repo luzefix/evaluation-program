@@ -96,6 +96,8 @@ def apply_preset(tab, name: str) -> list[str]:
     if values is None:
         raise KeyError(name)
     widgets = preset_widgets(tab)
+    if hasattr(tab, "thick"):              # the thickness belongs to the sample, not to a preset
+        values = {k: v for k, v in values.items() if widgets.get(k) is not tab.thick.sp}
     bad = []
     for k in sorted(values, key=lambda k: not k.startswith("cb_")):
         w = widgets.get(k)
@@ -138,7 +140,10 @@ def evaluate_file(tab, load, path, preset=None):
         tab.batch_evaluate()
         wait_idle(tab)
     ms = tab.db.build()
-    return ms if isinstance(ms, list) else [ms]
+    ms = ms if isinstance(ms, list) else [ms]
+    from evalprog.core.harmonics import real_path
+    own = [m for m in ms if m.raw_path and real_path(m.raw_path) == Path(path)]     # tabs that keep all files
+    return own or ms
 
 
 def results_rows(path, ms_list) -> dict:
@@ -234,7 +239,10 @@ class BatchDialog(QDialog):
                     ms = evaluate_file(self.tab, self.load, p, preset)
                     self.rows.append(results_rows(p, ms))
                     if self.chk_db.isChecked():
-                        self.tab.db._save(silent=True)
+                        why = self.tab.db._save(silent=True)
+                        self.rows[-1]["database"] = f"not saved: {why}" if why else "saved"
+                        if why:
+                            failed.append(f"{Path(p).name}: not saved to the database: {why}")
                 except Exception as exc:   # keep going with the other files
                     errlog.log.warning("batch: %s failed", p, exc_info=True)
                     failed.append(f"{Path(p).name}: {exc}")
@@ -245,7 +253,7 @@ class BatchDialog(QDialog):
             self.progress.setFormat("done")
             self.b_run.setEnabled(True)
         if failed:
-            QMessageBox.warning(self, "Batch", f"{len(failed)} of {len(paths)} file(s) failed:\n" + "\n".join(failed))
+            QMessageBox.warning(self, "Batch", f"{len(failed)} of {len(paths)} file(s) not evaluated or not saved:\n" + "\n".join(failed))
 
     def _columns(self):
         cols = []
