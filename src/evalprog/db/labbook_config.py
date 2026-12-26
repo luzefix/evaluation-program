@@ -4,7 +4,7 @@ Edit this file to change which parameters and results appear in the lab book.
 Everything else (layout, order, number format) is the same for all tabs and lives
 in :mod:`evalprog.db.labbook` (layout as in ``LABBOOK_STYLE.md``).
 
-``SECTIONS``: fixed headings (h3) inside a "Messtag" block, see LABBOOK_STYLE.md 2.3.
+``SECTIONS``: fixed headings (h3) inside the section "Auswertung" (and the "Messtag" blocks), see LABBOOK_STYLE.md 2.3.
 Never rename a heading: the program finds existing sections by it.
 
 ``TECHNIQUES``: one entry per technique name used by the tabs (``Measurement.technique``):
@@ -35,6 +35,7 @@ SECTIONS = {
     "rphi": "R(φ)",
     "relax": "Relaxation",
     "rf_step": "R(f) Frequenzscan",
+    "fscan": "Frequenzscan (Sweeper)",        # written by the lock-in program
     "noise": "Rauschanalyse",
     "iv": "IV-Kennlinien",
     "noise_tc": "Rauschanalyse Zeitkonstante",
