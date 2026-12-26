@@ -5,9 +5,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from PySide6.QtWidgets import QDialog, QTextBrowser, QVBoxLayout
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QDialog, QTabWidget, QTextBrowser, QVBoxLayout
 
 import evalprog
+
+from .. import i18n
+from . import method_help
 
 # page title (sidebar / sub-tab) -> README heading
 SECTIONS = {
@@ -65,7 +69,16 @@ def show_help(window):
     tb = QTextBrowser()
     tb.setOpenExternalLinks(True)
     tb.setMarkdown(help_text(title))
-    v.addWidget(tb)
+    if title in method_help.PAGES:
+        # methods with equations first, the README section of the page behind it
+        tabs = QTabWidget()
+        eq = QTextBrowser()
+        method_help.set_help(eq, title, i18n.language(), dlg.palette().color(QPalette.Text).name())
+        tabs.addTab(eq, "Methods and equations")
+        tabs.addTab(tb, "Program help (English)")
+        v.addWidget(tabs)
+    else:
+        v.addWidget(tb)
     dlg.show()
     return dlg
 

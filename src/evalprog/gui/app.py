@@ -11,7 +11,7 @@ from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QInputDialog, QMainWindow, QMessageBox,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from evalprog import __version__, materials, profile, registry
+from evalprog import __version__, i18n, materials, profile, registry
 
 from evalprog.db import elab
 
@@ -461,6 +461,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("elabFTW: checking for new entries …")
         start_sync(self, on_done=lambda msg, ok: self.statusBar().showMessage(msg, 0 if not ok else 30000))
 
+    def set_language(self, lang: str):
+        i18n.set_saved_language(lang)
+        if lang != i18n.language():
+            QMessageBox.information(self, "Language / Sprache", "Restart the program to apply the language.")
+
     def _menus(self):
         m = self.menuBar().addMenu("&File")
         a = QAction("Setup (database, archive folder) …", self)
@@ -483,6 +488,14 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, k=key: theme.set_mode(k))
             group.addAction(a)
             tm.addAction(a)
+        lm = m.addMenu("Language / Sprache")
+        group = QActionGroup(self)
+        for key, name in i18n.LANGUAGES.items():
+            a = QAction(name, self, checkable=True)
+            a.setChecked(i18n.saved_language() == key)
+            a.triggered.connect(lambda _=False, k=key: self.set_language(k))
+            group.addAction(a)
+            lm.addAction(a)
         self._method_menu = self.menuBar().addMenu("M&ethods")
         self._method_menu.aboutToShow.connect(self._fill_method_menu)
         m = self.menuBar().addMenu("&Settings")
@@ -628,6 +641,7 @@ def run(argv=None) -> int:
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setApplicationName("Evaluation Program")
     app.setOrganizationName("EvaluationProgram")
+    i18n.install(i18n.saved_language())       # before any widget is built
     theme.apply(app, theme.saved_mode())
     from .db_location import first_start_check
     first_start_check()                       # shared (chair drive) or local database? asked once

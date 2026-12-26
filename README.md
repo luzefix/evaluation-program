@@ -80,7 +80,10 @@ macOS `EvaluationProgram.app`). Build on the operating system you want to run it
   cause; details go to the error log (*Help → Open error log*,
   `~/.evaluation_program/evalprog.log`). Freezes are in the performance log, crashes in
   `crash.log`.
-* **F1** shows the help section of the visible page.
+* **F1** shows the help section of the visible page. Pages with fits also have a tab
+  **Methods and equations** (German or English).
+* **View → Language / Sprache** switches the interface between English and German (after a
+  restart). New labels: add a line to `src/evalprog/i18n/de.py`.
 
 ## XRD
 
