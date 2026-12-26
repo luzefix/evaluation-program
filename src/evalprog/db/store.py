@@ -15,6 +15,7 @@ schema change. :meth:`Database.table` pivots everything into one flat
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 import re
@@ -293,6 +294,7 @@ class Database:
         self.readonly_reason = reason
         self.network = is_network_path(self.path)
         self.lock = WriteLock(self.path)
+        self._batch = False
         if self.readonly:
             self.con = sqlite3.connect(_ro_uri(self.path), uri=True)
         else:
@@ -426,7 +428,7 @@ class Database:
         have = self.sample_columns()
         cols.update({k: v for k, v in fields.items() if k in SAMPLE_FIELDS + ["elab_kind", "elab_id",
                                                                              "elab_modified"] and k in have})
-        with self.con:
+        with self._tx():
             cur = self.con.execute(
                 f"INSERT INTO samples ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                 list(cols.values()))
@@ -517,6 +519,23 @@ class Database:
             "SELECT p.key, p.value, p.unit, p.source FROM sample_params p JOIN samples s ON s.id = p.sample_id "
             "WHERE s.name = ? ORDER BY p.key", self.con, params=(sample,))
 
+    @contextlib.contextmanager
+    def batch(self):
+        """Several writes as one step (lock and commit once, all or nothing); matters on a network drive."""
+        if self.readonly or self._batch:
+            yield
+            return
+        with self.lock:
+            self._batch = True
+            try:
+                with self.con:
+                    yield
+            finally:
+                self._batch = False
+
+    def _tx(self):
+        return contextlib.nullcontext() if self._batch else self.con
+
     # --------------------------------------------------------- measurements
     @_writes
     def save_measurement(self, m: Measurement, replace: bool = False) -> int:
@@ -524,7 +543,7 @@ class Database:
         technique, raw file and label is overwritten (re-analysis of the same file)."""
         sid = self.ensure_sample(m.sample, m.sample_type)
         keep_files = []
-        with self.con:
+        with self._tx():
             if replace:
                 keep_files = self.con.execute(
                     "SELECT f.role, f.path FROM files f JOIN measurements m ON m.id = f.measurement_id "

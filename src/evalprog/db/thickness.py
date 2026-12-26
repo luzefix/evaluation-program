@@ -11,6 +11,8 @@ import math
 import re
 from dataclasses import dataclass
 
+from .quality import OUTDATED
+
 NOTE = "thickness source"          # sample parameter: what the value set for the sample is
 OWN = "other"                      # settings["thickness_source"] starts with it: another value on purpose
 TOLERANCE = 0.02                   # relative difference that counts as another thickness
@@ -188,6 +190,8 @@ def mismatches(db, sample: str | None = None) -> list[Mismatch]:
 
 def _power(key: str, unit: str | None) -> int:
     """How a result scales with t: 1, -1 or 0."""
+    if key.startswith(OUTDATED):            # made with another evaluation: the thickness is not known
+        return 0
     if key == "n" and "cm^-3" in (unit or ""):
         return -1
     return 1 if key == "R_H" or _RHO_UNIT.search(unit or "") else 0
@@ -212,7 +216,7 @@ def _new_settings(st: dict, f: float, old: float, new: Thickness, when: str) -> 
     if isinstance(st.get("_hall_fit"), list):             # start values: R0, then (A, Hc, w) of each channel
         fits = []
         for h in st["_hall_fit"]:
-            if h.get("quantity") == "rho":
+            if h.get("quantity") == "rho" and not h.get("outdated"):
                 h = dict(h, stages=[{**{a: b for a, b in s.items() if a != "errors"},
                                      "p": [p * f if i == 0 or i % 3 == 1 else p for i, p in enumerate(s["p"])]}
                                     for s in h.get("stages") or []])
@@ -259,7 +263,7 @@ def _rescale(db, todo):
                                    "AND label = ?", (v * f ** p, None if e is None else e * f ** p, m.id, key, label))
             for name, yl, data in db.con.execute(
                     "SELECT name, y_label, data FROM curves WHERE measurement_id = ?", (m.id,)).fetchall():
-                if _RHO_UNIT.search(yl or "") and not name.startswith("Phi"):      # Phi is an angle
+                if _RHO_UNIT.search(yl or "") and not name.startswith(("Phi", OUTDATED)):      # Phi is an angle
                     with np.load(io.BytesIO(data)) as z:
                         x, y = z["x"], z["y"]
                     db.con.execute("UPDATE curves SET data = ? WHERE measurement_id = ? AND name = ?",

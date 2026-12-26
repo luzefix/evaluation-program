@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QEventLoop, QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
@@ -1152,6 +1152,33 @@ def run_async(owner, fn, on_done, buttons=(), busy_cursor=True):
     return True
 
 
+def run_waiting(owner, fn):
+    """``fn()`` in a background thread, its result (or exception) here: for a step that the code after
+    it needs, such as reading an entry from elabFTW. The window is drawn and the other tabs work
+    meanwhile; ``owner`` is locked. ``fn`` must not touch widgets or the database of the window."""
+    from concurrent.futures import ThreadPoolExecutor
+    if QApplication.instance() is None:
+        return fn()
+    loop, was = QEventLoop(), owner.isEnabled()
+    timer = QTimer()
+    timer.setInterval(20)
+    QApplication.setOverrideCursor(Qt.BusyCursor)
+    owner.setEnabled(False)
+    pool = ThreadPoolExecutor(1, thread_name_prefix="waiting")
+    try:
+        job = pool.submit(fn)
+        timer.timeout.connect(lambda: job.done() and loop.quit())
+        timer.start()
+        if not job.done():
+            loop.exec()
+        return job.result()
+    finally:
+        timer.stop()
+        pool.shutdown(wait=False)
+        owner.setEnabled(was)
+        QApplication.restoreOverrideCursor()
+
+
 class LatestRunner(QObject):
     """Debounced background evaluation that always ends with the *newest* settings.
 
@@ -1234,5 +1261,6 @@ class LatestRunner(QObject):
         self._running = (thread, job, recv)
         job.done.connect(recv.receive, Qt.QueuedConnection)
         thread.started.connect(job.run)
+        _THREADS.add(thread)
         self.busy.emit(True)
         thread.start()

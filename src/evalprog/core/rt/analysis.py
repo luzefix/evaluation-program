@@ -32,7 +32,9 @@ def split_branches(T, y, time=None, min_points=10):
         return {}
     # smoothed direction of temperature change
     n = max(5, T.size // 200)
-    Ts = np.convolve(T, np.ones(n) / n, mode="same")
+    # divided by the number of points in the window: else the ends drop towards 0 and look like the
+    # other direction
+    Ts = np.convolve(T, np.ones(n), mode="same") / np.convolve(np.ones(T.size), np.ones(n), mode="same")
     dT = np.gradient(Ts)
     out = {}
     for name, m in (("cooling", dT < 0), ("warming", dT > 0)):

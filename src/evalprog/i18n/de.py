@@ -3448,4 +3448,13 @@ DE = {
     '<b>{} of {} matching samples have both values</b> ({} samples in the database)': '<b>{} von {} passenden Proben haben beide Werte</b> ({} Proben in der Datenbank)',
     "<span style='color:#555555'><b>● sample {}</b></span>": "<span style='color:#555555'><b>● Probe {}</b></span>",
     "<span style='color:#555555'><b>● sample {} (new)</b></span>": "<span style='color:#555555'><b>● Probe {} (neu)</b></span>",
+    "⚠ Outdated: the measurement was evaluated differently after this fit (thickness, geometry, field grid or normal Hall fit). The plot shows the old data; 'Fit next stage' starts again with the new ones.": '⚠ Veraltet: Die Messung wurde nach diesem Fit anders ausgewertet (Dicke, Geometrie, Feldraster oder Fit des normalen Hall-Effekts). Der Plot zeigt die alten Daten; „Nächste Stufe fitten“ beginnt mit den neuen.',
+    '⚠ Outdated, made with another geometry: {}': '⚠ Veraltet, mit anderer Geometrie gerechnet: {}',
+    'Outdated, made with an older evaluation: {}': 'Veraltet, mit einer älteren Auswertung gerechnet: {}',
+    'Archive it anyway?': 'Trotzdem archivieren?',
+    'Write it into the lab book anyway?': 'Trotzdem ins Labbook schreiben?',
+    'This evaluation looks unreliable:\n\n• {}\n\nArchive it anyway?': 'Diese Auswertung sieht unzuverlässig aus:\n\n• {}\n\nTrotzdem archivieren?',
+    'This evaluation looks unreliable:\n\n• {}\n\nWrite it into the lab book anyway?': 'Diese Auswertung sieht unzuverlässig aus:\n\n• {}\n\nTrotzdem ins Labbook schreiben?',
+    '{} sweep(s) have another phase already, also used by the Hall fit:\n\n{}\n\nReplace it by φ = {}°?': '{} Sweep(s) haben schon eine andere Phase, die auch der Hall-Fit benutzt:\n\n{}\n\nDurch φ = {}° ersetzen?',
+    'The entry is being changed by somebody else right now; nothing was written. Try again in a moment.': 'Der Eintrag wird gerade von jemand anderem geändert; es wurde nichts geschrieben. Bitte gleich noch einmal versuchen.',
 }

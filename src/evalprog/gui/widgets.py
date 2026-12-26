@@ -31,13 +31,31 @@ def settings() -> QSettings:
     return QSettings(*SETTINGS)
 
 
+class PlotCanvas(FigureCanvasQTAgg):
+    """Canvas that is only drawn while it can be seen: a change of a plot on another tab is drawn
+    when that tab is opened."""
+    _waiting = False
+
+    def draw_idle(self):
+        if self.isVisible():
+            super().draw_idle()
+        else:
+            self._waiting = True
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._waiting:
+            self._waiting = False
+            super().draw_idle()
+
+
 class PlotWidget(QWidget):
     """Matplotlib figure with the standard navigation toolbar (zoom, pan, save)."""
 
     def __init__(self, parent=None, figsize=(8, 6)):
         super().__init__(parent)
         self.figure = FontFigure(figsize=figsize, layout="constrained")
-        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas = PlotCanvas(self.figure)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.toolbar = NavigationToolbar2QT(self.canvas, self)
         from .plotnav import HINT, PlotNavigator

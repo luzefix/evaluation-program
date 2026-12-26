@@ -258,6 +258,8 @@ def plan(db: Database, sample: str, t: Transport, series: str | None = None,
     root = t.local_root()
     items: list[Item] = []
     links = []
+    walked: set = set()             # (method folder, output folder): many sweeps name the same one
+    pushed = {src: rel for rel, src in manifest.items()}      # keeps its place from earlier pushes
     mids = [r[0] for r in db.con.execute(
         "SELECT m.id FROM measurements m JOIN samples s ON s.id = m.sample_id WHERE s.name = ? "
         "ORDER BY m.saved_at", (sample,))]
@@ -286,12 +288,20 @@ def plan(db: Database, sample: str, t: Transport, series: str | None = None,
             if _below(src, root):
                 rep.skipped_in_target += 1
                 continue
+            if (mdir, str(src)) in walked:
+                continue
             if src.is_dir():
+                walked.add((mdir, str(src)))
+                # all evaluation folders are called 'output': the folder of the raw data tells them apart
+                dname = ar.safe(f"{src.parent.name}_{src.name}" if src.name == "output" and src.parent.name else src.name)
                 for f in sorted(src.rglob("*")):
                     if f.is_file():
                         sub = "/".join(f.relative_to(src).parent.parts)
-                        folder = f"{mdir}/evaluated/{ar.safe(src.name)}" + (f"/{sub}" if sub else "")
-                        items.append(Item("evaluated", names.get(folder, f.name, str(f)), f, label=what))
+                        folder = f"{mdir}/evaluated/{dname}" + (f"/{sub}" if sub else "")
+                        old = pushed.get(str(f), "")
+                        rel = old if old.startswith(f"{base}/{mdir}/evaluated/") else names.get(folder, f.name, str(f))
+                        names.taken[rel] = str(f)
+                        items.append(Item("evaluated", rel, f, label=what))
             elif src.is_file():
                 items.append(Item("evaluated", names.get(f"{mdir}/evaluated", src.name, str(src)), src,
                                   label=what))

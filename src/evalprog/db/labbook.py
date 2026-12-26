@@ -189,8 +189,8 @@ def new_ref(now: datetime | None = None) -> str:
 _DAY_RE = re.compile(r"(?<!\d)(20\d\d)[-_]?(\d\d)[-_]?(\d\d)(?!\d)")
 
 
-def day_of(ms, today: date | None = None) -> str:
-    """Day of the measurement: from the file name (JJJJMMTT_…), else ``measured_at``, else today."""
+def day_of(ms) -> str:
+    """Day of the measurement: from the file name (JJJJMMTT_…), else ``measured_at``, else ''."""
     for m in ms:
         for p in [m.raw_path] if getattr(m, "raw_path", None) else []:
             hit = _DAY_RE.search(Path(str(p)).name)
@@ -202,7 +202,7 @@ def day_of(ms, today: date | None = None) -> str:
     for m in ms:
         if getattr(m, "measured_at", None):
             return str(m.measured_at)[:10]
-    return (today or date.today()).isoformat()
+    return ""
 
 
 def _match(key: str, pattern: str) -> bool:
@@ -343,7 +343,7 @@ def build_row(technique: str, ms, title: str, note: str = "", user: str = "", da
     return Row(title=title, technique=technique, params=params_of(technique, tech_ms),
                results=results_of(technique, ms) if with_results else [], note=note, user=user,
                data=list(dict.fromkeys(str(d) for d in data if d)), figures=list(figures),
-               ref=ref or new_ref(when), when=when, day=day_of(ms, when.date()),
+               ref=ref or new_ref(when), when=when, day=day_of(ms),
                summary=summary_of(technique, tech_ms),
                key=key_lines(technique, tech_ms) if with_results else [],
                archive=list(dict.fromkeys(str(a) for a in archive if a)),
@@ -840,7 +840,7 @@ def _thin_heading(row: Row, label: str) -> str:
                                           or cfg.technique(row.technique)["section"] in ("afm", "ellipso"))
     show = cfg.technique(row.technique).get("heading")
     extra = "".join(f", {v} {u}".rstrip() for n, v, u in row.params if n == show)
-    return (row.day if named else f"{row.title}, {row.day}") + extra
+    return (row.day if named else ", ".join(x for x in (row.title, row.day) if x)) + extra
 
 
 def key_html(row: Row, label: str = "") -> str:
@@ -1018,6 +1018,15 @@ def ensure_summary_table(body: str, template_body: str | None) -> str:
     return body[:pos] + table + "\n<p> </p>\n" + body[pos:]
 
 
+def _other_value(old: str, new: str) -> bool:
+    """Do two cell texts give different values (more than 1 % and more than their errors)?"""
+    from .explore import parse_value
+    (a, ea), (b, eb) = parse_value(old), parse_value(new)
+    if a != a or b != b:
+        return False                     # text written by hand
+    return abs(a - b) > max(0.01 * abs(b), ea if ea == ea else 0.0, eb if eb == eb else 0.0)
+
+
 def fill_summary(body: str, summary: dict) -> tuple[str, list, list]:
     """Write results into the empty cells of the template's summary table
     ('Parameter | $d$ in nm | … | $RRR$'). Returns (body, filled, skipped) with column names."""
@@ -1050,7 +1059,11 @@ def fill_summary(body: str, summary: dict) -> tuple[str, list, list]:
                 skipped.append(f"{col} [{label}]" if label else col)
                 continue
             cells = _top_cells(body, *rows[0])
-            if j >= len(cells) or _text(body[cells[j][0]:cells[j][1]]):
+            old = _text(body[cells[j][0]:cells[j][1]]) if j < len(cells) else ""
+            if old and _other_value(old, text):
+                skipped.append(f"{col}: the entry has {old}, now {text}")
+                continue
+            if j >= len(cells) or old:
                 skipped.append(f"{col} [{label}]" if label else col)   # not empty: written by hand
                 continue
             if any(c[0] == cells[j][0] for c in edits):

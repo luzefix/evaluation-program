@@ -56,6 +56,7 @@ class PeakResult:
     fwhm_left: float | None = None
     fwhm_right: float | None = None
     area: float = float("nan")
+    fwhm_err: float = float("nan")
 
 
 @dataclass
@@ -207,12 +208,18 @@ def fit_peaks(x, y, centers=None, *, split=False, wavelength=CU_KA1, wavelength2
     results = []
     for k, (c, h, wl, wr, eta) in enumerate(peaks):
         fw = 0.5 * (wl + wr)
+        i = k * npp + 2                         # the fit has ln(FWHM)
+        try:
+            fw_err = float(np.sqrt(max(cov[i, i] * fw ** 2 if not split else 0.25 * (
+                cov[i, i] * wl ** 2 + cov[i + 1, i + 1] * wr ** 2 + 2 * cov[i, i + 1] * wl * wr), 0.0)))
+        except NameError:                       # no covariance
+            fw_err = float("nan")
         # area of a pseudo-Voigt with height h
         area = h * fw * (eta * np.pi / 2 + (1 - eta) * np.sqrt(np.pi / (4 * LN2)))
         results.append(PeakResult(center=float(c), center_err=float(perr[k * npp]), height=float(h),
                                   fwhm=float(fw), eta=float(eta),
                                   fwhm_left=float(wl) if split else None,
-                                  fwhm_right=float(wr) if split else None, area=float(area)))
+                                  fwhm_right=float(wr) if split else None, area=float(area), fwhm_err=fw_err))
     w2 = 1.0 / sig ** 2
     r_wp = float(np.sqrt(np.sum(w2 * (y - y_fit) ** 2) / np.sum(w2 * y ** 2)))
     ss_tot = float(np.sum((y - y.mean()) ** 2))

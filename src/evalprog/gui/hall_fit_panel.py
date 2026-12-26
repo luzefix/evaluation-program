@@ -18,11 +18,12 @@ from PySide6.QtWidgets import QCheckBox, QLineEdit, QMessageBox, QPushButton, QS
 from evalprog.core import hall_fit as hf
 from evalprog.core import harmonics as hh
 from evalprog.db.evaluated import step
+from evalprog.db.quality import OUTDATED
 from evalprog.db.store import Curve, Result
 
 from .common import run_async
 from .reim_plot import BRANCH_COLORS, plot_branches, reim_axes, reim_finish
-from .widgets import PlotWidget, ResultsTable, combo, hbox, ispin, show_error, spin
+from .widgets import PlotWidget, ResultsTable, combo, hbox, info_label, ispin, show_error, spin
 
 TABLE_COLS = ["stage", "n ch", "excluded [T]", "N", "RMS", "AIC", "BIC", "AICc", "cond", "warnings"]
 
@@ -131,7 +132,34 @@ class HallFitPanel(QWidget):
         v.addWidget(hbox("tight", self.sp_tight, "Bounds", self.ed_bounds, "Starts", self.sp_starts,
                          "Seed", self.sp_seed))
         v.addWidget(hbox(b_stage, b_seq, self.b_boot, b_reset, b_save, info))
+        self.lb_old = info_label("")
+        self.lb_old.setStyleSheet("color: #b35c00; font-weight: bold;")
+        self.lb_old.setVisible(False)
+        v.addWidget(self.lb_old)
         v.addWidget(split, 1)
+
+    # ------------------------------------------------------------ fits of older data
+    @staticmethod
+    def _outdated(res, key, run) -> bool:
+        """Was the measurement evaluated differently since these stages were fitted (thickness, geometry,
+        field grid, normal Hall fit)? The stages are kept, but marked everywhere."""
+        if not run or not run["stages"]:
+            return False
+        try:
+            H, y, unit = hf.branch_data(res, *key[1:])
+        except ValueError:                      # e.g. no normal Hall fit yet for the new evaluation
+            return True
+        return unit != run["unit"] or not (hh.same_data(H, run["H"]) and hh.same_data(y, run["y"]))
+
+    @staticmethod
+    def _name(key) -> str:
+        _path, col, branch, _q, nhe, phi = key
+        return f"Hall fit {hh.short_name(col)} {branch}" + (" noNHE" if nhe else "") + (f" phi{phi:g}" if phi else "")
+
+    def outdated_of(self, res) -> list:
+        """Names of the outdated Hall fits of a sweep."""
+        return [self._name(k) for k, run in self.runs.items()
+                if k[0] == str(res.path) and self._outdated(res, k, run)]
 
     # ------------------------------------------------------------ state
     def refresh(self):
@@ -160,7 +188,7 @@ class HallFitPanel(QWidget):
             self.cb_sig.blockSignals(False)
         key = self._key(res)
         run = self.runs.get(key)
-        if create and (run is None or (key[4] and not run["stages"])):     # the normal Hall fit may be a new one
+        if create and (run is None or not run["stages"]):     # no fit to keep: always the present evaluation
             H, y, unit = hf.branch_data(res, key[1], key[2], key[3], key[4], key[5])
             if res.geometry != "xy":
                 self.tab.log(f"Hall fit: note: {res.path.name} was evaluated with longitudinal geometry "
@@ -271,6 +299,11 @@ class HallFitPanel(QWidget):
         except ValueError as e:
             res, run = None, None
             self.tab.log(f"Hall fit: {e}")
+        old = run is not None and self._outdated(res, self._key(res), run)
+        self.lb_old.setText("⚠ Outdated: the measurement was evaluated differently after this fit (thickness, geometry, "
+                            "field grid or normal Hall fit). The plot shows the old data; 'Fit next stage' starts "
+                            "again with the new ones." if old else "")
+        self.lb_old.setVisible(old)
         if run is None:
             with hh.MPL_LOCK:
                 fig.clear()
@@ -286,10 +319,13 @@ class HallFitPanel(QWidget):
             title += f"  (φ = {self._phi():g}°)"
         if f is not None:
             title += f"   stage {run['stages'].index(f) + 1}: {f.n} ch, RMS {f.rms:.3g} {run['unit']}"
+        if old:
+            title = f"! OUTDATED !  {title}"
         with hh.MPL_LOCK:
             ax = hf.plot_fit(fig, run["H"], run["y"], f, run["unit"], title, run["stages"],
                              windows=windows)
-            self._add_other_branch(ax, res)
+            if not old:
+                self._add_other_branch(ax, res)
         self._span = None
         if self.btn_pick.isChecked():
             self._span = SpanSelector(ax, self._on_span, "horizontal", useblit=True, interactive=False,
@@ -331,6 +367,10 @@ class HallFitPanel(QWidget):
                 raise ValueError("Run the evaluation first and choose a sweep.")
             windows = hf.parse_windows(self.ed_win.text())
             bounds = hf.parse_bounds(self.ed_bounds.text())
+            if self._outdated(res, self._key(res), run):       # never continue stages of the old data
+                H, y, unit = hf.branch_data(res, *self._key(res)[1:])
+                run = self.runs[self._key(res)] = {"H": H, "y": y, "unit": unit, "stages": []}
+                self.tab.log(f"Hall fit {res.path.name}: outdated stages removed, fit starts with the new evaluation.")
         except ValueError as e:
             show_error(self, "Hall fit", e)
             return
@@ -376,6 +416,7 @@ class HallFitPanel(QWidget):
         self._fill_table()
         self.table.clearSelection()
         self.redraw()
+        self.tab.refresh_marks()
 
     def on_errors(self, wait=False):
         """Errors of the selected stage (default: the last one) from repeated fits, in the background."""
@@ -451,6 +492,7 @@ class HallFitPanel(QWidget):
             run["stages"].clear()
         self._fill_table()
         self.redraw()
+        self.tab.refresh_marks()
 
     def on_save(self):
         try:
@@ -460,7 +502,8 @@ class HallFitPanel(QWidget):
             sel = self.table.selected_row()
             paths = hf.export_fits(res, self.cb_sig.currentText(), self.cb_branch.currentText(), run["H"],
                                    run["y"], run["unit"], run["stages"], sel, self.tab.sp_dpi.value(),
-                                   nhe=self.cb_nhe.currentIndex() == 1, phi_deg=self._phi())
+                                   nhe=self.cb_nhe.currentIndex() == 1, phi_deg=self._phi(),
+                                   outdated=self._outdated(res, self._key(res), run))
         except (ValueError, OSError) as e:
             show_error(self, "Hall fit", e)
             return
@@ -476,7 +519,8 @@ class HallFitPanel(QWidget):
                 continue
             f = run["stages"][-1]
             u = run["unit"]
-            label = f"Hall fit {hh.short_name(col)} {branch}" + (" noNHE" if nhe else "") + (f" phi{phi:g}" if phi else "")
+            first = len(out)
+            label = self._name((path, col, branch, q, nhe, phi))
             units = [f"{u}/T"] + [x for _ in range(f.n) for x in (u, "T", "T")]
             for nm, v, e, un in zip(hf.param_names(f.n), f.p, f.best_err, units):
                 out.append(Result(nm, float(v), float(e) if np.isfinite(e) else None, un, label))
@@ -490,6 +534,9 @@ class HallFitPanel(QWidget):
             for k, v in hf.the_features(run["H"], run["y"], f).items():
                 e = f.boot.get(k) if f.boot is not None else None
                 out.append(Result(k, v, e[0] if e else None, units[k], label))
+            if self._outdated(res, (path, col, branch, q, nhe, phi), run):
+                for r in out[first:]:          # own keys: no table, plot or lab book takes them for valid values
+                    r.key = OUTDATED + r.key
         return out
 
     def db_curves(self, res) -> list:
@@ -500,8 +547,15 @@ class HallFitPanel(QWidget):
             if path != str(res.path) or not run["stages"]:
                 continue
             f, u, H, y = run["stages"][-1], run["unit"], run["H"], run["y"]
-            nm = f"Hall fit {hh.short_name(col)} {branch}" + (" noNHE" if nhe else "") + (f" phi{phi:g}" if phi else "")
+            nm = self._name((path, col, branch, q, nhe, phi))
             fit = hf.model(f.p, H, f.n)
+            if self._outdated(res, (path, col, branch, q, nhe, phi), run):      # shown, but never as THE or main curve
+                nm = OUTDATED + nm
+                old = [step("outdated", note="evaluated differently after this fit")]
+                out += [Curve(f"{nm} data", H, y, "µ0H (T)", f"ρxy antisym ({u})", single=True, steps=old),
+                        Curve(f"{nm} fit ({f.n} ch)", H, fit, "µ0H (T)", f"fit ({u})", single=True, fit_of=f"{nm} data"),
+                        Curve(f"{nm} residual", H, y - fit, "µ0H (T)", f"ρxy^unc ({u})", single=True, steps=old)]
+                continue
             how = self.tab._sweep_steps(res, "antisym")
             if u == "µΩ cm" and res.unit != u:          # the fit converts itself, the loop is in volt
                 how.insert(-1, step("resistivity", geometry=res.geometry, factor=res.rho_factor))
@@ -511,7 +565,7 @@ class HallFitPanel(QWidget):
                 how.append(self.tab._hall_step(res, col, phi))
             data = f"{nm} data"
             out.append(Curve(data, H, y, "µ0H (T)", f"ρxy antisym ({u})", single=True, kind="Hall signal",
-                             part=f"{hh.short_name(col)} {branch}", main=not out, steps=how))
+                             part=f"{hh.short_name(col)} {branch}", main=not any(c.main for c in out), steps=how))
             out.append(Curve(f"{nm} fit ({f.n} ch)", H, fit, "µ0H (T)", f"fit ({u})", single=True, fit_of=data))
             out.append(Curve(f"{nm} THE residual", H, y - fit, "µ0H (T)", f"ρxy^unc ({u})", single=True,
                              kind="THE residual", part=f"{hh.short_name(col)} {branch}",
@@ -526,7 +580,8 @@ class HallFitPanel(QWidget):
         for (path, col, branch, q, nhe, phi), run in self.runs.items():
             if path != str(res.path) or not run["stages"]:
                 continue
-            if abs(phi - float((res.hall_phi or {}).get(hh.pair_key(col), 0.0))) > 1e-6:
+            if abs(phi - float((res.hall_phi or {}).get(hh.pair_key(col), 0.0))) > 1e-6 or \
+                    self._outdated(res, (path, col, branch, q, nhe, phi), run):
                 continue
             f, H, y = run["stages"][-1], run["H"], run["y"]
             last[branch] = (H, y - hf.model(f.p, H, f.n), run["unit"])
@@ -540,7 +595,8 @@ class HallFitPanel(QWidget):
                 f = run["stages"][-1]
                 out.append(step("Hall fit", signal=hh.short_name(col), branch=branch, channels=f.n,
                                 stages=len(run["stages"]), excluded_T=hf.format_windows(f.exclude) or None,
-                                errors=f.boot.method() if f.boot is not None else None))
+                                errors=f.boot.method() if f.boot is not None else None,
+                                outdated=self._outdated(res, (path, col, branch, q, nhe, phi), run) or None))
         return out
 
     def state(self, res) -> list:
@@ -550,7 +606,9 @@ class HallFitPanel(QWidget):
             if path == str(res.path) and run["stages"]:
                 out.append({"signal": col, "branch": branch, "quantity": q, "nhe": nhe, "phi": phi,
                             "bounds": self.ed_bounds.text(),
-                            "stages": [hf.stage_state(f) for f in run["stages"]]})
+                            "stages": [hf.stage_state(f) for f in run["stages"]],
+                            **({"outdated": True} if self._outdated(res, (path, col, branch, q, nhe, phi), run)
+                               else {})})
         return out
 
     def restore(self, res, states: list) -> int:
@@ -558,6 +616,10 @@ class HallFitPanel(QWidget):
         Returns the number of rebuilt stages."""
         n = 0
         for st in states or []:
+            if st.get("outdated"):
+                self.tab.log(f"Hall fit: a fit of {res.path.name} was outdated when it was saved: not restored, "
+                             "fit again.")
+                continue
             try:
                 H, y, unit = hf.branch_data(res, st["signal"], st["branch"], st["quantity"], bool(st.get("nhe")),
                                             float(st.get("phi") or 0.0))

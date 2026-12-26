@@ -32,6 +32,12 @@ from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, 
                       open_files, scroll_panel, show_error, spin)
 
 
+def _strain_err(eps, lattice, err) -> float | None:
+    """Error (%) of a strain from the error of the measured lattice parameter (bulk value exact)."""
+    e = abs((1 + eps) * err / lattice) * 100 if lattice and err is not None else np.nan
+    return float(e) if np.isfinite(e) and e > 0 else None
+
+
 class RSMTab(QWidget):
     STATE = ("rsm", "path", "offset", "peaks", "roi")
 
@@ -611,8 +617,8 @@ class RSMTab(QWidget):
             res += [Result("Qx", pk.qx, pk.qx_err, "1/Å", lab), Result("Qz", pk.qz, pk.qz_err, "1/Å", lab),
                     Result("a_ip", st.a_inplane, st.a_inplane_err, "Å", lab),
                     Result("c", st.c_out, st.c_out_err, "Å", lab),
-                    Result("eps_xx", st.eps_xx * 100, None, "%", lab),
-                    Result("eps_zz", st.eps_zz * 100, None, "%", lab),
+                    Result("eps_xx", st.eps_xx * 100, _strain_err(st.eps_xx, st.a_inplane, st.a_inplane_err), "%", lab),
+                    Result("eps_zz", st.eps_zz * 100, _strain_err(st.eps_zz, st.c_out, st.c_out_err), "%", lab),
                     Result("relaxation", st.relaxation * 100, None, "%", lab),
                     Result("relaxation (Poisson)", st.relaxation_poisson * 100, None, "%", lab),
                     Result("a_relaxed", st.a_relaxed, None, "Å", lab),

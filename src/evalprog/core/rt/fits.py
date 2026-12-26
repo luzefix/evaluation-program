@@ -255,12 +255,17 @@ def fit_rt(T, y, model: str, t_min: float | None = None, t_max: float | None = N
         if sp.basis is not None:
             p, cov = _linear(sp.basis(Tf), yf)
         else:
-            p0 = sp.p0(Tf, yf)
+            # fitted with y scaled to about 1: the stop criteria of the solver are absolute, for
+            # small numbers (Ω cm, µΩ) it would end at the start values
+            s = float(np.max(np.abs(yf))) or 1.0
+            k = np.array([s if u.startswith("{u}") else 1.0 for u in sp.units])
+            p0 = sp.p0(Tf, yf / s)
             lb, ub = sp.bounds
             if np.ndim(lb):
                 p0 = list(np.clip(p0, np.asarray(lb) + 1e-12, np.asarray(ub) - 1e-12))
-            p, cov = curve_fit(sp.func, Tf, yf, p0=p0, bounds=sp.bounds, method="trf",
+            p, cov = curve_fit(sp.func, Tf, yf / s, p0=p0, bounds=sp.bounds, method="trf",
                                x_scale="jac", maxfev=1000)
+            p, cov = p * k, cov * np.outer(k, k)
         fit = sp.func(Tf, *p)
     resid = yf - fit
     rss = float(np.sum(resid ** 2))

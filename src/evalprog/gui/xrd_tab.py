@@ -31,6 +31,11 @@ from .xrd_fringe_panel import FringePanel
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, ispin,
                       open_files, scroll_panel, show_error, spin)
 
+def _pos(e) -> float | None:
+    """An error for the database: None if it is undefined."""
+    return float(e) if e is not None and np.isfinite(e) and e > 0 else None
+
+
 class _Progress(QObject):
     """Thread-safe progress text (the signal is delivered queued in the GUI thread)."""
     text = Signal(str)
@@ -481,7 +486,8 @@ class XRDTab(QWidget):
         raw = fp["raw_center"]
         tt = float(self.correction.apply(raw))
         peak = make_film_peak(fp["peak"].phase, fp["peak"].hkl, tt, fp["peak"].two_theta_err,
-                              fp["peak"].fwhm, self.scan.wavelength, fp["model"])
+                              fp["peak"].fwhm, self.scan.wavelength, fp["model"],
+                              shift_err=self.correction.shift_err(raw))
         return dict(fp, peak=peak)
 
     def _on_span(self, lo, hi):
@@ -525,7 +531,8 @@ class XRDTab(QWidget):
             raw = fr.main.center
             tt = float(self.correction.apply(raw))
             peak = make_film_peak(self.cb_phase.currentText().strip() or "film", hkl, tt, fr.main.center_err,
-                                  fr.main.fwhm, self.scan.wavelength, self.cb_fmodel.currentText())
+                                  fr.main.fwhm, self.scan.wavelength, self.cb_fmodel.currentText(),
+                                  shift_err=self.correction.shift_err(raw))
         except Exception as exc:
             show_error(self, "Film fit failed", exc)
             return
@@ -695,14 +702,15 @@ class XRDTab(QWidget):
             res.append(Result("c", cc, ce, "Å", phase))
             if phase in materials.film_names():
                 res.append(Result("eps_zz", out_of_plane_strain(cc, materials.get_film(phase).c) * 100,
-                                  None, "%", phase))
-            for p in pk:
+                                  _pos(ce / materials.get_film(phase).c * 100), "%", phase))
+            for fp in (fp for fp in self.film_peaks if fp["peak"].phase == phase):
+                p = fp["peak"]
                 lab = f"{phase} {p.hkl_label}"
                 res.append(Result("2theta", p.two_theta, p.two_theta_err, "deg", lab))
-                res.append(Result("FWHM", p.fwhm, None, "deg", lab))
+                res.append(Result("FWHM", p.fwhm, _pos(getattr(fp["fit"].main, "fwhm_err", np.nan)), "deg", lab))
         if self.sub_result is not None:
             for sp in self.sub_result.peaks:
-                res.append(Result("FWHM substrate", sp.fit.main.fwhm, None, "deg", sp.label))
+                res.append(Result("FWHM substrate", sp.fit.main.fwhm, _pos(sp.fit.main.fwhm_err), "deg", sp.label))
         res += self.fringes.db_results()
         settings = {"correction": c.describe(), "wavelength": self.scan.wavelength,
                     "substrate": self.cb_sub.currentText(), "orientation": self.cb_orient.currentText()}

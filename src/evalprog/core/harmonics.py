@@ -723,6 +723,12 @@ def split_loop(df: pd.DataFrame, field_step: float, min_points: int):
     if hi_after.size == 0:
         notes.append("Second sweep does not fully reach the start field.")
 
+    if hi_after.size == 0 and len(first) >= max(min_points, 5) and len(second) < min_points \
+            and B.min() < -tol and B.max() > tol:
+        # one ramp through zero (-Bmax -> +Bmax): R(B) and R(-B) both come from this ramp
+        ramp = df.iloc[i_start:].reset_index(drop=True)
+        return ramp, ramp.copy(), ["Only one field ramp: 'down' and 'up' are the same data. Sym/antisym are "
+                                   "taken from R(B) and R(-B) of this ramp; a hysteresis cannot be separated."]
     if len(first) < min_points or len(second) < min_points:
         raise ValueError(f"Sweeps too short ({len(first)} / {len(second)} points, minimum {min_points}).")
 
@@ -940,6 +946,13 @@ def phi_text(res: FileResult, col: str, rotate: bool = True):
 
 
 THE_COL = "THE (Hall fit residual)"   # comparison only; antisymmetric by construction, unit of the fit
+
+
+def same_data(a, b) -> bool:
+    """Do two evaluations give the same numbers (up to rounding)?"""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    return a.shape == b.shape and bool(np.allclose(a, b, rtol=0, atol=1e-9 * float(np.nanmax(np.abs(a), initial=0.0)),
+                                                   equal_nan=True))
 
 
 def get_curve(res: FileResult, col: str, comp: str, quantity: str, rotate: bool = True):

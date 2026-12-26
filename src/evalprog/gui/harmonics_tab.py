@@ -41,6 +41,10 @@ def _pick(mapping: dict, label: str, default: str) -> str:
 _form, _pair = form, pair
 
 
+def _err(e) -> float | None:
+    return float(e) if np.isfinite(e) and e > 0 else None
+
+
 def _standard_numbers(r, up, B, have: set) -> list:
     """Key numbers of a field sweep without any fit: MR = (R(B_max) − R(0)) / R(0) and R(0) of the
     first harmonic (longitudinal sweeps); Hall sweeps: slope of the antisymmetric part at
@@ -62,19 +66,24 @@ def _standard_numbers(r, up, B, have: set) -> list:
                 ok &= absb >= 0.5 * np.nanmax(absb)
                 if ok.sum() >= 5 and (B[ok] > 0).any() and (B[ok] < 0).any():
                     X = np.column_stack([B[ok], np.sign(B[ok])])
-                    slope = float(np.linalg.lstsq(X, y[ok], rcond=None)[0][0])
-                    out.append(Result("drhoxy/dB" if "cm" in str(r.unit) else "dRxy/dB", slope, None,
+                    slope, e = (float(x[0]) for x in hh.lstsq_errors(X, y[ok]))
+                    out.append(Result("drhoxy/dB" if "cm" in str(r.unit) else "dRxy/dB", slope, _err(e),
                                       f"{r.unit}/T", name))
         else:
             y = up[f"{col}_sym"].to_numpy(float)
             ok = np.isfinite(B) & np.isfinite(y)
             B_, y_ = absb[ok], y[ok]
             if B_.size >= 5:
-                r0 = float(np.mean(y_[B_ <= B_.min() + 1e-3 * max(B_.max(), 1e-9)]))
-                rmax = float(np.mean(y_[B_ >= 0.98 * B_.max()]))
-                out.append(Result("R(0)", r0, None, r.unit, name))
+                m0, m1 = B_ <= B_.min() + 1e-3 * max(B_.max(), 1e-9), B_ >= 0.98 * B_.max()
+                r0, rmax = float(np.mean(y_[m0])), float(np.mean(y_[m1]))
+                # scatter of the points around their neighbours (a smooth curve drops out)
+                half = y[ok][B[ok] >= 0]
+                noise = float(np.std(np.diff(half, 2)) / np.sqrt(6)) if half.size >= 8 else np.nan
+                e0, e1 = noise / np.sqrt(m0.sum()), noise / np.sqrt(m1.sum())
+                out.append(Result("R(0)", r0, _err(e0), r.unit, name))
                 if r0:
-                    out.append(Result("MR", (rmax - r0) / abs(r0) * 100.0, None, "%",
+                    out.append(Result("MR", (rmax - r0) / abs(r0) * 100.0,
+                                      _err(100.0 * np.hypot(e1, e0 * rmax / r0) / abs(r0)), "%",
                                       f"{name}, {B_.max():.3g} T"))
     except Exception:
         return []
@@ -1164,13 +1173,27 @@ class HarmonicsTab(QWidget):
             it = self.file_list.item(i)
             if it is None:
                 continue
-            sts = [self.records.status(self.key_of(r)) for r in self.sweeps_of_file(p)]
+            rs = self.sweeps_of_file(p)
+            sts = [self.records.status(self.key_of(r)) for r in rs]
+            old = [n for r in rs for n in self.outdated_fits(r)]
+            it.setText(f"⚠ {p.name}" if old else p.name)
+            it.setData(Qt.ForegroundRole, None)
+            it.setToolTip("")
+            if old:
+                it.setForeground(QBrush(QColor("#b36b00")))
+                it.setToolTip("Outdated, made with an older evaluation: " + ", ".join(dict.fromkeys(old)))
+                continue
             if sts and any("stale" in s.values() for s in sts):
                 it.setForeground(QBrush(QColor("#b36b00")))
                 it.setToolTip("A later step was made with a different phase.")
             elif sts and all(s["phase"] == "done" for s in sts):
                 it.setForeground(QBrush(QColor("#1f7a1f")))
                 it.setToolTip("Phase applied (analysed file exists).")
+
+    def outdated_fits(self, res) -> list:
+        """Names of the fits of a sweep that were made with an older evaluation of it. They are kept
+        and marked with ⚠; only the user fits again."""
+        return self.hall_fit.outdated_of(res) + self.mr_fit.outdated_of(res)
 
     def key_of(self, res) -> str:
         return str(res.path)
@@ -1195,8 +1218,7 @@ class HarmonicsTab(QWidget):
         path = str(res.path)
         for k in [k for k in self.hall_fit.runs if k[0] == path]:
             del self.hall_fit.runs[k]
-        for k in [k for k in self.mr_fit.runs if k[1] == path]:
-            del self.mr_fit.runs[k]
+        self.mr_fit.forget(path)
         self.log(f"{res.path.name}: " + (f"points above |µ0H| = {h_max_T:g} T left out." if h_max_T
                                          else "all field points used again."))
         self.hall_fit.on_phi(False)
@@ -1420,9 +1442,11 @@ class HarmonicsTab(QWidget):
             res += self.hall_fit.db_results(r) + self.mr_fit.db_results(r) + self.induction.db_results(r)
             for col in r.hall:
                 fit = hh.rotated_hall_fit(r, col)
+                rel = fit.get("slope_err", np.nan) / abs(fit["slope_V_per_Oe"] or np.nan)
                 for k, v in hh.hall_numbers(r, fit, hh.hall_thickness(r, t_um)).items():
                     key, unit = (k.split(" [", 1) + [""])[:2]
-                    res.append(Result(key, v, None, unit.rstrip("]"), hh.short_name(col)))
+                    e = None if isinstance(v, str) else _err(rel * abs(v))        # error of the slope only, t is exact
+                    res.append(Result(key, v, e, unit.rstrip("]"), hh.short_name(col)))
             up = r.loop[r.loop[hh.BRANCH] == "up"]
             B = up[hh.FIELD_COL].to_numpy(float) / hh.OE_PER_T
             res += _standard_numbers(r, up, B, {x.key for x in res})
@@ -1434,6 +1458,9 @@ class HarmonicsTab(QWidget):
             settings = {"unit": r.unit, "field_step_Oe": r.field_step,
                         "thickness_source": getattr(r, "t_source", "") or self.thick.source_for(self._sample_of(r.path))}
             settings.update({k: str(v) for k, v in (r.meta or {}).items()})
+            old = self.outdated_fits(r)
+            if old:
+                settings["outdated"] = old                # warning before saving, note in entry and lab book
             hall_state = self.hall_fit.state(r)
             if hall_state:
                 settings["_hall_fit"] = hall_state        # reopened by restore_saved()
@@ -1463,8 +1490,16 @@ class HarmonicsTab(QWidget):
             res = [Result("B", (rt.B_oe or 0) / hh.OE_PER_T, None, "T")]
             if rt.current_A:
                 res.append(Result("I", rt.current_A, None, "A"))
+            smp = self._sample_of(rt.path)
+            settings = {"geometry factor (ρ/R)": rt.rho_factor, "I_A": rt.current_A, "f_Hz": rt.f_Hz,
+                        "T_range_K": [round(float(np.nanmin(rt.T)), 1), round(float(np.nanmax(rt.T)), 1)]
+                        if np.size(rt.T) else None}
+            if self.thick.value_for(smp):
+                settings.update(thickness_nm=self.thick.value_for(smp), thickness_source=self.thick.source_for(smp))
+            settings = {k: v for k, v in settings.items() if v is not None}
+            settings.update({k: str(v) for k, v in (rt.meta or {}).items() if k not in settings})
             out.append(Measurement(sample="", technique="R(T)", raw_path=str(rt.path), label=rt.label,
-                                   measured_at=file_date(rt.path), results=res,
+                                   measured_at=file_date(rt.path), results=res, settings=settings,
                                    curves=[Curve("R (Ohm)", rt.T, rt.R, "T (K)", "R (Ω)", kind="R (Ω)", main=True,
                                                  params=par, steps=[step("lock-in delay correction", settings=str(fd))]
                                                  if fd else [])]))
@@ -1501,9 +1536,14 @@ class HarmonicsTab(QWidget):
         rows = sorted({self.file_list.row(it) for it in self.file_list.selectedItems()}, reverse=True)
         for r in rows:
             self.file_list.takeItem(r)
-            self.zi_geo.pop(self.files[r], None)
-            del self.files[r]
+            f = self.files.pop(r)
+            self.zi_geo.pop(f, None)
+            for d in (self.sweeps, self.rts, self.rphis):      # what was evaluated from this file
+                for k in [k for k, x in d.items() if f in (Path(x.path), hh.real_path(x.path))]:
+                    del d[k]
         self._refresh_orient()
+        if rows:
+            self.refresh_lists()
 
     def on_clear(self):
         self.zi_geo.clear()
@@ -1563,7 +1603,10 @@ class HarmonicsTab(QWidget):
                  f"{'V' if s.mode == 'voltage' else 'ρ'}, {hh.METHODS[s.method]} ===")
         ok = 0
         try:
-            for i, path in enumerate(self.files, 1):
+            files = list(self.files)
+            for i, path in enumerate(files, 1):
+                if path not in self.files:          # removed while the evaluation runs
+                    continue
                 self.progress.setValue(i - 1)
                 self.log(f"[{i}/{len(self.files)}] {path.name}")
                 try:

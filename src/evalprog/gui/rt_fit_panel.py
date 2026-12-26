@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QDialog, QLineEdit, QPushButton, QSpinBox, QVBoxLayout)
 
 from evalprog.core.rt import fits as rf
+from evalprog.db.quality import OUTDATED
 from evalprog.db.store import Curve, Result
 
 from .widgets import (PlotWidget, ResultsTable, combo, group, hbox, info_label, save_file, show_error,
@@ -157,7 +158,9 @@ class RTFitPanel:
             return
         r.meta = {"label": self.ed_label.text().strip(), "curve": label,
                   "branch": tab.cb_branch.currentText(), "quantity": tab.cb_qty.currentText(),
-                  "sample": tab.ed_name.text().strip()}
+                  "sample": tab.ed_name.text().strip(),
+                  "q": tab.cb_qty.currentIndex(),
+                  "scale": tab.y_scale(tuple(it.data(Qt.UserRole)), tab.cb_qty.currentIndex())}
         if not r.meta["label"]:
             nn = f" (n={r.n:g})" if m in rf.EXPONENT_MODELS else (f" (k={r.n})" if m in rf.ORDER_MODELS else "")
             r.meta["label"] = f"{rf.MODELS[m][1]}{nn} {r.t_min:.4g}–{r.t_max:.4g} K"
@@ -193,7 +196,7 @@ class RTFitPanel:
         for i, f in enumerate(self.fits):
             ps = "; ".join(f"{k} = {fmt_pm(v, e)} {u}".rstrip()
                            for k, v, e, u in zip(f.names, f.values, f.errors, f.units))
-            rows.append([i + 1, f.label, f.meta.get("curve", ""), f.meta.get("branch", ""),
+            rows.append([i + 1, ("⚠ " if self.is_outdated(f, self.keys[i]) else "") + f.label, f.meta.get("curve", ""), f.meta.get("branch", ""),
                          f.meta.get("quantity", ""), f"{f.t_min:.4g}–{f.t_max:.4g}", ps, f.r2, f.chi2_red,
                          f.n_points])
         self.table.blockSignals(True)
@@ -220,7 +223,8 @@ class RTFitPanel:
                 continue
             lw = 2.4 if i == sel else 1.6
             Tin = np.linspace(f.t_min, f.t_max, 300)
-            ax1.plot(Tin, f.evaluate(Tin), color=col, lw=lw, label=f"fit {i + 1}: {f.label}")
+            ax1.plot(Tin, f.evaluate(Tin), color=col, lw=lw,
+                     label=f"fit {i + 1}: {f.label}" + (" (outdated!)" if self.is_outdated(f, key) else ""))
             if self.chk_extra.isChecked():
                 for a, b in ((f.data_t_min, f.t_min), (f.t_max, f.data_t_max)):
                     if b > a:
@@ -293,9 +297,20 @@ class RTFitPanel:
     def fits_for(self, key):
         return [f for f, k in zip(self.fits, self.keys) if k == tuple(key)]
 
+    def is_outdated(self, f, key) -> bool:
+        """Fit to ρ or R_sheet made with another geometry than the present one."""
+        return self.tab.is_outdated(key, f.meta.get("q"), f.meta.get("scale"))
+
+    def outdated_of(self, key) -> list:
+        fits = self.fits_for(key)
+        if self.studio is not None and self.studio.active(key):
+            fits = fits + self.studio.series[:1]
+        return [f"fit {f.label}" for f in fits if self.is_outdated(f, key)]
+
     def db_results(self, key) -> list[Result]:
         out = []
         for f in self.fits_for(key):
+            first = len(out)
             for k, v, e, u in zip(f.names, f.values, f.errors, f.units):
                 out.append(Result(f"fit:{k}", v, e if np.isfinite(e) else None, u, f.label))
             out += [Result("fit:T_min", f.t_min, None, "K", f.label),
@@ -303,8 +318,15 @@ class RTFitPanel:
                     Result("fit:R2", f.r2, None, "", f.label),
                     Result("fit:model", f"{f.formula} [{f.meta.get('quantity', '')}, "
                                         f"{f.meta.get('branch', '')}]", None, "", f.label)]
+            if self.is_outdated(f, key):
+                for r in out[first:]:
+                    r.key = OUTDATED + r.key
         if self.studio is not None:
-            out += self.studio.db_results(key)
+            series = self.studio.db_results(key)
+            if series and self.is_outdated(self.studio.series[0], key):
+                for r in series:
+                    r.key = OUTDATED + r.key
+            out += series
         return out
 
     def db_curves(self, key) -> list[Curve]:
@@ -313,7 +335,7 @@ class RTFitPanel:
         if not fs:
             return extra
         T = rf.fit_grid(fs, 400)
-        return [Curve(f"fit {f.label}", T, f.evaluate(T), "T (K)", f"fit {f.label} ({f.y_unit})")
+        return [Curve((OUTDATED if self.is_outdated(f, key) else "") + f"fit {f.label}", T, f.evaluate(T), "T (K)", f"fit {f.label} ({f.y_unit})")
                 for f in fs] + extra
 
     def labbook_figure(self):

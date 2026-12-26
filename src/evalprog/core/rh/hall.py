@@ -21,6 +21,7 @@ def fit_normal_hall(res: FileResult, col: str, bmin_T: float, model: str) -> dic
         try:
             o = _fit_normal_hall(res, other, bmin_T, model)
             fit["partner_slope_V_per_Oe"], fit["partner_A_V"] = o["slope_V_per_Oe"], o["A_V"]
+            fit["partner_slope_err"] = o["slope_err"]
         except ValueError:          # partner without enough valid points: only φ = 0 is possible
             pass
     return fit
@@ -46,9 +47,21 @@ def rotated_hall_fit(res: FileResult, col: str, phi_deg: float | None = None) ->
         sgn = 1.0 if col == pair_cols(col)[0] else -1.0         # Re' = Re·c + Im·s, Im' = Im·c − Re·s
         for k in ("slope_V_per_Oe", "A_V"):
             fit[k] = float(fit[k] * c + sgn * fit[f"partner_{k}"] * s)
+        fit["slope_err"] = float(np.hypot(fit.get("slope_err", np.nan) * c, fit.get("partner_slope_err", np.nan) * s))
         fit.pop("rms_V", None)                                  # belongs to the unrotated signal
     fit["phi_deg"] = float(phi_deg)
     return {k: v for k, v in fit.items() if not k.startswith("partner_")}
+
+
+def lstsq_errors(X, y, copies: float = 1.0):
+    """(coefficients, standard errors) of y = X·p. ``copies``: how often every independent value is
+    in the data (antisymmetrised loops hold each one twice)."""
+    coef, *_ = np.linalg.lstsq(X, y, rcond=None)
+    dof = len(y) / copies - X.shape[1]
+    if dof <= 0:
+        return coef, np.full(X.shape[1], np.nan)
+    s2 = float(np.sum((y - X @ coef) ** 2)) / copies / dof
+    return coef, np.sqrt(np.clip(np.diag(np.linalg.pinv(X.T @ X)), 0, None) * copies * s2)
 
 
 def _fit_normal_hall(res: FileResult, col: str, bmin_T: float, model: str) -> dict:
@@ -67,10 +80,10 @@ def _fit_normal_hall(res: FileResult, col: str, bmin_T: float, model: str) -> di
         if m.sum() < 3:
             raise ValueError(f"Too few points with |B| ≥ {bmin_T:g} T for the fit.")
         X = B[m][:, None]
-    coef, *_ = np.linalg.lstsq(X, y[m], rcond=None)
+    coef, err = lstsq_errors(X, y[m], 2.0)
     resid = y[m] - X @ coef
     return {"slope_V_per_Oe": float(coef[0]), "A_V": float(coef[1]) if model == "sat" else 0.0,
-            "bmin_T": bmin_T, "model": model, "n_fit": int(m.sum()), "rms_V": float(np.sqrt(np.mean(resid ** 2)))}
+            "slope_err": float(err[0]), "bmin_T": bmin_T, "model": model, "n_fit": int(m.sum()), "rms_V": float(np.sqrt(np.mean(resid ** 2)))}
 
 
 def hall_numbers(res: FileResult, fit: dict, t_m) -> dict:

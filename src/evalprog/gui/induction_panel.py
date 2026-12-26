@@ -236,6 +236,13 @@ class InductionPanel(QWidget):
     def on_all(self):
         n = 0
         phi = self.phi()
+        other = [r for r in self.tab.sweeps.values() if abs(float(r.hall_phi.get("1st") or 0.0) - phi) > 1e-6
+                 and r.hall_phi.get("1st")]
+        if other and QMessageBox.question(
+                self, "Inductance", f"{len(other)} sweep(s) have another phase already, also used by the Hall fit:\n\n"
+                + "\n".join(f"{r.path.name}: φ = {r.hall_phi['1st']:.2f}°" for r in other[:8])
+                + ("\n…" if len(other) > 8 else "") + f"\n\nReplace it by φ = {phi:.2f}°?") != QMessageBox.Yes:
+            return
         for r in self.tab.sweeps.values():
             r.hall_phi["1st"] = phi              # one φ per sweep and harmonic: Hall fit and Inductance share it
             r.induction = self._settings()

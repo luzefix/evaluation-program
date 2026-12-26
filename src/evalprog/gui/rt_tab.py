@@ -13,6 +13,8 @@ from evalprog.core.rt import analysis as rta
 from evalprog.core.rt.io import load_rt
 
 from evalprog.db.evaluated import step
+from evalprog.db.quality import OUTDATED
+from evalprog.db.thickness import OWN
 from evalprog.db.store import Curve, Measurement, Result
 
 from evalprog.core.export import now, save_canvas, safe_name, write_frame, write_origin
@@ -35,6 +37,7 @@ class RTTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.datasets = []     # list of RTData
+        self._loading = False  # several files: analysed and drawn after the last one
         self.results = []      # summary rows
         self.marker = None
         self.ask_zi_setup = True    # lock-in program files: ask for demodulators / geometry (False: tests)
@@ -49,7 +52,7 @@ class RTTab(QWidget):
                                         "analysed and saved.")
         self.list = self.files.list
         self.list.itemChanged.connect(lambda *_: self.redraw())
-        self.list.currentItemChanged.connect(lambda *_: (self._follow_sample(), self.redraw()))
+        self.list.currentItemChanged.connect(lambda *_: (self._follow_sample(), self._loading or self.redraw()))
         lay.addWidget(self.files.group)
         self.chk_delay = QCheckBox("Correct filter delay (lock-in program, continuous ramps)")
         self.chk_delay.setChecked(True)
@@ -87,11 +90,14 @@ class RTTab(QWidget):
         self.btn_run = QPushButton("▶  Analyse highlighted curve")
         self.btn_run.clicked.connect(self.on_analyse)
         self.lbl_res = info_label("")
+        self.lbl_old = info_label("")
+        self.lbl_old.setStyleSheet("color: #b35c00; font-weight: bold;")
+        self.lbl_old.setVisible(False)
         lay.addWidget(group("3  Evaluation", [
             ("Type", self.cb_mode), ("Derivative window", self.sp_win),
             ("T range", hbox(self.sp_tmin, self.sp_tmax)),
             ("SC: onset / low / zero", hbox(self.sp_on, self.sp_low, self.sp_zero)),
-            ("RRR: T_high", self.sp_rrr_hi), self.btn_run, self.lbl_res,
+            ("RRR: T_high", self.sp_rrr_hi), self.btn_run, self.lbl_res, self.lbl_old,
             info_label("Click in the Preview plot to set a manual marker temperature.")]))
 
         self.btn_save_data = QPushButton("Save curve (.csv)")
@@ -194,7 +200,7 @@ class RTTab(QWidget):
         """Comparison: all marked channels, colour by field / current / index."""
         q, br = self.cb_cmp_qty.currentIndex(), self.cb_cmp_branch.currentText()
         win = self.sp_win.value()
-        curves, right, skipped, unit, first = [], [], [], "", None
+        curves, right, skipped, unit, first, units = [], [], [], "", None, []
         for di, ci in keys:
             d = self.datasets[di]
             c = self._curve(di, ci, br, q)
@@ -202,6 +208,7 @@ class RTTab(QWidget):
                 skipped.append(f"{Path(d.path).name} | {d.channels[ci].name}: no data in branch '{br}'")
                 continue
             T, y, label, unit = c
+            units.append(unit)
             o = np.argsort(T)
             B = self._field_T(d)
             I = d.current_A * 1e6 if getattr(d, "current_A", None) else None
@@ -232,7 +239,10 @@ class RTTab(QWidget):
         if not curves:
             raise nothing_left("None of the marked curves has data", skipped)
         qname = QUANTITIES[q].split(" (")[0]
-        spec = {"curves": curves, "xlabel": "T (K)", "ylabel": f"{qname} ({unit})", "skipped": skipped,
+        units = list(dict.fromkeys(units))
+        unit = " / ".join(units)
+        spec = {"notes": ["different units on one axis: " + unit] if len(units) > 1 else [],
+                "curves": curves, "xlabel": "T (K)", "ylabel": f"{qname} ({unit})", "skipped": skipped,
                 "param_units": {"B": "T", "I": "µA"}, "path": first,
                 "columns": ("Temperature", "K", qname, unit),
                 "deriv_label": f"d/dT ({unit}/K, ±{win:g} K)" if self.chk_cmp_der.isChecked() else None,
@@ -245,8 +255,21 @@ class RTTab(QWidget):
     def on_add(self):
         paths = open_files(self, "Open R(T) files", "Data (*.dat *.txt *.csv *.lvm *.h5);;All files (*)",
                            multi=True, key="rt_dir")
-        for p in paths:
-            self.add_file(p)
+        self.add_files(paths)
+
+    def add_files(self, paths):
+        """Loads several files; analysed and drawn once, after the last one."""
+        n = len(self.datasets)
+        self._loading = True
+        try:
+            for p in paths:
+                self.add_file(p)
+        finally:
+            self._loading = False
+        if len(self.datasets) > n:
+            self.redraw()
+            self._auto_analyse()
+            self._refresh_cmp()
 
     @staticmethod
     def _is_zi(path) -> bool:
@@ -284,10 +307,12 @@ class RTTab(QWidget):
         self.list.setCurrentRow(self.list.count() - len(d.channels) + first)
         self.db.set_source(path)
         self._log_channels(d, bad)
-        self._auto_analyse()
+        if not self._loading:
+            self._auto_analyse()
         self.log(f"Loaded {Path(path).name}: {d.source}, {len(d.channels)} channel(s), "
                  f"{np.nanmin(d.temperature):.2f}…{np.nanmax(d.temperature):.2f} K, {len(d.temperature)} points")
-        self._refresh_cmp()
+        if not self._loading:
+            self._refresh_cmp()
         self.redraw()
 
     # ---- several samples in one file (PPMS resistivity option: one sample per bridge)
@@ -393,6 +418,35 @@ class RTTab(QWidget):
                 unit = "norm."
         return y, unit
 
+    def y_scale(self, key, q: int):
+        """Factor R -> ρ (q = 1, in Ω m) or R_sheet (2) of a curve with the present geometry; None if the
+        quantity does not depend on it or cannot be calculated."""
+        g = self.geometry(key)
+        try:
+            return float(g.factor_ohm_m() if q == 1 else g.sheet_factor()) if q in (1, 2) else None
+        except (ValueError, ZeroDivisionError):
+            return None
+
+    def is_outdated(self, key, q: int, scale) -> bool:
+        """Was a value of quantity ``q`` made with another geometry (t, L, w, f) than the present one?"""
+        if scale is None:
+            return False
+        now = self.y_scale(key, q)
+        return now is None or abs(now - scale) > 1e-9 * abs(scale)
+
+    def outdated_of(self, key) -> list:
+        """ρ(300 K) and fits of a curve that belong to an older geometry: kept and marked, not redone."""
+        a = self.analysed.get(tuple(key))
+        out = ["ρ(300 K)"] if a and "rho(300 K)" in a["values"] and self.is_outdated(key, 1, a.get("scale")) else []
+        return out + self.fit_panel.outdated_of(key)
+
+    def _show_outdated(self):
+        it = self.list.currentItem()
+        old = self.outdated_of(it.data(Qt.UserRole)) if it is not None else []
+        self.lbl_old.setText("⚠ Outdated, made with another geometry: " + ", ".join(old)
+                             + ". Analyse or fit again." if old else "")
+        self.lbl_old.setVisible(bool(old))
+
     def curve(self, item, branch=None):
         """(T, y, label, unit) for a list item, branch- and quantity-converted."""
         di, ci = item.data(Qt.UserRole)
@@ -453,6 +507,7 @@ class RTTab(QWidget):
             ax.grid(alpha=0.25)
         if getattr(self, "fit_panel", None) is not None:
             self.fit_panel.draw(self.ax1, self.ax2)
+            self._show_outdated()
         self._draw_markers()
         self.plot.draw()
 
@@ -636,7 +691,7 @@ class RTTab(QWidget):
         if self.marker is not None:
             vals["T_manual"] = self.marker
         self.analysed[(di, ci)] = {"values": vals, "mode": MODES[mode], "branch": self.cb_branch.currentText(),
-                                   "rho_unit": self.cb_unit.currentText(),
+                                   "rho_unit": self.cb_unit.currentText(), "scale": self.y_scale((di, ci), 1),
                                    "steps": self._analysis_steps(mode, rrr_v, rho300, rrr_lo)}
         self.lbl_res.setText(txt)
         self.log(f"Analysis {label} ({MODES[mode]}, {self.cb_branch.currentText()}): "
@@ -739,7 +794,8 @@ class RTTab(QWidget):
         if a is not None:
             for k, v in a["values"].items():
                 unit = a["rho_unit"] if k.startswith("rho") else ("" if k.startswith("RRR") else "K")
-                res.append(Result(k, v, None, unit))
+                old = k.startswith("rho") and self.is_outdated((di, ci), 1, a.get("scale"))
+                res.append(Result((OUTDATED if old else "") + k, v, None, unit))
             res.append(Result("analysis", a["mode"]))
         res += self.fit_panel.db_results((di, ci))
         g = self.geometry((di, ci))
@@ -748,6 +804,13 @@ class RTTab(QWidget):
                     "source": d.source, "branch": a["branch"] if a else None,
                     "derivative_window_K": self.sp_win.value(),
                     "fits": self.fit_panel.settings((di, ci)) or None}
+        if ch.kind != "R":              # ρ already in the file: made with the thickness given there
+            own = ((d.meta or {}).get("thickness_nm") or {}).get(ch.name)
+            settings.update(geometry="as in the file", thickness_nm=own or None,
+                            thickness_source=f"{OWN}, typed for the lock-in" if own else f"{OWN}, not known (ρ from the file)")
+        old = self.outdated_of((di, ci))
+        if old:
+            settings["outdated"] = old                # warning before saving, note in entry and lab book
         # measurement parameters for the lab book (see db/labbook_config.py)
         T = np.asarray(d.temperature, float)
         if np.isfinite(T).any():
@@ -797,7 +860,8 @@ class RTTab(QWidget):
         steps = list(a["steps"]) if a and a.get("steps") else []
         for f in self.fit_panel.fits_for((di, ci)):
             steps.append(step("fit", name=f.label, model=f.formula, T_min_K=f.t_min, T_max_K=f.t_max,
-                              quantity=f.meta.get("quantity"), branch=f.meta.get("branch")))
+                              quantity=f.meta.get("quantity"), branch=f.meta.get("branch"),
+                              outdated=self.fit_panel.is_outdated(f, (di, ci)) or None))
         return Measurement(steps=steps, sample="", technique="R(T)", raw_path=str(d.path), label=ch.name,
                            measured_at=file_date(d.path), settings=settings, results=res, curves=curves)
 

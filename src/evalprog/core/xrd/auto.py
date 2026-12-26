@@ -503,7 +503,8 @@ def _fit_film_peak(x, y, guess, refl, sub_peaks, correction, phase, wl1, wl2, ra
         return None
     tt = float(correction.apply(pk.center))
     try:
-        peak = make_film_peak(phase, refl["hkl"], tt, pk.center_err, pk.fwhm, wl1, refl["model"])
+        peak = make_film_peak(phase, refl["hkl"], tt, pk.center_err, pk.fwhm, wl1, refl["model"],
+                              shift_err=correction.shift_err(pk.center))
     except Exception:
         return None
     return {"peak": peak, "raw_center": pk.center, "model": refl["model"], "fit": fr}

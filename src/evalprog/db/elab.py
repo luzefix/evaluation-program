@@ -242,21 +242,18 @@ class Client:
         and the rest of the text are untouched; the old 'Data location (Evaluation Program)' paragraph
         is taken over. Returns False if nothing had to be changed."""
         from . import labbook
-        body = self._get(f"{kind}/{int(eid)}").get("body") or ""
         inner = re.sub(r"^<p[^>]*>\s*<strong>[^<]*</strong>\s*|</p>\s*$", "", paragraph.strip())
-        old = labbook._OV_RE.search(body)
-        new = labbook.set_overview(body, {"Datenablage": inner}, "")
-        if old:                                   # keep the stamp line; refresh only on a real change
-            same = labbook._text(old.group(0))
-            if same == labbook._text(labbook._OV_RE.search(new).group(0)):
-                return False
-        new = labbook.set_overview(body, {"Datenablage": inner},
-                                   f"Stand {datetime.now():%Y-%m-%d %H:%M}, {labbook.PROGRAM}")
-        if new == body:
-            return False
-        self._request("PATCH", f"{kind}/{int(eid)}", json.dumps({"body": new}).encode("utf-8"),
-                      "application/json")
-        return True
+
+        def change(body):
+            old = labbook._OV_RE.search(body)
+            new = labbook.set_overview(body, {"Datenablage": inner}, "")
+            if old:                                   # keep the stamp line; refresh only on a real change
+                same = labbook._text(old.group(0))
+                if same == labbook._text(labbook._OV_RE.search(new).group(0)):
+                    return body
+            return labbook.set_overview(body, {"Datenablage": inner},
+                                        f"Stand {datetime.now():%Y-%m-%d %H:%M}, {labbook.PROGRAM}")
+        return change_body(self, kind, eid, change)
 
     def add_tags(self, kind: str, eid: int, tags) -> list:
         """Add the tags that the entry does not have yet (best effort); returns the added ones."""
@@ -295,9 +292,7 @@ class Client:
 
     def append_body(self, kind: str, eid: int, html_fragment: str):
         """Append HTML to the main text of an entry (the old text is kept)."""
-        body = self._get(f"{kind}/{int(eid)}").get("body") or ""
-        data = json.dumps({"body": body + "\n" + html_fragment}).encode("utf-8")
-        self._request("PATCH", f"{kind}/{int(eid)}", data, "application/json")
+        change_body(self, kind, eid, lambda body: body + "\n" + html_fragment)
 
 
 UPLOAD_SUFFIXES = (".png", ".jpg", ".jpeg", ".svg")
@@ -341,6 +336,25 @@ def template_body(client: Client, title: str) -> str:
     return ""
 
 
+def change_body(client, kind: str, eid: int, change, tries: int = 4) -> bool:
+    """Write ``change(body)`` as the text of an entry without losing what somebody else saves meanwhile:
+    the text is read again right before writing; if it differs, the change is made once more on the
+    new text. An entry that keeps changing is left alone (error). False if there is nothing to change."""
+    path = f"{kind}/{int(eid)}"
+    body = client._get(path).get("body") or ""
+    for _ in range(tries):
+        new = change(body)
+        if new == body:
+            return False
+        now = client._get(path).get("body") or ""
+        if now == body:
+            client._request("PATCH", path, json.dumps({"body": new}).encode("utf-8"), "application/json")
+            return True
+        body = now
+    raise RuntimeError("The entry is being changed by somebody else right now; nothing was written. "
+                       "Try again in a moment.")
+
+
 def append_row(cfg: dict, kind: str, eid: int, row, figure_paths=(), client: Client | None = None) -> str:
     """Upload the figure(s), then put ``row`` (a :class:`labbook.Row`) into the entry
     (LABBOOK_STYLE.md, layout per :mod:`labbook_config`):
@@ -363,8 +377,16 @@ def append_row(cfg: dict, kind: str, eid: int, row, figure_paths=(), client: Cli
         if p:          # the figure is found again by the Ref part in its file name
             name = f"{Path(p).stem}_{labbook.ref_key(row.ref)}{Path(p).suffix}"
             row.figures.append(download_url(client.upload(kind, eid, p, comment=row.title, name=name)))
-    # read the entry just before writing (figures are uploaded before), change only our part
-    body = client._get(f"{kind}/{int(eid)}").get("body") or ""
+
+    def change(body):              # only our part (the figures are uploaded before)
+        return _with_row(client, body, row, slot)
+    change_body(client, kind, eid, change)
+    return entry_link(cfg, kind, eid)
+
+
+def _with_row(client, body: str, row, slot) -> str:
+    """The text of an entry with ``row`` in its place; notes in ``row.placed`` where that is."""
+    from . import labbook, labbook_config as lcfg
     if slot:
         tbody = ""
         if labbook.find_char_table(body) is None or (row.summary and labbook.summary_table(body) is None):
@@ -375,9 +397,11 @@ def append_row(cfg: dict, kind: str, eid: int, row, figure_paths=(), client: Cli
         new = labbook.insert_thin_film(body, slot, row, labbook.characterisation_table(tbody) if tbody else None)
         if row.summary:
             new = labbook.ensure_summary_table(new, tbody)
-        new, filled, _ = labbook.fill_summary(new, row.summary)
+        new, filled, left = labbook.fill_summary(new, row.summary)
+        left = [x for x in left if ": the entry has " in x]
         row.placed = f"thin-film entry, place '{slot}'" + (f"; summary table: {', '.join(filled)}"
-                                                            if filled else "")
+                                                            if filled else "") \
+            + (f"; <b>summary table not changed, other value</b>: {'; '.join(left)}" if left else "")
     else:
         tr = labbook.row_html(row)
         new = labbook.replace_row(body, tr, row.ref) if row.replace else None
@@ -385,10 +409,7 @@ def append_row(cfg: dict, kind: str, eid: int, row, figure_paths=(), client: Cli
         if new is None:
             new = labbook.add_evaluation(body, row.section, tr, row.group)
             row.placed = " › ".join(x for x in (labbook.EVALUATION, row.section, row.group) if x)
-    if new != body:
-        client._request("PATCH", f"{kind}/{int(eid)}", json.dumps({"body": new}).encode("utf-8"),
-                        "application/json")
-    return entry_link(cfg, kind, eid)
+    return new
 
 
 # ------------------------------------------------------------ HTML tables

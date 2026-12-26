@@ -14,6 +14,7 @@ import re
 
 from . import labbook_config as cfg
 
+OUTDATED = "⚠ "         # in front of results / curves whose measurement was evaluated differently afterwards
 R2_MIN = 0.5            # below: the fit model does not describe the data
 REL_ERR_MAX = 1.0       # error larger than the value
 REL_ERR_MIN = 1e-9      # error numerically zero: the fit parameter is not determined
@@ -63,6 +64,8 @@ def warnings_for(ms, technique: str = "") -> list[str]:
             if tech == "R(T)" and r.key.startswith("RRR") and _num(r.value) and abs(r.value) > RRR_MAX:
                 out.append(f"{r.key} = {r.value:.3g}: R at the lowest temperature is almost zero")
         settings = getattr(m, "settings", None) or {}
+        for name in settings.get("outdated") or []:
+            out.append(f"{name} is outdated (evaluated differently since: thickness, geometry or settings)")
         if settings.get("default_geometry"):
             out.append("resistivity without sample size (cross section and length were 1 in MultiVu)")
         if tech == "R(H)":

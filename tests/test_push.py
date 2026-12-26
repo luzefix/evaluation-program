@@ -35,7 +35,7 @@ def test_push_sample(tmp_path):
     base = root / "CIO" / "CIO9"
     assert (base / "XRD" / "raw" / "CIO9_xrd.xy").read_text() == "1 2\n3 4\n"
     assert (base / "XRD" / "evaluated" / "CIO9_xrd_fit.png").read_bytes() == b"PNG"
-    assert (base / "XRD" / "evaluated" / "output" / "sub" / "a.txt").read_text() == "a"
+    assert (base / "XRD" / "evaluated" / "data_output" / "sub" / "a.txt").read_text() == "a"
     assert (base / "XRD" / "CIO9_xrd_results.csv").exists() and (base / "XRD" / "CIO9_xrd_curves.csv").exists()
     assert "T_Dep" in (base / "sample_info.csv").read_text(encoding="utf-8-sig")
     assert "https://elab.test" in (base / "links.txt").read_text()

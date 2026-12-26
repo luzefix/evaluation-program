@@ -409,7 +409,7 @@ def test_database(window, tmp_path):
     tab.db.on_save()                       # re-saving keeps the file reference
     t = db.table()
     mid = int(t.loc[t["technique"] == "XRD", "id"].item())
-    assert len(db.files(mid)) == 1
+    assert [r for r, _p in db.files(mid)].count("results csv") == 1
     root = Path(os.environ["EVALPROG_ARCHIVE_ROOT"])
     tab.db.on_archive()
     folder = root / "CIO" / "CIO9" / "XRD"

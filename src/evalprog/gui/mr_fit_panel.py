@@ -18,6 +18,8 @@ from evalprog.core import boot as bt
 from evalprog.core import harmonics as hh
 from evalprog.core import mr_fit as mf
 
+from evalprog.db.quality import OUTDATED
+
 from .common import run_async
 from .widgets import PlotWidget, ResultsTable, combo, hbox, info_label, show_error, spin
 
@@ -33,6 +35,9 @@ HELP = {
     MODELS[2]: "MR = (ρ(B) − ρ₀)/ρ₀ against B/ρ₀ for all longitudinal sweeps: curves fall on one line if "
                "a single scattering time sets the MR (Kohler's rule).",
 }
+
+
+_LABEL = {"two_band": "Two-band fit", "hln": "HLN fit"}
 
 
 def _rho_curve(res, col, comp):
@@ -107,6 +112,7 @@ class MRFitPanel(QWidget):
         self.last = None          # (kind, result, title, meta)
         self.runs: dict = {}      # (kind, path of the longitudinal sweep) -> (fit, title)
         self.run_cfg: dict = {}   # same key -> settings of the fit (stored in the database)
+        self.inputs: dict = {}    # same key -> data the fit was made with (see outdated())
         self._build()
 
     def _build(self):
@@ -151,6 +157,9 @@ class MRFitPanel(QWidget):
         self.row_k = hbox(self.chk_log, info_label("all longitudinal sweeps"))
         self.help = info_label("")
         self.lb_phi = info_label("")
+        self.lb_old = info_label("")
+        self.lb_old.setStyleSheet("color: #b35c00; font-weight: bold;")
+        self.lb_old.setVisible(False)
         self.plot = PlotWidget()
         self.table = ResultsTable(["Quantity", "Value", "±", "Unit", "68 % range", "Errors from"])
         split = QSplitter(Qt.Vertical)
@@ -159,7 +168,7 @@ class MRFitPanel(QWidget):
         split.setSizes([560, 150])
         v = QVBoxLayout(self)
         v.addWidget(hbox("Model", self.cb_model, "Signal", self.cb_sig, "B max", self.sp_bmax, b_fit, self.b_boot, b_save))
-        for w in (self.row_tb, self.row_hln, self.row_k, self.help, self.lb_phi):
+        for w in (self.row_tb, self.row_hln, self.row_k, self.help, self.lb_phi, self.lb_old):
             v.addWidget(w)
         v.addWidget(split, 1)
         self._on_model()
@@ -189,6 +198,56 @@ class MRFitPanel(QWidget):
             cb.blockSignals(False)
         self._sample_thickness()
         self._pair_hall()
+        self._show_outdated()
+
+    # ------------------------------------------------------------ fits of older data
+    def _remember(self, key, col, ry, data):
+        self.inputs[key] = {"col": col, "ry": str(ry.path) if ry is not None else None, "data": data,
+                            "t_nm": self.sp_t.value()}
+
+    def outdated(self, key) -> bool:
+        """Were the data of this fit evaluated differently since (thickness, geometry, field grid, φ)?"""
+        inp, rx = self.inputs.get(key), self.tab.sweeps.get(key[1])
+        if inp is None or rx is None:
+            return False
+        try:
+            now = list(_rho_curve(rx, inp["col"], "sym"))
+            if inp["ry"] is not None:
+                ry = self.tab.sweeps.get(inp["ry"])
+                if ry is None:                      # Hall sweep not loaded any more: nothing to compare with
+                    now += inp["data"][2:]
+                else:
+                    now += _rho_curve(ry, inp["col"], "antisym")
+        except ValueError:
+            return True
+        if key[0] == "hln":
+            t = self.tab._t_um(rx)
+            if t and abs(t * 1e3 - inp["t_nm"]) > 0.006:         # the field has two decimals
+                return True
+        return not all(hh.same_data(a, b) for a, b in zip(inp["data"], now))
+
+    def outdated_of(self, res) -> list:
+        """Names of the outdated fits of a sweep."""
+        return [_LABEL[k[0]] for k in self.runs if k[1] == str(res.path) and self.outdated(k)]
+
+    def fits_changed(self):
+        self._show_outdated()
+        self.tab.refresh_marks()
+
+    def forget(self, path: str):
+        for d in (self.runs, self.run_cfg, self.inputs):
+            for k in [k for k in d if k[1] == path]:
+                del d[k]
+        self._show_outdated()
+
+    def _show_outdated(self):
+        old = False
+        if self.last is not None and self.last[3] is not None:
+            key = (self.last[0], str(self.last[3].path))
+            old = self.runs.get(key, (None,))[0] is self.last[1] and self.outdated(key)
+        self.lb_old.setText("⚠ Outdated: the measurement was evaluated differently after this fit (thickness, geometry, "
+                            "field grid or φ). Press Fit to renew it." if old else "")
+        self.lb_old.setVisible(old)
 
     def _sample_thickness(self, *_):
         """Thickness of the sweep's sample (group 2); free to type only if none is known."""
@@ -200,6 +259,7 @@ class MRFitPanel(QWidget):
 
     def show_phi(self, *_):
         """Which φ enters the fit (set per sweep and harmonic in the phase page)."""
+        self._show_outdated()
         self.lb_xy.setText(self.cb_xy.currentText() or "–")
         self.lb_xx.setText(self.cb_hln.currentText() if self.cb_model.currentIndex() == 1 else self.cb_xx.currentText() or "–")
         col = self.cb_sig.currentText()
@@ -233,6 +293,7 @@ class MRFitPanel(QWidget):
             self._fit()
         except Exception as exc:  # noqa: BLE001
             show_error(self, "MR fit", exc)
+        self.fits_changed()
 
     def _fit(self):
         m = self.cb_model.currentIndex()
@@ -256,6 +317,7 @@ class MRFitPanel(QWidget):
             self.last = ("two_band", fit, title, rx)
             self.runs[("two_band", str(rx.path))] = (fit, title)
             self.run_cfg[("two_band", str(rx.path))] = self._cfg("two_band", ry=ry.label)
+            self._remember(("two_band", str(rx.path)), col, ry, [Bx, yx, By, yy])
         elif m == 1:
             rx = self.tab._sweep_by_label(self.cb_hln.currentText())
             if rx is None:
@@ -272,6 +334,7 @@ class MRFitPanel(QWidget):
             self.last = ("hln", fit, title, rx)
             self.runs[("hln", str(rx.path))] = (fit, title)
             self.run_cfg[("hln", str(rx.path))] = self._cfg("hln")
+            self._remember(("hln", str(rx.path)), col, None, [B, y])
         else:
             curves, rows = [], []
             for r in self.tab._sorted_sweeps():
@@ -286,7 +349,7 @@ class MRFitPanel(QWidget):
                     keep = np.abs(B) <= bmax
                     B, y = B[keep], y[keep]
                 x, mr, rho0 = mf.kohler(B, y)
-                curves.append({"x": x / 1e8, "mr": mr,      # B/ρ0: T/(Ω m) -> T/(µΩ cm) "T": r.T_K,
+                curves.append({"x": x / 1e8, "mr": mr, "T": r.T_K,      # B/ρ0: T/(Ω m) -> T/(µΩ cm)
                                "name": f"{r.T_K:.3g} K" if r.T_K is not None else r.path.stem, "path": r.path})
                 rows.append((curves[-1]["name"] + ": ρ₀", rho0 * 1e8, float("nan"), "µΩ cm"))
             if not curves:
@@ -294,6 +357,7 @@ class MRFitPanel(QWidget):
             draw_kohler(self.plot.figure, curves, self.chk_log.isChecked())
             self.table.set_rows([(*r, "", "") for r in rows])
             self.last = ("kohler", curves, "Kohler plot", None)
+        self._show_outdated()
         self.plot.draw()
 
     def _show_two_band(self, fit):
@@ -342,12 +406,17 @@ class MRFitPanel(QWidget):
 
     def state(self, res) -> list:
         """Settings of the two-band / HLN fits of this sweep for the database (see :meth:`restore`)."""
-        return [dict(c) for (kind, path), c in self.run_cfg.items() if path == str(res.path)]
+        return [dict(c, **({"outdated": True} if self.outdated(k) else {}))
+                for k, c in self.run_cfg.items() if k[1] == str(res.path)]
 
     def restore(self, res, states: list) -> int:
         """Run the stored fits of a sweep again with their settings (after 'Open' from the database)."""
         n = 0
         for c in states or []:
+            if c.get("outdated"):
+                self.tab.log(f"MR fit: the {c.get('kind')} fit of {res.path.name} was outdated when it was saved: "
+                             "not restored, fit again.")
+                continue
             try:
                 self.cb_sig.setCurrentText(c["signal"])
                 self.sp_bmax.setValue(float(c.get("bmax", 0)))
@@ -379,10 +448,11 @@ class MRFitPanel(QWidget):
         for (kind, path), (fit, _title) in self.runs.items():
             if path != str(res.path):
                 continue
-            label = "Two-band fit" if kind == "two_band" else "HLN fit"
+            label = _LABEL[kind]
+            mark = OUTDATED if self.outdated((kind, path)) else ""
             for q, v, e, u in fit.table():
                 if v is not None and np.isfinite(v):
-                    out.append(Result(q, float(v), float(e) if np.isfinite(e) else None, u, label))
+                    out.append(Result(mark + q, float(v), float(e) if np.isfinite(e) else None, u, label))
         return out
 
     # ------------------------------------------------------------ saving
@@ -394,6 +464,8 @@ class MRFitPanel(QWidget):
         path = res.path if res is not None else fit[0]["path"]
         base = f"{hh.safe_name(kind)}_{hh.stamp()}"
         meta = {"Content": title, "Evaluated": hh.now()}
+        if res is not None and self.outdated((kind, str(res.path))):
+            meta["Outdated"] = "the measurement was evaluated differently after this fit"
         try:
             if kind == "two_band":
                 meta["Errors from"] = fit.boot.method() if fit.boot is not None else "covariance matrix"

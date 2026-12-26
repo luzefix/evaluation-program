@@ -47,6 +47,7 @@ class Correction:
     radius_mm: float = EMPYREAN_RADIUS_MM
     zero_err: float = float("nan")
     displacement_err: float = float("nan")
+    zero_disp_cov: float = 0.0
     model: str = "none"          # 'none', 'zero', 'zero+height'
     residual_rms: float = float("nan")
 
@@ -58,6 +59,16 @@ class Correction:
     def shift(self, two_theta):
         tt = np.asarray(two_theta, float)
         return self.zero_shift + self.displacement * np.cos(np.radians(tt) / 2.0)
+
+    def shift_err(self, two_theta) -> float:
+        """Uncertainty (deg) of :meth:`shift`; 0 without a correction."""
+        if self.model == "none" or not np.isfinite(self.zero_err):
+            return 0.0
+        if self.model != "zero+height" or not np.isfinite(self.displacement_err):
+            return float(self.zero_err)
+        c = float(np.cos(np.radians(two_theta) / 2.0))
+        v = self.zero_err ** 2 + (c * self.displacement_err) ** 2 + 2 * c * self.zero_disp_cov
+        return float(np.sqrt(max(v, 0.0)))
 
     def apply(self, two_theta):
         """Corrected 2theta axis."""
@@ -197,5 +208,6 @@ def fit_correction(peaks, radius_mm=EMPYREAN_RADIUS_MM, model="auto") -> Correct
         cov = cov * max(float(resid @ W @ resid) / dof, 1.0)
     return Correction(zero_shift=float(coef[0]), displacement=float(coef[1]),
                       zero_err=float(np.sqrt(cov[0, 0])), displacement_err=float(np.sqrt(cov[1, 1])),
+                      zero_disp_cov=float(cov[0, 1]),
                       model="zero+height", radius_mm=radius_mm,
                       residual_rms=float(np.sqrt(np.mean(resid ** 2))))

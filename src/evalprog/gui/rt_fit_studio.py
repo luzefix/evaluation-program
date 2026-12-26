@@ -35,6 +35,8 @@ class RTFitStudio(QDialog):
         self.Ti = self.yi = None
         self.unit = ""
         self.label = ""
+        self.q = 0
+        self.scale = None           # geometry factor of the loaded curve (outdated fits)
 
         # --- view
         self.sp_vx0 = spin(0.0, 0, 1000, 2, 1, " K")
@@ -201,6 +203,8 @@ class RTFitStudio(QDialog):
             return
         self.T, self.y, self.label, self.unit = c
         self.key = tuple(it.data(Qt.UserRole))
+        self.q = self.tab.cb_qty.currentIndex()
+        self.scale = self.tab.y_scale(self.key, self.q)
         o = np.argsort(self.T)
         self.T, self.y = self.T[o], self.y[o]
         self._on_changed()
@@ -236,7 +240,7 @@ class RTFitStudio(QDialog):
         return self.sp_t1.value() or float(np.nanmax(T))
 
     def _meta_of(self, name) -> dict:
-        return {"curve": self.label, "quantity": self.tab.cb_qty.currentText(),
+        return {"curve": self.label, "quantity": self.tab.cb_qty.currentText(), "q": self.q, "scale": self.scale,
                 "branch": self.tab.cb_branch.currentText(), "source": name, "key": getattr(self, "key", None)}
 
     def _meta(self, r, meta):

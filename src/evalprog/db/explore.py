@@ -134,6 +134,11 @@ def build(db) -> Samples:
         val, err, src = [], [], []
         for name in ps["sample"]:
             got = (np.nan, np.nan, "")
+            if q.family == "thickness" and typed.get(name) is not None:     # the value all tabs use
+                val.append(float(typed[name]))
+                err.append(np.nan)
+                src.append("set for the sample")
+                continue
             for tech, key in q.sources:
                 if tech == LAB:
                     text, num, unit = par.get((name, key), (None, None, ""))
@@ -149,8 +154,6 @@ def build(db) -> Samples:
                 if hit:
                     got = (hit[0], hit[1], f"{tech} {key}")
                     break
-            if q.family == "thickness" and not got[2] and typed.get(name) is not None:
-                got = (float(typed[name]), np.nan, "typed in for the sample")
             for lst, x in zip((val, err, src), got):
                 lst.append(x)
         combined[q.name] = pd.Series(val, dtype=float)

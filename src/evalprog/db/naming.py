@@ -32,6 +32,7 @@ def guess_sample(path: str | Path, known: list[str] | None = None) -> str:
     p = Path(str(path))
     candidates = [p.stem] + [part for part in reversed(p.parent.parts[-3:])]
     if known:
+        series = {m.group(1) for n in known if (m := PATTERN.match(str(n)))}
         for text in candidates:
             low = re.sub(r"[\s_\-.]+", " ", text.lower())
             best = ""
@@ -41,6 +42,11 @@ def guess_sample(path: str | Path, known: list[str] | None = None) -> str:
                     best = name
             if best:
                 return best
+            # a sample of a known series that is not in the database yet (CIO44 in the folder of
+            # CIO9): not the sample of the folder
+            for _pos, tok in _tokens(text):
+                if PATTERN.match(tok).group(1) in series:
+                    return tok
     for text in candidates:
         toks = list(_tokens(text))
         if toks:

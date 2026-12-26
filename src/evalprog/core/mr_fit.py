@@ -242,7 +242,7 @@ class HLNFit:
     alpha_err: float
     l_phi_nm: float
     l_phi_err_nm: float
-    beta: float                   # S/T^2
+    beta: float                   # e²/(2π²ħ)/T²
     beta_err: float
     B: np.ndarray
     dsigma: np.ndarray            # units of e²/(2π²ħ)

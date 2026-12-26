@@ -20,6 +20,7 @@ class FilmPeak:
     d: float
     lattice: float          # out-of-plane lattice parameter from this reflection
     lattice_err: float
+    lattice_sys: float = 0.0        # part of lattice_err from the 2theta correction
 
     @property
     def hkl_label(self) -> str:
@@ -49,30 +50,36 @@ def lattice_from_peak(two_theta, hkl, wavelength=CU_KA1, model="00l", in_plane=N
 
 
 def make_film_peak(phase, hkl, two_theta, two_theta_err, fwhm, wavelength=CU_KA1, model="00l",
-                   in_plane=None) -> FilmPeak:
+                   in_plane=None, shift_err=0.0) -> FilmPeak:
+    """``shift_err``: uncertainty (deg) of the 2θ correction at this angle. It is common to all peaks
+    of the scan, see :func:`combine_lattice`."""
     c, d = lattice_from_peak(two_theta, hkl, wavelength, model, in_plane)
     # dc/c = -cot(theta) dtheta
     th = np.radians(two_theta / 2)
     c_err = c / np.tan(th) * np.radians(two_theta_err / 2) if np.isfinite(two_theta_err) else np.nan
+    sys_err = abs(c / np.tan(th) * np.radians(shift_err / 2)) if np.isfinite(shift_err) else 0.0
     return FilmPeak(phase=phase, hkl=tuple(hkl), two_theta=two_theta, two_theta_err=two_theta_err,
-                    fwhm=fwhm, d=d, lattice=c, lattice_err=abs(c_err))
+                    fwhm=fwhm, d=d, lattice=c, lattice_err=float(np.hypot(c_err, sys_err)), lattice_sys=float(sys_err))
 
 
 def combine_lattice(peaks) -> tuple[float, float]:
-    """Weighted mean of the lattice parameters of several reflections of one phase."""
+    """Weighted mean of the lattice parameters of several reflections of one phase. The error of the
+    2θ correction moves all of them together: it does not get smaller by averaging."""
     vals = np.array([p.lattice for p in peaks], float)
     errs = np.array([p.lattice_err for p in peaks], float)
+    sys_ = np.array([p.lattice_sys for p in peaks], float)
+    errs = np.where(np.isfinite(errs), np.sqrt(np.clip(errs ** 2 - sys_ ** 2, 0, None)), errs)
     if vals.size == 0:
         return float("nan"), float("nan")
     if vals.size == 1:
-        return float(vals[0]), float(errs[0])
+        return float(vals[0]), float(np.hypot(errs[0], sys_[0]))
     good = np.isfinite(errs) & (errs > 0)
     if good.all():
         w = 1 / errs ** 2
         mean = float(np.sum(w * vals) / np.sum(w))
         err = max(float(np.sqrt(1 / np.sum(w))), float(np.std(vals, ddof=1) / np.sqrt(vals.size)))
-        return mean, err
-    return float(np.mean(vals)), float(np.std(vals, ddof=1) / np.sqrt(vals.size))
+        return mean, float(np.hypot(err, np.sum(w * sys_) / np.sum(w)))
+    return float(np.mean(vals)), float(np.hypot(np.std(vals, ddof=1) / np.sqrt(vals.size), sys_.mean()))
 
 
 def out_of_plane_strain(c_measured, c_bulk) -> float:

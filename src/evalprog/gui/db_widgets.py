@@ -47,8 +47,10 @@ def quality_warnings(ms, technique: str = "") -> list:
     from evalprog.db.quality import warnings_for
     try:
         return warnings_for(ms, technique)
-    except Exception:
-        return []
+    except Exception as exc:  # noqa: BLE001 - never a reason not to save, but it must be seen
+        from evalprog import errlog
+        errlog.log.warning("plausibility check failed", exc_info=True)
+        return [f"the plausibility check failed ({exc})"]
 
 
 def sample_names() -> list:
@@ -145,8 +147,14 @@ class SharedWatch:
         self._timer.setInterval(2000)
         self._timer.timeout.connect(self._poll)
         self._path = db_path() or ""
+        self._seen = None           # (database, data_version) of the window's own connection
 
     def start(self):
+        try:
+            db = current_db()
+            self._seen = (id(db), db.data_version())
+        except Exception:  # noqa: BLE001
+            pass
         self._thread.start()
         self._timer.start()
 
@@ -243,6 +251,14 @@ class SharedWatch:
                             "new measurements are kept and added later.")
             changed = True
         if changed:
+            try:            # the change may be one of this window: its tabs know it already
+                db = current_db()
+                seen = (id(db), db.data_version())
+                own, self._seen = seen == self._seen, seen
+                if own:
+                    return
+            except Exception:  # noqa: BLE001 - reload if in doubt
+                pass
             changed_soon()
 
 
@@ -809,11 +825,14 @@ class SaveToDB:
         if k in self._file_samples:
             return self._file_samples[k]
         stem = Path(str(raw_path)).stem.lower()
+        best, found = "", ""
         for fk, name in self._file_samples.items():
             fs = Path(fk).stem.lower()
-            if fs and stem.startswith(fs) and Path(fk).parent == Path(k).parent:
-                return name
-        return ""
+            # 'cio3' is not the file of 'cio38': the name must end there
+            if len(fs) > len(best) and (stem == fs or stem.startswith(fs) and not stem[len(fs)].isalnum()) \
+                    and Path(fk).parent == Path(k).parent:
+                best, found = fs, name
+        return found
 
     def _unassigned(self, ms) -> list:
         """Raw files of ``ms`` that have no sample yet and are not the highlighted file (whose
@@ -1104,7 +1123,9 @@ class SaveToDB:
                 if warn:
                     m.notes = ((m.notes or "") + " ⚠ " + "; ".join(warn)).strip()
                 evaluated.attach(m)         # analysis steps, what each curve is
-                mid = db.save_measurement(m, replace=self.chk_replace.isChecked())
+            with db.batch():                # one write for all of them
+                mids = [db.save_measurement(m, replace=self.chk_replace.isChecked()) for m in ms]
+            for mid, m in zip(mids, ms):
                 if offline:
                     self.marks.keep_offline(m)
                 elif m.raw_path:
@@ -1205,6 +1226,15 @@ class SaveToDB:
                 "(highlight one of them to do the same for it)." if other else "")
         return keep, note
 
+    def _ask_warnings(self, ms, title: str, question: str):
+        """Plausibility warnings of ``ms`` after the user agreed to go on; None if not."""
+        warn = quality_warnings(ms, self.technique) + self._thickness_warnings(ms)
+        if warn and QMessageBox.question(
+                self.parent, title, "This evaluation looks unreliable:\n\n• " + "\n• ".join(warn) + f"\n\n{question}",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return None
+        return warn
+
     # ----------------------------------------------------------- archive
     def on_archive(self):
         """Store the evaluated data of this tab on the (chair) drive and note where it is."""
@@ -1240,6 +1270,9 @@ class SaveToDB:
         if not ms:
             QMessageBox.information(self.parent, "Archive", f"No evaluated file of {name} in this tab.")
             return
+        warn = self._ask_warnings(ms, "Archive", "Archive it anyway?")
+        if warn is None:
+            return
         db = current_db()
         s = db.get_sample(name) or {}
         series = s.get("series") or None
@@ -1248,6 +1281,8 @@ class SaveToDB:
             m.sample_type = self.cb_type.currentText()
             if self.ed_note.text().strip():
                 m.notes = self.ed_note.text().strip()
+            if warn:
+                m.notes = ((m.notes or "") + " ⚠ " + "; ".join(warn)).strip()
         fig = None
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -1264,12 +1299,13 @@ class SaveToDB:
                 db.ensure_sample(name, self.cb_type.currentText())
             if not (db.get_sample(name) or {}).get("series"):
                 db.update_sample(name, series=ar.series_of(name, series))
-            for m in ms:
-                ctl = _controls_of(self.parent)
-                if ctl:
-                    m.settings = dict(m.settings or {}, _controls=ctl)
-                evaluated.attach(m)
-                db.save_measurement(m, replace=self.chk_replace.isChecked())
+            with db.batch():
+                for m in ms:
+                    ctl = _controls_of(self.parent)
+                    if ctl:
+                        m.settings = dict(m.settings or {}, _controls=ctl)
+                    evaluated.attach(m)
+                    db.save_measurement(m, replace=self.chk_replace.isChecked())
             self.marks.saved()
             overview = ar.series_overview(db, root, name, series)
         except Exception as exc:
@@ -1372,6 +1408,9 @@ class SaveToDB:
         client = elab.Client(cfg)
         sample = self.sample()
         other = ""
+        warn = self._ask_warnings(ms, "elabFTW", "Write it into the lab book anyway?")
+        if warn is None:
+            return
         if sample:
             ms, other = self._of_sample(ms, sample)
             if not ms:
@@ -1390,7 +1429,7 @@ class SaveToDB:
         from evalprog.db import labbook as lb
         default_title = lb.short_title(long_title, self.export_technique(), [m.raw_path for m in ms], thin)
         new_title = sample if (thin or not sample) else \
-            f"{sample} – {self.export_technique()} – {lb.day_of(ms)}"
+            " – ".join(x for x in (sample, self.export_technique(), lb.day_of(ms)) if x)
         new_tags = ", ".join(x for x in (sample, self.export_technique(), lb.mp_of(ms)) if x)
         from evalprog.db import archive as ar
         data = [ar.unc_path(m.raw_path) for m in ms if m.raw_path]
@@ -1418,7 +1457,9 @@ class SaveToDB:
             else:
                 kind, eid = dlg.target()
             from evalprog.db import labbook
-            row = self.labbook_row(ms, dlg.ed_title.text().strip(), dlg.ed_comment.toPlainText().strip(),
+            note = "\n".join(x for x in (dlg.ed_comment.toPlainText().strip(),
+                                        "⚠ Auswertung prüfen: " + "; ".join(warn) if warn else "") if x)
+            row = self.labbook_row(ms, dlg.ed_title.text().strip(), note,
                                    dlg.user_name(), with_results=dlg.chk_res.isChecked())
             row.group, row.replace = dlg.group(), dlg.replace_ref()
             if dlg.chk_fig.isChecked():
@@ -1497,10 +1538,19 @@ def os_getpid() -> int:
 
 
 def file_date(path) -> str | None:
-    """Modification time of the raw file (ISO), as a fallback measurement date."""
+    """Measurement date (ISO): from the file name (20261226_1405…), else the modification time of
+    the raw file. Works for the names of single lock-ins / sections of a file too."""
     try:
         from datetime import datetime
-        return datetime.fromtimestamp(Path(path).stat().st_mtime).isoformat(timespec="seconds")
+        from evalprog.core.harmonics import real_path
+        m = re.search(r"(?<!\d)(20\d\d)[-_]?(\d\d)[-_]?(\d\d)(?:[-_T]?(\d\d)[-_:]?(\d\d)(?:[-_:]?(\d\d))?)?(?!\d)",
+                      Path(path).name)
+        if m:
+            try:
+                return datetime(*(int(x or 0) for x in m.groups())).isoformat(timespec="seconds")
+            except ValueError:            # digits that are no date
+                pass
+        return datetime.fromtimestamp(real_path(path).stat().st_mtime).isoformat(timespec="seconds")
     except (OSError, TypeError, ValueError):
         return None
 

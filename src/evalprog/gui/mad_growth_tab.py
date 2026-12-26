@@ -26,6 +26,7 @@ from evalprog.db import resources as R
 from evalprog.materials import USER_DIR
 
 from . import growth_booking
+from .common import run_waiting
 from .pictures import Picture
 from .precursor_dialog import GrowthGridMixin, _num_text
 from .widgets import hbox, info_label, show_error
@@ -357,7 +358,8 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
     # ----------------------------------------------------------------- grid
     def on_refresh_resources(self, quiet: bool = False):
         try:
-            self.resources = P.fetch_resources(self.client())
+            c = self.client()
+            self.resources = run_waiting(self, lambda: P.fetch_resources(c))
             P.save_cache(self.resources)
         except Exception as exc:
             if not quiet:
@@ -690,7 +692,7 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
             return False
         try:
             c = self.client()
-            body = G.template(c)[1]
+            body = run_waiting(self, lambda: G.template(c)[1])
         except Exception as exc:
             show_error(self, "Read the template", exc)
             return False
@@ -707,14 +709,14 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
 
     def _load_resources(self, client):
         try:
-            self.resources = P.fetch_resources(client)
+            self.resources = run_waiting(self, lambda: P.fetch_resources(client))
             P.save_cache(self.resources)
         except Exception:     # the chemicals can be read later with the button
             pass
 
     def _pick_entry(self, client, name: str, title: str):
         """Id of the entry of ``name``: asks if there are several. None: nothing found or cancelled."""
-        found = G.find_entries(client, name)
+        found = run_waiting(self, lambda: G.find_entries(client, name))
         if not found:
             QMessageBox.information(self, title, f"No entry of '{name}' found in elabFTW.")
             return None
@@ -743,7 +745,7 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
             show_error(self, "Open entry", exc)
 
     def _open(self, client, eid: int):
-        ent = client._get(f"experiments/{int(eid)}")
+        ent = run_waiting(self, lambda: client._get(f"experiments/{int(eid)}"))
         self.eid, self.entity = int(eid), ent
         title = elab._clean(ent.get("title") or "")
         self.ed_title.setText(title)
@@ -921,10 +923,10 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         if not title or not G.sample_of(title):
             raise ValueError("Enter the sample name (such as CIO38) as title of the entry.")
         sample = G.sample_of(title)
-        same = [t for t in G.find_entries(c, title) if G.sample_of(t.title) == sample]
+        same = [t for t in run_waiting(self, lambda: G.find_entries(c, title)) if G.sample_of(t.title) == sample]
         if same:
             raise RuntimeError(f"There is already an entry of {sample}: {same[0].label}. Use 'Open existing …'.")
-        tid, body = G.template(c)
+        tid, body = run_waiting(self, lambda: G.template(c))
         if body != self.body:
             raise RuntimeError("The template was changed in elabFTW meanwhile. Use 'Copy from sample …' or "
                                "note your values, then press 'New sample'.")
@@ -949,14 +951,17 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                                 "Nothing is subtracted from the stock without asking you next.") \
                 != QMessageBox.Yes:
             return
-        category = (c.get_json(f"experiments_templates/{tid}") or {}).get("category")
-        eid = int(c.create_experiment(title, template=tid, category=category,
-                                      date=parse_date(self.ed_date.text()).isoformat()))
+        day = parse_date(self.ed_date.text()).isoformat()
+
+        def create():
+            category = (c.get_json(f"experiments_templates/{tid}") or {}).get("category")
+            return int(c.create_experiment(title, template=tid, category=category, date=day))
+        eid = run_waiting(self, create)
         warn = []
         try:
             if edits or substrate is not None or notes is not None or reps:
-                res = P.write(c, "experiments", eid, edits=edits, overwrite=True, substrate=substrate,
-                              notes=notes, reps=reps)
+                res = run_waiting(self, lambda: P.write(c, "experiments", eid, edits=edits, overwrite=True,
+                                                        substrate=substrate, notes=notes, reps=reps))
                 warn += res.link_errors or []
             if substrate is not None and default_id:      # drop the link the template brought along
                 try:
@@ -973,8 +978,8 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
     def _change(self, c: elab.Client, edits: list):
         over = self.chk_over.isChecked()
         substrate, notes, reps = self._new_substrate(), self._new_notes(), self._new_reps()
-        pre = P.write(c, "experiments", self.eid, edits=edits, dry_run=True, overwrite=over,
-                      substrate=substrate, notes=notes, reps=reps) \
+        pre = run_waiting(self, lambda: P.write(c, "experiments", self.eid, edits=edits, dry_run=True,
+                                                overwrite=over, substrate=substrate, notes=notes, reps=reps)) \
             if edits or substrate is not None or notes is not None or reps is not None else None
         if pre is None or not pre.changes:
             QMessageBox.information(self, "MAD growth", "Nothing to change.")
@@ -984,15 +989,16 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         if QMessageBox.question(self, "Write to elabFTW",
                                 f"Write into the entry of {sample or self.eid}?\n\n{text}") != QMessageBox.Yes:
             return
-        res = P.write(c, "experiments", self.eid, edits=edits, overwrite=over, substrate=substrate, notes=notes, reps=reps,
-                      expected_modified=(self.entity or {}).get("modified_at"))
+        known = (self.entity or {}).get("modified_at")
+        res = run_waiting(self, lambda: P.write(c, "experiments", self.eid, edits=edits, overwrite=over,
+                                                substrate=substrate, notes=notes, reps=reps, expected_modified=known))
         self._done(self.eid, sample, res.link_errors or [], c, created=False)
 
     def _done(self, eid: int, sample: str, warn: list, c, created: bool = True, reload: bool = True):
         self.users.last = self.cb_user.currentText()
         info = [f"Entry #{eid} {'created' if created else 'changed'}."]
         try:
-            entity = c._get(f"experiments/{int(eid)}")
+            entity = run_waiting(self, lambda: c._get(f"experiments/{int(eid)}"))
             info.append(self._update_db(entity, sample))
         except Exception as exc:
             info.append(f"Database not updated ({exc}); the next sync takes the values over.")

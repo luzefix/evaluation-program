@@ -158,6 +158,11 @@ class HallFit:
                 "BIC": self.BIC, "AICc": self.AICc, "cond": self.cond}
 
 
+def _par_scale(n: int, s: float) -> np.ndarray:
+    """Factors of the parameters when the signal is multiplied by ``s`` (R0 and A scale, Hc and w not)."""
+    return np.array([s] + [s, 1.0, 1.0] * n)
+
+
 def _start_values(H, y, mask):
     Hm = float(np.abs(H).max())
     hi = np.abs(H) > 0.8 * Hm
@@ -200,12 +205,22 @@ def _bounds(n, Hm, Ascale, p_prev, tight, user):
 def fit_branch(H, y, mask, n: int, n_starts: int = 40, seed: int = 1, p_init=None,
                tight: float = 0.0, bounds: dict | None = None) -> HallFit:
     """Multistart bounded least squares of :func:`model` with ``n`` channels on the points
-    ``mask``. ``p_init``: parameters of the previous stage (≤ n channels) → warm start."""
+    ``mask``. ``p_init``: parameters of the previous stage (≤ n channels) → warm start.
+
+    The signal is scaled to about 1 for the fit: the stop criteria of the solver are absolute, so
+    signals in volt would end at the start values."""
     H, y = np.asarray(H, float), np.asarray(y, float)
     mask = np.asarray(mask, bool) & np.isfinite(y) & np.isfinite(H)
     k = 1 + 3 * n
     if mask.sum() <= k + 1:
         raise ValueError(f"Too few points in the fit range ({mask.sum()}) for {n} channel(s).")
+    y_scale = float(np.abs(y[mask]).max()) or 1.0
+    to_y = _par_scale(n, y_scale)              # parameters of the scaled fit -> unit of y
+    y = y / y_scale
+    if p_init is not None:
+        p_init = np.asarray(p_init, float) / _par_scale(n_channels(p_init), y_scale)
+    bounds = {key: (a / y_scale, b / y_scale) if key[1] in ("A", "R0") else (a, b)
+              for key, (a, b) in (bounds or {}).items()}
     rng = np.random.default_rng(seed)
     Hm, R0, Atot, Hc0 = _start_values(H, y, mask)
     Ascale = max(abs(Atot), 0.5 * float(np.ptp(y[mask])), 1e-300)
@@ -261,6 +276,7 @@ def fit_branch(H, y, mask, n: int, n_starts: int = 40, seed: int = 1, p_init=Non
             cond = float(np.linalg.cond(J))
         except np.linalg.LinAlgError:
             cond = np.inf
+        rss *= y_scale ** 2
         rss_n = max(rss / N, 1e-300)
         aic = N * np.log(rss_n) + 2 * k
         bic = N * np.log(rss_n) + k * np.log(N)
@@ -270,6 +286,7 @@ def fit_branch(H, y, mask, n: int, n_starts: int = 40, seed: int = 1, p_init=Non
     at_bound = [names[i] for i in range(k)
                 if (np.isfinite(lo_b[i]) and p[i] - lo_b[i] <= tol[i])
                 or (np.isfinite(hi_b[i]) and hi_b[i] - p[i] <= tol[i])]
+    p, err, lo_b, hi_b = p * to_y, err * to_y, lo_b * to_y, hi_b * to_y
     return HallFit(n=n, p=p, err=err, corr=corr, cond=cond, N=N, k=k, rss=rss, rms=float(np.sqrt(rss / N)),
                    AIC=float(aic), BIC=float(bic), AICc=float(aicc), lo=lo_b, hi=hi_b, at_bound=at_bound)
 
@@ -312,9 +329,15 @@ def robust_errors(H, y, f: HallFit, n_fits: int = 200, seed: int = 1, max_second
     A0 = max(float(np.abs(f.p[1::3]).max()), 1e-300)
     perms = list(itertools.permutations(range(f.n)))
 
+    y_scale = float(np.abs(y[used]).max()) or 1.0          # as in fit_branch
+    to_y = _par_scale(f.n, y_scale)
+
     def solve(d, p0):
-        return least_squares(lambda p: model(p, Hu, f.n) - d, np.clip(p0, f.lo + eps, f.hi - eps),
-                             jac=lambda p: _jacobian(p, Hu, f.n), bounds=(f.lo, f.hi), x_scale="jac", max_nfev=300)
+        r = least_squares(lambda p: model(p, Hu, f.n) - d / y_scale, np.clip(p0, f.lo + eps, f.hi - eps) / to_y,
+                          jac=lambda p: _jacobian(p, Hu, f.n), bounds=(f.lo / to_y, f.hi / to_y), x_scale="jac",
+                          max_nfev=300)
+        r.x = r.x * to_y
+        return r
 
     def matched(p):
         c, c0 = p[1:].reshape(-1, 3), f.p[1:].reshape(-1, 3)
@@ -585,7 +608,7 @@ def plot_fit(fig, H, y, fit: HallFit | None, unit: str, title: str = "", others:
 # ============================================================ export
 def export_fits(res: "hh.FileResult", col: str, branch: str, H, y, unit: str, stages: list,
                 selected: int | None = None, dpi: int = 200, nhe: bool = False,
-                phi_deg: float = 0.0) -> list:
+                phi_deg: float = 0.0, outdated: bool = False) -> list:
     """CSV of data, fits and residuals of all stages, a comparison table and a figure.
     Written next to the measurement (``output/``). Returns the written paths."""
     if not stages:
@@ -603,6 +626,8 @@ def export_fits(res: "hh.FileResult", col: str, branch: str, H, y, unit: str, st
             "Symmetrisation": "anti_up(B) = [S_up(B) − S_down(−B)]/2 (evalprog)",
             "Residual": "rho_xy^unc = data − fit over the whole range (extrapolated inside excluded windows)",
             "Comparable": "yes" if comparable(stages) else "no: stages with different fit ranges (N)"}
+    if outdated:
+        meta["Outdated"] = "the measurement was evaluated differently after this fit"
     cols = [("µ0H", "T", "", H), (f"{name} antisym {branch}", u, res.tag, y)]
     for i, f in enumerate(stages, 1):
         cols.append((f"fit stage {i} ({f.n} ch)", u, format_windows(f.exclude) or "no window",
@@ -643,5 +668,6 @@ def export_fits(res: "hh.FileResult", col: str, branch: str, H, y, unit: str, st
     hh.write_origin(p2, {**meta, "Content": "Hall decomposition: stage comparison (lower AIC/BIC = better; "
                                              "N counts interpolated, correlated grid points)"}, tcols)
     p3 = hh.img_dir(res.path) / f"{stem}.png"
-    hh.save_figure(p3, dpi, plot_fit, H, y, sel, unit, f"{res.path.stem}  {name}  {branch}", stages)
+    hh.save_figure(p3, dpi, plot_fit, H, y, sel, unit,
+                   ("! OUTDATED !  " if outdated else "") + f"{res.path.stem}  {name}  {branch}", stages)
     return [p1, p2, p3]

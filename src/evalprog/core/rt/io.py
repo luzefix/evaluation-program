@@ -290,11 +290,12 @@ def read_zi_setup(path, setups, delay: bool = True, log=print) -> RTData:
     if not chans:
         raise ValueError("No data for the chosen demodulators")
     meta = r["meta"]
+    meta_t = {"thickness_nm": r.get("thickness_nm") or {}}
     return RTData(path=path, temperature=df["T_K"].to_numpy(float), channels=chans,
                   time=df["time"].to_numpy(float) if "time" in df else None,
                   field_oe=df["H_T"].to_numpy(float) * zi_lockin.OE_PER_T if "H_T" in df else None,
                   source="Lock-in program (ZI), chosen demodulators",
-                  meta={"mode": meta.get("mode", ""), "sequence": meta.get("sequence_name", ""),
+                  meta={**meta_t, "mode": meta.get("mode", ""), "sequence": meta.get("sequence_name", ""),
                         "filter_delay": r.get("filter_delay", "")},
                   table=df)
 

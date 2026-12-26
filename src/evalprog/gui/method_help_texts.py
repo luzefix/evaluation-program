@@ -117,7 +117,7 @@ Feldunabhängige n und μ, isotrope Bänder. Der Fit hat lokale Minima; kleine �
 
 ## Schwache (Anti-)Lokalisierung (Hikami–Larkin–Nagaoka)
 $$
-\Delta\sigma(B)=\alpha\,\frac{e^2}{2\pi^2\hbar}\,[\psi(\frac{1}{2}+\frac{B_\varphi}{B})-\ln\frac{B_\varphi}{B}]+\beta B^2
+\Delta\sigma(B)=\frac{e^2}{2\pi^2\hbar}\,(\alpha\,[\psi(\frac{1}{2}+\frac{B_\varphi}{B})-\ln\frac{B_\varphi}{B}]+\beta B^2)
 B_\varphi=\frac{\hbar}{4e\,l_\varphi^2}
 $$
 
@@ -143,7 +143,7 @@ Field-independent n and μ, isotropic bands. The fit has local minima; for small
 
 ## Weak (anti-)localisation (Hikami–Larkin–Nagaoka)
 $$
-\Delta\sigma(B)=\alpha\,\frac{e^2}{2\pi^2\hbar}\,[\psi(\frac{1}{2}+\frac{B_\varphi}{B})-\ln\frac{B_\varphi}{B}]+\beta B^2
+\Delta\sigma(B)=\frac{e^2}{2\pi^2\hbar}\,(\alpha\,[\psi(\frac{1}{2}+\frac{B_\varphi}{B})-\ln\frac{B_\varphi}{B}]+\beta B^2)
 B_\varphi=\frac{\hbar}{4e\,l_\varphi^2}
 $$
 

@@ -667,7 +667,7 @@ def rt_resistivity(path, setups: list, delay: bool = False, log=print) -> dict:
             if "T_K" in df.columns:
                 keep &= np.isfinite(df["T_K"].to_numpy(float))
     df = df[keep].reset_index(drop=True)
-    chans = []
+    chans, used_t = [], {}         # used_t: thickness of each rho channel (nm)
     for s in setups:
         R = resistance_ohm(df[s.voltage + "_x"], df[s.voltage + "_y"], df[s.current + "_x"], df[s.current + "_y"])
         tag = f"{s.title()} ({s.voltage.split('_')[-1]}/{s.current.split('_')[-1]})"
@@ -679,7 +679,8 @@ def rt_resistivity(path, setups: list, delay: bool = False, log=print) -> dict:
             continue
         sym = "ρxy" if s.measurement == "Hall" else "ρxx"
         chans.append((f"{tag} {sym} [µΩcm]", R * k * RHO_UOHM_CM, "uOhm cm", "rho"))
-    return {"df": df, "channels": chans, "meta": meta, "filter_delay": delay_text(used)}
+        used_t[chans[-1][0]] = float(s.thickness_nm)
+    return {"df": df, "channels": chans, "meta": meta, "filter_delay": delay_text(used), "thickness_nm": used_t}
 
 
 # ------------------------------------------------------------------ lock-in filter delay

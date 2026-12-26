@@ -20,6 +20,7 @@ from evalprog.db.overview import default_columns, per_sample
 from evalprog.db.store import BASE_COLUMNS, SAMPLE_TYPES, TECHNIQUES, ConflictError, Database
 
 from . import column_picker
+from .common import _THREADS
 from .db_widgets import BUS, archive_root, current_db, db_status
 from .widgets import PlotWidget, combo, fmt, group, hbox, info_label, scroll_panel, settings, show_error, spin
 
@@ -42,7 +43,7 @@ class FrameModel(QAbstractTableModel):
 
     def __init__(self, df=None):
         super().__init__()
-        self.flags: dict = {}            # measurement id -> warnings
+        self.checks: dict = {}           # measurement id -> warnings (not "flags": a method of the model, Qt crashes)
         self._set(df if df is not None else pd.DataFrame())
 
     def _set(self, df):
@@ -53,8 +54,8 @@ class FrameModel(QAbstractTableModel):
         key = "ids" if "ids" in df.columns else "id" if "id" in df.columns else None
         # warnings of each row (see evalprog.db.quality), from the measurements it consists of
         self._warn = [list(dict.fromkeys(w for i in (v if isinstance(v, (list, tuple)) else [v])
-                                         for w in self.flags.get(i, []))) for v in df[key]] \
-            if key and self.flags else []
+                                         for w in self.checks.get(i, []))) for v in df[key]] \
+            if key and self.checks else []
 
     def set_frame(self, df):
         self.beginResetModel()
@@ -425,6 +426,18 @@ class SyncWorker(QObject):
                 db.close()
 
 
+class _SyncRelay(QObject):
+    """Receives the end of the sync in the GUI thread (a plain function would run in the worker thread)."""
+
+    def __init__(self, on_done, parent=None):
+        super().__init__(parent)
+        self._d = on_done
+
+    @Slot(str, bool)
+    def done(self, msg, ok):
+        self._d(msg, ok)
+
+
 def start_sync(owner, force=False, on_done=None):
     """Run a sync in a background thread; ``on_done(message, ok)``."""
     if getattr(owner, "_sync_thread", None) is not None:
@@ -439,12 +452,16 @@ def start_sync(owner, force=False, on_done=None):
         th.wait()
         owner._sync_thread = None
         owner._sync_worker = None
+        _THREADS.discard(th)
+        relay.deleteLater()
         BUS.changed.emit()
         if on_done:
             on_done(msg, ok)
 
-    w.finished.connect(done)
+    relay = _SyncRelay(done, owner)          # 'done' touches widgets: main thread
+    w.finished.connect(relay.done)
     owner._sync_thread, owner._sync_worker = th, w
+    _THREADS.add(th)              # the program waits for it at its end
     th.start()
     return True
 
@@ -709,12 +726,17 @@ class DatabaseTab(QWidget):
             self._add_precursor_status(db)
             try:
                 from evalprog.db.quality import flagged
-                self.model.flags = flagged(db)
+                self.model.checks = flagged(db)
             except Exception:
-                self.model.flags = {}
+                self.model.checks = {}
             where = getattr(db, "shared_path", None) or db.path
+            meas = self.full[self.full["id"].notna()]
+            gaps = [f"{n} {what}" for n, what in (
+                (int(meas["measured_at"].isna().sum()), "measurements without date"),
+                (int(self.full.loc[self.full["substrate"].isna() | (self.full["substrate"] == ""), "sample"].nunique()),
+                 "samples without substrate")) if n]
             self.lbl_db.setText(f"{where}<br>{db_status(db)}<br>{len(db.sample_names())} samples, "
-                                f"{int(self.full['id'].notna().sum())} measurements")
+                                f"{len(meas)} measurements" + (f"<br>Missing: {', '.join(gaps)}" if gaps else ""))
             ar_root = archive_root(self, ask=False)
             self.lbl_arch.setText(ar_root or "not set (asked at the first archiving)")
             last = db.get_meta("elab_last_sync")
