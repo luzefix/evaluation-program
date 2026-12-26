@@ -7,9 +7,11 @@ Every export becomes one table row inside the day block of the measurement::
       <table> header row | row | row ... </table>
     </details>
 
-A row always has the same parts, in this order (empty parts are left out):
-title, stamp, note, ``Messparameter`` (short list), ``Ergebnisse`` (table), footer
-(data paths and Ref); the figure on the right.
+A row always looks the same (empty parts are left out). Left: title, note, one line of measurement
+parameters, the main results. Right: the figure. Everything needed only for looking something up
+(further results, evaluation settings, paths, Ref) is in one accordion ``Details``. In a thin-film
+entry the same parts go to the fixed place of the method: main results in its left cell, the figure
+under 'Overview:', the details into the template's 'Detailed Information'.
 
 Which parameters and results a technique shows is set in :mod:`evalprog.db.labbook_config`.
 This module has no Qt and no network code: :func:`insert_row` works on the HTML text.
@@ -21,7 +23,7 @@ import html
 import math
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 
@@ -30,8 +32,8 @@ from . import labbook_config as cfg
 PROGRAM = "Auswerteprogramm"
 ROW_WIDTH = "40%"
 IMG_WIDTH = 600
-LONG_LIST = 8          # from this many lines on, a list/table goes into an accordion
-LONG_NOTE = 400        # characters
+LONG_NOTE = 400        # characters (crystal growth: longer notes go into an accordion)
+MAX_ROWS = 12          # a series with more curves than this has its results table in the details
 
 TABLE_HEAD = ('<table style="width: 100%; border-collapse: collapse;" border="1"><tbody>\n'
               f'<tr><td style="width: {ROW_WIDTH};"><strong>Notizen, Parameter, Auswertung</strong></td>'
@@ -39,7 +41,8 @@ TABLE_HEAD = ('<table style="width: 100%; border-collapse: collapse;" border="1"
 TABLE_TAIL = "</tbody></table>"
 
 _UNITS = {"deg": "°", "degree": "°", "Ohm": "Ω", "ohm": "Ω", "um": "µm", "uA": "µA", "uV": "µV",
-          "Ohm cm": "Ω cm", "Ohm m": "Ω m", "arcsec": "″", "1/A": "1/Å"}
+          "Ohm cm": "Ω cm", "Ohm m": "Ω m", "arcsec": "″", "1/A": "1/Å",
+          "uOhm cm": "µΩ cm", "g/cm^3": "g/cm³", "m^3/C": "m³/C"}
 _PREFIX = {"p": 1e-12, "n": 1e-9, "µ": 1e-6, "u": 1e-6, "m": 1e-3, "": 1.0, "k": 1e3, "M": 1e6, "G": 1e9}
 _SI_BASE = ("A", "V", "Hz", "Ω", "m", "s")
 _SI_STEPS = [(1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p")]
@@ -54,6 +57,10 @@ def unit_text(u) -> str:
 
 def _is_num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _is_nan(v) -> bool:
+    return isinstance(v, float) and math.isnan(v)
 
 
 def _split_unit(u: str):
@@ -135,11 +142,36 @@ class Row:
     key: list = field(default_factory=list)         # main results 'name = value unit' (KEY_RESULTS)
     archive: list = field(default_factory=list)     # chair-drive archive folder(s) of the evaluation
     details: list = field(default_factory=list)     # (accordion title, text): evaluation settings
+    groups: list = field(default_factory=list)      # per curve: (label, main results, further results)
+    aliases: list = field(default_factory=list)     # other titles under which this row may be in the entry
     mp: str = ""                                    # measurement-plan task of the raw file, e.g. 'MP-007'
 
     @property
     def section(self) -> str:
         return cfg.SECTIONS[cfg.technique(self.technique)["section"]]
+
+    @property
+    def row_title(self) -> str:
+        """Title in a day block: the section heading above already names the method, so a row that is
+        only called like its section shows the file name instead."""
+        return file_stem(self.data[0]) if self.title == self.section and self.data else self.title
+
+
+def file_stem(path) -> str:
+    name = re.split(r"[\\/]", str(path))[-1]
+    return re.sub(r"\.[A-Za-z][A-Za-z0-9]{0,6}$", "", name)
+
+
+def short_title(title: str, technique: str, paths=(), thin: bool = False) -> str:
+    """Default title without what the place in the entry says anyway: 'XRD: long file name.xy' becomes
+    the name of the method (thin film) or the file name (day block). Other titles stay."""
+    names = [re.split(r"[\\/]", str(p))[-1] for p in paths if p]
+    generic = title.strip() in ("", technique) or any(n and n in title for n in names)
+    if not generic:
+        return title
+    if thin or not names:
+        return cfg.SECTIONS[cfg.technique(technique)["section"]] if technique in cfg.TECHNIQUES else technique
+    return file_stem(names[0]) + (f" (+{len(set(names)) - 1})" if len(set(names)) > 1 else "")
 
 
 def new_ref(now: datetime | None = None) -> str:
@@ -174,7 +206,7 @@ def _lookup(m, source: str):
     """Value and unit of a parameter: results first, then settings (several sources with '|')."""
     for s in source.split("|"):
         for r in m.results:
-            if r.key == s and not r.label and r.value not in (None, ""):
+            if r.key == s and not r.label and r.value not in (None, "") and not _is_nan(r.value):
                 return r.value, r.unit
         st = m.settings or {}
         if s in st and st[s] not in (None, "", [], ()):
@@ -237,7 +269,7 @@ def _results_of_one(technique: str, m, prefix: str, pats=None) -> list:
 
     picked = []
     for r in m.results:
-        if r.value in (None, "") or per_peak(r) or r.key in hide:
+        if r.value in (None, "") or _is_nan(r.value) or per_peak(r) or r.key in hide:
             continue
         if not pats:
             if _is_num(r.value):
@@ -252,7 +284,7 @@ def _results_of_one(technique: str, m, prefix: str, pats=None) -> list:
         picked = picked[:6]
     out = []
     for _, r in picked:
-        name = r.key[4:] if r.key.startswith("fit:") else r.key
+        name = r.key[4:] if r.key.startswith("fit:") else cfg.NAMES.get(r.key, r.key)
         if r.label:
             name += f" [{r.label}]"
         if _is_num(r.value):
@@ -276,6 +308,22 @@ def results_of(technique: str, ms) -> list:
     return out
 
 
+def groups_of(technique: str, ms) -> list:
+    """[(curve label, main results, further results)] per measurement; main = ``KEY_RESULTS``,
+    for a technique without key results the first four."""
+    out = []
+    for m in ms:
+        tech = m.technique or technique
+        rest = _results_of_one(tech, m, "")
+        if tech in cfg.KEY_RESULTS:
+            main = _main_results(tech, m, "")
+        else:
+            main = rest[:4]
+        lab = m.label or (file_stem(m.raw_path) if m.raw_path else "")
+        out.append((lab, main, [r for r in rest if r not in main]))
+    return [g for g in out if g[1] or g[2]]
+
+
 def build_row(technique: str, ms, title: str, note: str = "", user: str = "", data=(), figures=(),
               ref: str = "", when: datetime | None = None, with_results: bool = True,
               archive=()) -> Row:
@@ -292,7 +340,8 @@ def build_row(technique: str, ms, title: str, note: str = "", user: str = "", da
                summary=summary_of(technique, tech_ms),
                key=key_lines(technique, tech_ms) if with_results else [],
                archive=list(dict.fromkeys(str(a) for a in archive if a)),
-               details=details_of(technique, tech_ms), mp=mp)
+               details=details_of(technique, tech_ms), mp=mp,
+               groups=groups_of(technique, ms) if with_results else [])
 
 
 _MP_RE = re.compile(r"(?<![A-Za-z0-9])MP[-_ ]?(\d{1,4})(?!\d)", re.I)
@@ -370,8 +419,15 @@ def key_results(technique: str, ms) -> list:
         if len(ms) > 1:
             lab = m.label or (Path(str(m.raw_path)).stem if m.raw_path else "")
             prefix = f"{lab}: " if lab else ""
-        out += [r for r in _results_of_one(technique, m, prefix, pats) if _is_num_text(r[1])]
+        out += _main_results(technique, m, prefix)
     return out
+
+
+def _main_results(technique: str, m, prefix: str) -> list:
+    """Key results of one measurement (numbers only, not those of the substrate)."""
+    res = [r for r in _results_of_one(technique, m, prefix, cfg.KEY_RESULTS[technique])
+           if _is_num_text(r[1]) and not r[0].endswith("[substrate]")]
+    return res
 
 
 def _is_num_text(text: str) -> bool:
@@ -397,52 +453,100 @@ def _accordion(summary: str, inner: str) -> str:
 
 
 def _results_table(rows) -> str:
-    out = ['<table style="border-collapse: collapse;" border="1"><tbody>',
-           "<tr><td><strong>Größe</strong></td><td><strong>Wert</strong></td><td><strong>Einheit</strong></td></tr>"]
-    out += [f"<tr><td>{_esc(n)}</td><td>{_esc(v)}</td><td>{_esc(u)}</td></tr>" for n, v, u in rows]
-    out.append("</tbody></table>")
-    return "".join(out)
+    """Quantity | value | unit (synthesis block of a crystal growth)."""
+    out = [["<strong>Größe</strong>", "<strong>Wert</strong>", "<strong>Einheit</strong>"]]
+    return _table(out + [[_esc(x) for x in r] for r in rows])
+
+
+def _table(rows) -> str:
+    return ('<table style="border-collapse: collapse;" border="1"><tbody>'
+            + "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows) + "</tbody></table>")
+
+
+def _series_table(groups, i: int) -> str:
+    """One line per curve, one column per quantity (``i``: 1 main, 2 further results)."""
+    cols: dict = {}
+    for g in groups:
+        for n, _, u in g[i]:
+            cols.setdefault(n, []).append(u)
+    if not cols:
+        return ""
+    same = {n: us[0] if len(set(us)) == 1 else None for n, us in cols.items()}     # common unit -> heading
+    rows = [[""] + [f"<strong>{_esc(n)}</strong>" + (f" ({_esc(same[n])})" if same[n] else "") for n in cols]]
+    for g in groups:
+        have = {n: (v, u) for n, v, u in g[i]}
+        if have:
+            rows.append([_esc(g[0])] + [_esc(have[n][0] + (f" {have[n][1]}" if same[n] is None and have[n][1] else ""))
+                                        if n in have else "" for n in cols])
+    return _table(rows)
+
+
+def _lines(rows) -> str:
+    return "<br />".join(_qty(*r) for r in rows)
+
+
+def _long_series(row: Row) -> bool:
+    return len(row.groups) > MAX_ROWS
+
+
+def results_html(row: Row) -> str:
+    """The main results that are always visible: lines, for several curves one table."""
+    if len(row.groups) == 1:
+        return f"<p>{_lines(row.groups[0][1])}</p>" if row.groups[0][1] else ""
+    if _long_series(row):
+        return f"<p>{len(row.groups)} Kurven, Werte in den Details</p>"
+    return _series_table(row.groups, 1)
+
+
+def note_html(row: Row) -> str:
+    return "<p>" + _esc(row.note).replace("\n", "<br />") + "</p>" if row.note else ""
+
+
+STAND = "Stand"
+
+
+def details_table(row: Row, thin: bool = False, previous: str = "") -> str:
+    """What is needed only for looking something up, as one table; the same for every method.
+    Its last line ('Stand') carries the Ref by which the program finds the export again.
+    ``thin``: with title and parameters, which a day block shows elsewhere."""
+    when = row.when or datetime.now()
+    rows = []
+    if thin and row.params:
+        rows.append(("Messparameter", _lines(row.params)))
+    if len(row.groups) == 1:
+        if row.groups[0][2]:
+            rows.append(("Weitere Ergebnisse", _lines(row.groups[0][2])))
+    elif row.groups:
+        if _long_series(row):
+            rows.append(("Ergebnisse", _series_table(row.groups, 1)))
+        more = _series_table(row.groups, 2)
+        if more:
+            rows.append(("Weitere Ergebnisse", more))
+    for title, text in row.details:
+        rows.append((title, _esc(text).replace("\n", "<br />")))
+    if row.data:
+        rows.append(("Daten", "<br />".join(_esc(d) for d in row.data)))
+    if row.archive:
+        rows.append(("Archiv", "<br />".join(_esc(d) for d in row.archive)))
+    rows.append((STAND, f"{when:%Y-%m-%d %H:%M}, " + (f"{_esc(row.user)}, " if row.user else "")
+                 + f"{PROGRAM} · Ref: {_esc(row.ref)}"))
+    head = f'<tr><td colspan="2"><strong>{_esc(row.title)}</strong></td></tr>' if thin else ""
+    tail = f'<tr><td colspan="2">{previous}</td></tr>' if previous else ""
+    return ('<table style="border-collapse: collapse; margin-bottom: 8px;" border="1"><tbody>' + head
+            + "".join(f'<tr><td style="vertical-align: top;">{k}</td><td>{v}</td></tr>' for k, v in rows)
+            + tail + "</tbody></table>")
 
 
 def row_html(row: Row) -> str:
-    """``<tr>`` for the section table (LABBOOK_STYLE.md 2.4)."""
-    right = "".join(f'<p><img src="{_esc(u)}" alt="{_esc(row.title)}" width="{IMG_WIDTH}" /></p>'
+    """``<tr>`` for the section table of a day block (LABBOOK_STYLE.md 2.4)."""
+    right = "".join(f'<p><img src="{_esc(u)}" alt="{_esc(row.row_title)}" width="{IMG_WIDTH}" /></p>'
                     for u in row.figures)
-    return (f'<tr><td style="vertical-align: top; width: {ROW_WIDTH};">' + _left_html(row)
-            + f'</td><td style="vertical-align: top;">{right}</td></tr>')
-
-
-def _left_html(row: Row) -> str:
-    """Title, stamp, note, Messparameter, Ergebnisse, footer: the text part of every export."""
-    when = row.when or datetime.now()
-    left = [f"<p><strong>{_esc(row.title)}</strong><br /><em>{when:%Y-%m-%d %H:%M}, "
-            + (f"{_esc(row.user)}, " if row.user else "") + f"{PROGRAM}</em></p>"]
-    if row.note:
-        note = "<p>" + _esc(row.note).replace("\n", "<br />") + "</p>"
-        left.append(_accordion("Notiz", note) if len(row.note) >= LONG_NOTE else note)
+    left = f"<p><strong>{_esc(row.row_title)}</strong></p>" + note_html(row)
     if row.params:
-        items = "<ul>" + "".join(f"<li>{_qty(*p)}</li>" for p in row.params) + "</ul>"
-        left.append("<p><strong>Messparameter</strong></p>"
-                    + (_accordion("Messparameter", items) if len(row.params) >= LONG_LIST else items))
-    if row.results:
-        left.append("<p><strong>Ergebnisse</strong></p>")
-        if len(row.results) >= LONG_LIST:
-            left.append("<ul>" + "".join(f"<li>{_qty(*r)}</li>" for r in row.results[:3]) + "</ul>")
-            left.append(_accordion(f"Ergebnisse ({len(row.results)} Zeilen)", _results_table(row.results)))
-        else:
-            left.append(_results_table(row.results))
-    for title, text in row.details:
-        left.append(_accordion(title, f"<pre>{_esc(text)}</pre>"))
-    foot = []
-    if row.data:
-        foot.append("Daten: " + ", ".join(_esc(d) for d in row.data))
-    if row.archive:
-        foot.append("Archiv: " + ", ".join(_esc(d) for d in row.archive))
-    if row.ref:
-        foot.append(f"Ref: {_esc(row.ref)}")
-    if foot:
-        left.append("<p><em>" + " · ".join(foot) + "</em></p>")
-    return "".join(left)
+        left += "<p>" + " · ".join(_qty(*p) for p in row.params) + "</p>"
+    left += results_html(row) + _accordion("Details", details_table(row))
+    return (f'<tr><td style="vertical-align: top; width: {ROW_WIDTH};">{left}</td>'
+            f'<td style="vertical-align: top;">{right}</td></tr>')
 
 
 # ------------------------------------------------------------------ placing a row in the body
@@ -508,7 +612,8 @@ def _hoist_previous(frag: str):
     for s, e, _ in sorted(_pairs(frag, "details"), key=lambda x: x[0]):
         sm = re.match(r"<details[^>]*>\s*<summary[^>]*>(.*?)</summary>", frag[s:e], re.S | re.I)
         if sm and _text(sm.group(1)).startswith(PREV_TITLE):
-            return frag[:s] + frag[e:], _inner(frag[s:e], "details")
+            rest = re.sub(r'<tr[^>]*>\s*<td colspan="2">\s*</td>\s*</tr>', "", frag[:s] + frag[e:])
+            return rest, _inner(frag[s:e], "details")
     return frag, ""
 
 
@@ -667,14 +772,23 @@ def find_slot(body: str, label: str, left: bool = False):
     return None
 
 
-def key_html(row: Row) -> str:
+def _thin_heading(row: Row, label: str) -> str:
+    """'2026-12-14', or 'Rocking curve, 2026-12-14' for an export the method name does not cover."""
+    named = row.title == row.section and (label.lower() in row.title.lower()
+                                          or cfg.technique(row.technique)["section"] in ("afm", "ellipso"))
+    return row.day if named else f"{row.title}, {row.day}"
+
+
+def key_html(row: Row, label: str = "") -> str:
     """Main results of an export for the left cell of its method row (thin-film entry)."""
-    if not row.key:
-        return ""
-    when = row.when or datetime.now()
-    lines = "<br />".join(_esc(x) for x in row.key)
-    return (f"<p><strong>{when:%Y-%m-%d}</strong><br />{lines}<br />"
-            f"<span style=\"font-size: 70%; color: #888888;\">Ref: {_esc(row.ref)}</span></p>")
+    res = results_html(row)
+    if len(row.groups) == 1 and res:
+        res = "<br />" + res[3:-4]
+        table = ""
+    else:
+        res, table = "", res
+    return (f"<p><strong>{_esc(_thin_heading(row, label))}</strong>{res}<br />"
+            f"<span style=\"font-size: 70%; color: #888888;\">Ref: {_esc(row.ref)}</span></p>{table}")
 
 
 def _empty_slot_row(label: str) -> str:
@@ -707,43 +821,83 @@ def _innermost(body: str, tag: str, i: int):
     return max(hits, key=lambda x: x[0]) if hits else None
 
 
+def _own_table(body: str, i: int):
+    """(start, end) of the details table (:func:`details_table`) whose 'Stand' line is at ``i``."""
+    tab = _innermost(body, "table", i)
+    if tab:
+        for rs, re_ in _top_rows(body, *tab):
+            cells = _top_cells(body, rs, re_)
+            if rs < i < re_ and cells and _text(body[cells[0][0]:cells[0][1]]) == STAND:
+                return tab
+    return None
+
+
+def ref_key(ref: str) -> str:
+    """The random part of a Ref; it is also in the file name of the figure."""
+    return ref.rsplit("-", 1)[-1]
+
+
+def _figure_paras(body: str, ref: str) -> list:
+    """(start, end) of the paragraphs with the figure of ``ref`` (not those in an accordion)."""
+    det = _pairs(body, "details")
+    pat = re.compile(rf'<img[^>]*src="[^"]*{re.escape(ref_key(ref))}[^"]*"', re.I)
+    return [(s, e) for s, e, _ in _pairs(body, "p")
+            if pat.search(body[s:e]) and not any(a < s < b for a, b, _ in det)]
+
+
 def remove_ref(body: str, ref: str, keep: dict | None = None) -> str:
-    """Remove an earlier thin-film export with this Ref (overview paragraph and detail accordion).
-    ``keep``, if given, receives the removed figure paragraph (``figs``) and detail accordion
-    (``detail``) so that the caller can keep them as a previous evaluation."""
+    """Remove an earlier export with this Ref from the characterisation table: main results, figure and
+    details. Nothing outside that table is touched. ``keep``, if given, receives the removed figure
+    paragraph (``figs``) and details (``detail``) for the block of previous evaluations."""
+    t = find_char_table(body)
+    if t is None:
+        return body
+    keep = {} if keep is None else keep
+    part = body[t[0]:t[1]]
+    for s, e in sorted(_figure_paras(part, ref), reverse=True):
+        keep["figs"] = part[s:e] + keep.get("figs", "")
+        part = part[:s] + part[e:]
     for _ in range(10):
-        i = body.find(f"Ref: {ref}")
+        i = part.find(f"Ref: {ref}")
         if i < 0:
             break
-        p = _innermost(body, "p", i)
-        d = _innermost(body, "details", i)
-        if p and "<img" in body[p[0]:p[1]]:
+        own = _own_table(part, i)
+        p = _innermost(part, "p", i)
+        d = _innermost(part, "details", i)
+        if own:
+            hit = own
+            keep["detail"] = part[own[0]:own[1]]
+        elif p and "<img" in part[p[0]:p[1]]:                     # layout before 2026-12-26
             hit = p
-            if keep is not None:
-                keep["figs"] = keep.get("figs", "") + body[p[0]:p[1]]
-        elif d and not ("Detailed Information" in _text(body[d[0]:body.find("</summary>", d[0]) + 10])):
+            keep["figs"] = keep.get("figs", "") + part[p[0]:p[1]]
+        elif d and "Detailed Information" not in _text(part[d[0]:part.find("</summary>", d[0]) + 10]):
             hit = d
-            if keep is not None:
-                keep["detail"] = body[d[0]:d[1]]
+            keep["detail"] = _inner(part[d[0]:d[1]], "details")
         elif p:
             hit = p
+            tab = re.match(r"\s*<table\b", part[p[1]:], re.I)      # main results of a series
+            if tab and re.match(r"\s*<table[^>]*>\s*(?:<tbody>\s*)?<tr[^>]*>\s*<td[^>]*>(?:\s|&nbsp;)*</td>",
+                                part[p[1]:], re.I):              # ours: first heading cell is empty
+                hit = p[0], min(b for a, b, _ in _pairs(part, "table") if a == p[1] + tab.end() - len("<table"))
         else:
             break
-        body = body[:hit[0]] + body[hit[1]:]
-    return body
+        part = part[:hit[0]] + part[hit[1]:]
+    return body[:t[0]] + part + body[t[1]:]
 
 
-def thin_film_html(row: Row, previous: str = "") -> tuple[str, str]:
-    """(overview, detail) of an export into a thin-film entry: figure + caption under 'Overview:',
-    parameters and results as an accordion inside 'Detailed Information'. ``previous`` is the
-    collapsed block of superseded evaluations of the same Ref."""
-    when = row.when or datetime.now()
+def thin_film_html(row: Row, previous: str = "", label: str = "") -> tuple[str, str]:
+    """(overview, detail) of an export into a thin-film entry: figure, short caption and note under
+    'Overview:', the details table for 'Detailed Information'. ``previous`` is the collapsed block
+    of superseded evaluations of the same Ref."""
     imgs = "<br />".join(f'<img src="{_esc(u)}" alt="{_esc(row.title)}" width="{IMG_WIDTH}" />'
                          for u in row.figures)
-    cap = f"<em>{_esc(row.title)}, {when:%Y-%m-%d} · Ref: {_esc(row.ref)}</em>"
-    overview = f"<p>{imgs}<br />{cap}</p>" if imgs else f"<p>{cap}</p>"
-    detail = _accordion(f"{row.title} ({when:%Y-%m-%d})", _left_html(row) + previous)
-    return overview, detail
+    note = _esc(row.note).replace("\n", "<br />")
+    head = _thin_heading(row, label)                 # only the day: it is in the left cell already
+    cap = [f"<em>{_esc(head)}</em>"] if head != row.day else []
+    overview = "<p>" + "<br />".join([imgs, *cap, *([note] if note else [])]) + "</p>" if imgs else ""
+    if not imgs and note:                # without figure nothing marks the paragraph: note into the details
+        row = replace(row, details=[("Notiz", row.note)] + list(row.details))
+    return overview, details_table(row, thin=True, previous=previous)
 
 
 def insert_thin_film(body: str, label: str, row: Row, template_table: str | None = None) -> str:
@@ -754,15 +908,12 @@ def insert_thin_film(body: str, label: str, row: Row, template_table: str | None
     body = remove_ref(body or "", row.ref, keep) if row.ref else (body or "")
     previous = ""
     if keep.get("detail"):
-        old = _inner(keep["detail"], "details")
-        previous = _previous_html([_previous_item(old, row.ref, keep.get("figs", ""))])
+        previous = _previous_html([_previous_item(keep["detail"], row.ref, keep.get("figs", ""))])
     body = ensure_slot(body, label, template_table)
-    key = key_html(row)
-    if key:                                          # main results under the method name (left cell)
-        ls, le = find_slot(body, label, left=True)
-        body = body[:le - len("</td>")] + key + body[le - len("</td>"):]
+    ls, le = find_slot(body, label, left=True)       # main results under the method name (left cell)
+    body = body[:le - len("</td>")] + key_html(row, label) + body[le - len("</td>"):]
     cs, ce = find_slot(body, label)
-    overview, detail = thin_film_html(row, previous)
+    overview, detail = thin_film_html(row, previous, label)
     det = None
     for s, e, d in _pairs(body, "details", cs, ce):
         if d == 0 and "Detailed Information" in _text(body[s:body.find("</summary>", s) + 10]):
@@ -866,26 +1017,54 @@ def refs_in(body: str) -> list:
     return list(dict.fromkeys(m.group(1) for m in _REF_RE.finditer(body or "")))
 
 
-def find_ref(body: str, title: str, data=()) -> str:
-    """Ref of an earlier export with this title (and these data files) in the entry, '' if none.
+def _ref_parts(body: str, ref: str):
+    """(titles, text, figure?) of what the program wrote for ``ref``: the row of a day block, or the
+    parts in the characterisation table of a thin-film entry."""
+    char = find_char_table(body)
+    frags = []
+    for m in re.finditer(re.escape(f"Ref: {ref}"), body):
+        i = m.start()
+        if char and char[0] < i < char[1]:
+            det = _innermost(body, "details", i)
+            if det and "Detailed Information" in _text(body[det[0]:body.find("</summary>", det[0]) + 10]):
+                det = None
+            hits = [_own_table(body, i), det, _innermost(body, "p", i)]
+        else:
+            hits = [_find_ref_row(body, ref)]
+        frags += [body[h[0]:h[1]] for h in hits if h]
+    frags += [body[s:e] for s, e in _figure_paras(body, ref)]
+    titles = []
+    for f in frags:
+        st = re.search(r"<strong[^>]*>(.*?)</strong>", f, re.S | re.I)
+        titles += [_text(st.group(1))] if st else [_text(f).split(" · Ref:")[0]]
+    return titles, " ".join(_text(f) for f in frags), any("<img" in f for f in frags)
+
+
+def find_ref(body: str, title, data=(), thin: bool = False) -> str:
+    """Ref of an earlier export with this title (or one of several) and these data files, '' if none.
 
     The Ref is read from the entry itself, so sending the same evaluation again replaces its row,
-    also after a restart of the program, on another computer or from another tab. The title is
-    compared as shown (LABBOOK_STYLE.md 5.3: the same evaluation has the same Ref)."""
-    want = _text(_esc(title)) if title else ""
-    data = [str(d) for d in data if d]
+    also after a restart of the program, on another computer or from another tab (LABBOOK_STYLE.md
+    5.3). ``thin``: only exports in the characterisation table count, rows of day blocks stay."""
+    if thin:
+        t = find_char_table(body or "")
+        body = body[t[0]:t[1]] if t else ""
+    want = {_text(_esc(x)) for x in ([title] if isinstance(title, str) else title) if x}
+    data = [_text(_esc(d)) for d in data if d]
     found = ""
     for ref in refs_in(body):
-        texts = []
-        for m in re.finditer(re.escape(f"Ref: {ref}"), body):
-            ctx = _innermost(body, "tr", m.start()) or _innermost(body, "p", m.start())
-            texts.append(_text(body[ctx[0]:ctx[1]]) if ctx else "")
-            d = _innermost(body, "details", m.start())          # thin-film detail accordion
-            if d:
-                texts.append(_text(body[d[0]:d[1]]))
-        if any(want and want in t for t in texts) and (not data or any(all(x in t for x in data) for t in texts)):
+        titles, text, _ = _ref_parts(body, ref)
+        if want & set(titles) and all(x in text for x in data):
             found = ref
     return found
+
+
+def titles_of(row: Row) -> list:
+    """All titles under which ``row`` may already be in the entry (also from older versions)."""
+    out = [row.title, row.row_title, *row.aliases]
+    if row.mp:
+        out += [f"{row.mp} · Auswertung: {a}" for a in row.aliases]
+    return list(dict.fromkeys(x for x in out if x))
 
 
 # ------------------------------------------------------------------ head block 'Übersicht'
@@ -934,19 +1113,9 @@ def ref_info(body: str) -> dict:
     live Ref in the entry (used by the consistency check)."""
     out = {}
     for ref in refs_in(body):
-        title, fig = "", False
-        for m in re.finditer(re.escape(f"Ref: {ref}"), body):
-            ctx = _innermost(body, "tr", m.start()) or _innermost(body, "p", m.start())
-            if not ctx:
-                continue
-            frag = body[ctx[0]:ctx[1]]
-            fig = fig or "<img" in frag
-            st = re.search(r"<strong[^>]*>(.*?)</strong>", frag, re.S | re.I)
-            if st and not title:
-                title = _text(st.group(1))
-            elif not title:
-                title = _text(frag).split(" · Ref:")[0]
-        out[ref] = {"title": title, "figure": fig}
+        titles, _, fig = _ref_parts(body, ref)
+        named = [x for x in titles if not re.fullmatch(r"\d{4}-\d\d-\d\d", x)] or titles or [""]
+        out[ref] = {"title": named[0], "figure": fig}
     return out
 
 

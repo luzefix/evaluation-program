@@ -138,7 +138,7 @@ class GrowthGridMixin:
         out = []
         for c, fields, combo in self._editors:
             name = (c.layer + c.label).strip()
-            vals, chem = {}, None
+            vals, chem, clear = {}, None, []
             for k, ed in fields.items():
                 if not ed.isEnabled():
                     continue
@@ -147,14 +147,19 @@ class GrowthGridMixin:
                 except ValueError:
                     raise ValueError(f"{name}: '{ed.text()}' is not a number") from None
                 old = (c.values or {}).get(k)
+                if v is None and old not in (None, ""):
+                    clear.append(k)                     # a filled field was emptied
                 if v is None or v == old:
                     continue
                 if isinstance(v, float) and k in ("mass", "volume") and not 0 < v < 1e5:
                     raise ValueError(f"{name}: {v:g} is not plausible")
                 vals[k] = v
             if combo is not None and combo.isEnabled():
-                chem = combo.currentData()
                 txt = combo.currentText().strip()
+                # the index stays at the old entry while another text is typed (or the text deleted)
+                chem = combo.currentData() if txt == combo.itemText(combo.currentIndex()).strip() else None
+                if not txt and (c.values or {}).get("chem"):
+                    clear.append("chem")
                 if chem is None and txt and txt != (c.values or {}).get("chem"):
                     match = [r for r in self.resources if txt in (r.title, r.label)]
                     if not match:
@@ -163,8 +168,8 @@ class GrowthGridMixin:
                     chem = match[0]
                 if chem is not None and chem.id == (c.values or {}).get("chem_id"):
                     chem = None
-            if vals or chem is not None:
-                out.append(P.Edit(c.row, c.col, c.text, vals, chem))
+            if vals or chem is not None or clear:
+                out.append(P.Edit(c.row, c.col, c.text, vals, chem, tuple(clear)))
         return out
 
 

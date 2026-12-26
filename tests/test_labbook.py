@@ -53,11 +53,53 @@ def test_row_layout_same_for_all():
         row = labbook.build_row(tech, [m], "t", note="n", user="U", data=["\\\\srv\\x"], figures=["img.png"],
                                 when=WHEN)
         tr = labbook.row_html(row)
-        parts = ["t</strong>", "2026-12-03 18:20, U, Auswerteprogramm", "<p>n</p>",
-                 "<strong>Messparameter</strong>", "<strong>Ergebnisse</strong>", "Daten: \\\\srv\\x · Ref: ap/",
-                 '<img src="img.png"']
+        parts = ["t</strong>", "<p>n</p>", "<summary>Details</summary>", "Daten", "\\\\srv\\x",
+                 "Stand", "2026-12-03 18:20, U, Auswerteprogramm · Ref: ap/", '<img src="img.png"']
         pos = [tr.index(p) for p in parts]
         assert pos == sorted(pos), tech
+        assert tr.count("<details") == 1 and tr.count(row.ref) == 1 and tr.count("srv") == 1      # nothing twice
+
+
+def test_series_is_one_table():
+    ms = [_rh(T) for T in (2.0, 5.0)]
+    tr = labbook.row_html(labbook.build_row("R(H)", ms, "series", when=WHEN))
+    visible = tr[:tr.index("<details")]
+    assert "<strong>R_H [Vxy]</strong> (m³/C)" in visible and "<td>5.0 K</td><td>" in visible
+    many = labbook.build_row("R(H)", [_rh(float(T)) for T in range(2, 30)], "series", when=WHEN)
+    tr = labbook.row_html(many)
+    assert "28 Kurven" in tr[:tr.index("<details")] and tr.index("<strong>R_H [Vxy]") > tr.index("<details")
+
+
+def test_short_title_and_old_row_found():
+    p = "20261203_LSCO56.xy"
+    assert labbook.short_title(f"XRD: {p}", "XRD", [p], thin=True) == "XRD 2θ-ω"
+    assert labbook.short_title("R(H): a b.dat", "R(H)", ["G:\\x\\a b.dat"]) == "a b"
+    assert labbook.short_title("H ∥ b series", "R(H)", [p]) == "H ∥ b series"
+    row = labbook.build_row("XRD", [_xrd()], "XRD 2θ-ω", data=["\\\\srv\\" + p], figures=["n.png"], when=WHEN)
+    row.aliases = [f"XRD: {p}"]
+    old_ref = "ap/20261201-1000-abcdef"
+    key = f"<p><strong>2026-12-01</strong><br>c = 1 Å<br><span>Ref: {old_ref}</span></p>"
+    fig = f'<p><img src="app/download.php?name=o.png" /><br><em>XRD: {p}, 2026-12-01 · Ref: {old_ref}</em></p>'
+    det = (f"<details><summary>XRD: {p} (2026-12-01)</summary><p><strong>XRD: {p}</strong></p>"
+           f"<p><em>Daten: \\\\srv\\{p} · Ref: {old_ref}</em></p></details>")
+    old = TEMPLATE.replace("<tr><td>XRD</td><td><p>Overview:</p><details><summary>Detailed Information</summary>",
+                           f"<tr><td>XRD{key}</td><td><p>Overview:</p>{fig}<details><summary>Detailed "
+                           f"Information</summary>{det}")
+    assert labbook.find_ref(old, labbook.titles_of(row), row.data, thin=True) == old_ref
+    row.ref = old_ref
+    body = labbook.insert_thin_film(old, "XRD", row)
+    assert "c = 1 Å" not in body and body.count(f"Ref: {old_ref}") == 2
+    assert body.index("name=o.png") > body.index("Previous evaluations") > body.index("Detailed Information")
+    # another evaluation of the same file is not mistaken for it, although it is in the same table row
+    fr = labbook.build_row("XRF", [_xrd()], "Laue fringes / superlattice", data=row.data, when=WHEN)
+    body = labbook.insert_thin_film(body, "XRD", fr)
+    assert labbook.find_ref(body, [fr.title], fr.data, thin=True) == fr.ref
+    assert labbook.find_ref(body, [row.title], row.data, thin=True) == old_ref
+    # rows of a day block in a thin-film entry are never touched by an export to the fixed place
+    day = labbook.insert_row(TEMPLATE, row.day, row.section, labbook.row_html(row), row.ref)
+    assert labbook.find_ref(day, [row.title, row.row_title], row.data) == old_ref
+    assert labbook.find_ref(day, [row.title, row.row_title], row.data, thin=True) == ""
+    assert "Messtag" in labbook.remove_ref(day, old_ref)
 
 
 def test_insert_row_day_section_and_replace():
@@ -120,20 +162,22 @@ def _xrd():
 
 
 def test_thin_film_fixed_place():
-    row = labbook.build_row("XRD", [_xrd()], "XRD 2θ-ω", figures=["fig.png"], when=WHEN)
+    row = labbook.build_row("XRD", [_xrd()], "XRD 2θ-ω", figures=["f_REF.png"], when=WHEN)
+    row.figures = [f"fig_{labbook.ref_key(row.ref)}.png"]
+    first = row.figures[0]
     assert row.summary == {"c": [("LSCO", "13.1900 ± 0.0072")]}
     body = labbook.insert_thin_film(TEMPLATE, "XRD", row)
     xrd = body.index("<tr><td>XRD")
     rsm = body.index("<tr><td>RSM")
-    img, det = body.index('src="fig.png"'), body.index("<summary>XRD 2θ-ω (2026-12-03)</summary>")
+    img, det = body.index(f'src="{first}"'), body.index("<strong>XRD 2θ-ω</strong>")
     # figure under "Overview:", parameters/results in the Detailed Information accordion, in the XRD row
     assert xrd < body.index("Overview:", xrd) < img < body.index("Detailed Information", xrd) < det < rsm
-    assert "Messtag" not in body and "Substrat = LSAO" in body[det:rsm]
+    assert "Messtag" not in body and "Substrat = LSAO" in body[det:rsm] and body.count("<details") == TEMPLATE.count("<details")
     # sent again (same Ref): replaced, not doubled
-    row.figures = ["fig2.png"]
+    row.figures = [f"fig2_{labbook.ref_key(row.ref)}.png"]
     body = labbook.insert_thin_film(body, "XRD", row)
-    assert body.count(f"Ref: {row.ref}") == 3 and "fig2.png" in body
-    assert body.count("Previous evaluations") == 1 and body.index("fig.png") > body.index("Previous evaluations")
+    assert body.count(f"Ref: {row.ref}") == 2 and "fig2_" in body
+    assert body.count("Previous evaluations") == 1 and body.index(first) > body.index("Previous evaluations")
     # main results also in the left cell, under the method name (once, also after sending again)
     left = body[xrd:body.index("</td>", xrd + 10)]
     assert "c [LSCO] = 13.1900 ± 0.0072 Å" in left and body.count("c [LSCO] = ") == 1
@@ -142,7 +186,7 @@ def test_thin_film_fixed_place():
                                 "RSM", when=WHEN)
     body = labbook.insert_thin_film(body, "RSM", rsm_row)
     cell = body[body.index("<tr><td>RSM"):body.index("<tr><td>R(T)")]
-    assert "Film already slightly relaxed!" in cell and "old.png" in cell and "<summary>RSM (2026-12-03)" in cell
+    assert "Film already slightly relaxed!" in cell and "old.png" in cell and "<strong>RSM</strong>" in cell
     # summary table: only empty cells
     body, filled, skipped = labbook.fill_summary(body, row.summary)
     assert filled == ["c"] and "<td>13.1900 ± 0.0072</td>" in body
@@ -158,7 +202,7 @@ def test_thin_film_missing_place_from_template():
     body = labbook.insert_thin_film(old, "Atomic Force Microscope", row, table)
     assert body.startswith(old) and "<tr><td>XRD" in body
     afm = body.index("Atomic Force Microscope")
-    assert afm < body.index("<summary>AFM (2026-12-03)") < body.index("<tr><td><p><a href=\"x\">X-ray")
+    assert afm < body.index("<strong>AFM</strong>") < body.index("<tr><td><p><a href=\"x\">X-ray")
     # entry with the table but without the row of a method: row added
     no_rt = TEMPLATE.replace("<tr><td>R(T)</td><td><p>Overview:</p><details><summary>Detailed Information"
                              "</summary></details></td></tr>", "")
@@ -170,8 +214,8 @@ def test_thin_film_missing_place_from_template():
     body = labbook.insert_thin_film(no_rt, "R(T)", rt)
     assert body.count("<table") == no_rt.count("<table") + 1 and "<tr><td>R(T)" in body
     rt_at = body.index("<tr><td>R(T)")
-    assert body.index("Größe", body.index("<tr><td>XRD")) < body.rindex("</tbody>", 0, rt_at) < rt_at
-    assert rt_at < body.index("<summary>R(T) (2026-12-03)") < body.index("Analysis with programs")
+    assert body.index("Stand", body.index("<tr><td>XRD")) < body.rindex("</tbody>", 0, rt_at) < rt_at
+    assert rt_at < body.index("<strong>R(T)</strong>") < body.index("Analysis with programs")
 
 
 def test_old_thin_film_entry_gets_results_bar():

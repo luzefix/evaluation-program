@@ -173,8 +173,8 @@ class Client:
                                       f"this entry (e.g. it belongs to someone else). {msg}") from None
             raise RuntimeError(f"elabFTW error {e.code}: {msg}") from None
 
-    def upload(self, kind: str, eid: int, path, comment: str = "") -> dict:
-        """Attach a file to an entry; returns the upload record (id, long_name, storage, ...)."""
+    def upload(self, kind: str, eid: int, path, comment: str = "", name: str = "") -> dict:
+        """Attach a file to an entry (as ``name`` if given); returns the upload record (id, long_name, storage, ...)."""
         p = Path(path)
         # the lab book is for visualisation only: figures yes, data files no (they go to the chair drive)
         # exception: small 3D models of lamellae, which the lock-in program loads from the entry
@@ -183,11 +183,11 @@ class Client:
                              "are uploaded to the lab book; data files belong on the chair drive.")
         boundary = "----evalprog" + os.urandom(8).hex()
         parts = []
-        for name, value in (("comment", comment),):
-            parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        for key, value in (("comment", comment),):
+            parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n"
                          .encode("utf-8"))
         ctype = "image/png" if p.suffix.lower() == ".png" else "application/octet-stream"
-        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{p.name}\"\r\n"
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name or p.name}\"\r\n"
                      f"Content-Type: {ctype}\r\n\r\n".encode("utf-8") + p.read_bytes() + b"\r\n")
         parts.append(f"--{boundary}--\r\n".encode("utf-8"))
         _, headers, _ = self._request("POST", f"{kind}/{int(eid)}/uploads", b"".join(parts),
@@ -197,7 +197,7 @@ class Client:
         if uid.isdigit():
             return self._get(f"{kind}/{int(eid)}/uploads/{uid}")
         # older instances: take the newest upload with this name
-        ups = [u for u in self._get(f"{kind}/{int(eid)}/uploads") if u.get("real_name") == p.name]
+        ups = [u for u in self._get(f"{kind}/{int(eid)}/uploads") if u.get("real_name") == (name or p.name)]
         if not ups:
             raise RuntimeError("Upload done, but the file could not be found in the entry.")
         return max(ups, key=lambda u: u.get("id", 0))
@@ -353,17 +353,18 @@ def append_row(cfg: dict, kind: str, eid: int, row, figure_paths=(), client: Cli
     ``row.placed`` tells where it went. Returns the entry link."""
     from . import labbook, labbook_config as lcfg
     client = client or Client(cfg)
-    for p in figure_paths or ():
-        if p:
-            row.figures.append(download_url(client.upload(kind, eid, p, comment=row.title)))
-    # read the entry just before writing (figures are uploaded before), change only our part
-    ent = client._get(f"{kind}/{int(eid)}")
-    body = ent.get("body") or ""
     # the same evaluation (title, data) already in the entry: same Ref, so that its row is replaced
     # (and kept under 'Previous evaluations') instead of doubled, also after a restart
-    row.ref = labbook.find_ref(body, row.title, row.data) or row.ref
-    slot = lcfg.thin_film_slot(row.technique)
-    if slot and lcfg.is_thin_film(ent.get("category_title")):
+    ent = client._get(f"{kind}/{int(eid)}")
+    slot = lcfg.thin_film_slot(row.technique) if lcfg.is_thin_film(ent.get("category_title")) else None
+    row.ref = labbook.find_ref(ent.get("body") or "", labbook.titles_of(row), row.data, thin=bool(slot)) or row.ref
+    for p in figure_paths or ():
+        if p:          # the figure is found again by the Ref part in its file name
+            name = f"{Path(p).stem}_{labbook.ref_key(row.ref)}{Path(p).suffix}"
+            row.figures.append(download_url(client.upload(kind, eid, p, comment=row.title, name=name)))
+    # read the entry just before writing (figures are uploaded before), change only our part
+    body = client._get(f"{kind}/{int(eid)}").get("body") or ""
+    if slot:
         tbody = ""
         if labbook.find_char_table(body) is None or (row.summary and labbook.summary_table(body) is None):
             try:

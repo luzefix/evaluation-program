@@ -193,6 +193,7 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         """The grown films: copy one into a new sample, or open it."""
         self.films: list[dict] = []
         self._films_job = None
+        self._films_again = False
         self.ed_filter = QLineEdit()
         self.ed_filter.setPlaceholderText("search: sample, material, substrate, precursor …")
         self.ed_filter.textChanged.connect(lambda _t: self._filter_films())
@@ -260,7 +261,9 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
     def load_films(self):
         """Read the list in the background."""
         if self._films_job is not None:
+            self._films_again = True        # something was written meanwhile: read once more afterwards
             return
+        self._films_again = False
         try:
             c = self.client()
         except Exception as exc:
@@ -275,6 +278,8 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
             self.films = films
             self.lbl_films.setText("")
             self._filter_films()
+            if self._films_again:
+                self.load_films()
 
         self.lbl_films.setText("Reading the lab book …")
         self._films_job = growth_booking._Job(lambda: self.read_films(c), then)
@@ -372,11 +377,16 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
             out[(c.row, c.col)] = vals
         return out
 
-    def _put(self, typed: dict, only_empty: bool = False) -> int:
+    def _put(self, typed: dict, only_empty: bool = False, empties: bool = False) -> int:
+        """``empties``: also take over emptied fields (what was typed, not the values of another sample)."""
         n = 0
         for c, fields, combo in self._editors:
             for k, text in typed.get((c.row, c.col), {}).items():
                 if not text:
+                    if empties and k == "chem" and combo is not None and combo.isEnabled():
+                        combo.setCurrentIndex(0)
+                    elif empties and k in fields and fields[k].isEnabled():
+                        fields[k].clear()
                     continue
                 if k == "chem":
                     if combo is not None and combo.isEnabled() and not (only_empty and combo.currentText()):
@@ -511,7 +521,7 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         left.addStretch(1)
         right.addStretch(1)
         self.area.setWidget(page)                  # deletes the old blocks
-        self._put(typed)
+        self._put(typed, empties=True)
         self._show_layers()
 
     def _notes(self) -> tuple[dict, str]:
@@ -520,10 +530,25 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                 self.ed_comment.toPlainText().strip())
 
     def _new_notes(self) -> tuple[dict, str] | None:
-        """:meth:`_notes` if they differ from the entry (or template)."""
-        if self.ed_comment is None or self._notes() == P.notes_of(self.body):
+        """:meth:`_notes` if they differ from the entry (or template); layers that are not ticked stay as
+        they are there."""
+        if self.ed_comment is None:
             return None
-        return self._notes()
+        old = P.notes_of(self.body)
+        syringes, comment = self._notes()
+        ticked = self._ticked()
+        syringes = {**{p: n for p, n in old[0].items() if p not in ticked},
+                    **{p: n for p, n in syringes.items() if p in ticked}}
+        return None if (syringes, comment) == old else (syringes, comment)
+
+    def edits(self) -> list[P.Edit]:
+        """What was entered, without the hidden blocks of layers that are not ticked."""
+        ticked, every = self._ticked(), self._editors
+        self._editors = [e for e in every if e[0].layer in ticked or e[0].kind == "eq"]
+        try:
+            return super().edits()
+        finally:
+            self._editors = every
 
     def _show_layers(self):
         for pre, card in self.cards.items():
@@ -748,6 +773,9 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         source_body = c._get(f"experiments/{int(eid)}").get("body") or ""
         source = P.growth_table(source_body)
         by_key, used = {}, set()
+        # usually a link to the batch, which the table does not count as a value
+        batch = next((c.text.split(":", 1)[1].strip() for r in source for c in r
+                      if re.match(r"batch\s*:", c.text, re.I)), "")
         for row in source:
             for cell in row:
                 by_key[(cell.layer, cell.kind, cell.label)] = cell.values or {}
@@ -757,20 +785,47 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
             if pre in used and box.isEnabled():
                 box.setChecked(True)
         self._rebuild()
+        entry, lost = name, []                 # lost: said below: what the new entry has no place for
         k = next((k for k in range(self.cb_substrate.count()) if self.cb_substrate.itemData(k) is not None
                   and self.cb_substrate.itemData(k).id == P.substrate_of(source_body)[0]), -1)
         if k >= 0 and self.cb_substrate.isEnabled():
             self.cb_substrate.setCurrentIndex(k)
-        values = {}
+        elif (sub := P.substrate_of(source_body)[1]) and sub != P.substrate_of(self.body)[1]:
+            lost.append(f"substrate {sub} (not in the inventory list)")
+        values, have = {}, set()
         for row in self.grid:
             for cell in row:
                 if cell.layer in self.layer_boxes and cell.layer not in used:
                     continue
                 if cell.label in NOT_COPIED:
                     continue
-                src = by_key.get((cell.layer, cell.kind, cell.label), {})
+                have.add((cell.layer, cell.kind, cell.label))
+                src = dict(by_key.get((cell.layer, cell.kind, cell.label), {}))
+                if cell.kind == "kv" and cell.label.lower() == "batch" and not src.get("value"):
+                    src["value"] = batch
+                if cell.kind == "prec" and src.get("chem"):
+                    res = self._chemical(src)
+                    if res is None:
+                        lost.append(f"{cell.layer}{cell.label} '{src['chem']}' (not in the chemicals list)")
+                    src["chem"] = res.title if res else ""
                 values[(cell.row, cell.col)] = {k: _num_text(v) for k, v in src.items()
                                                 if k != "chem_id" and k not in NOT_COPIED}
+        for pre, name in P.SYRINGE_LAYERS.items():      # filled in, but without a material: not a used layer
+            if pre and pre not in used and any(
+                    c.layer == pre and c.kind in ("prec", "dep") and any(v not in (None, "") for v in c.values.values())
+                    for row in source for c in row):
+                lost.append(f"{name} (has no material in {entry})")
+        # deposition values of further layers: the template has one block of them, so they go to the comment
+        extra: dict[str, list] = {}
+        for row in source:
+            for cell in row:
+                v = (cell.values or {}).get("value")
+                if cell.kind == "eq" and v is not None and (cell.layer, "eq", cell.label) not in have:
+                    extra.setdefault(cell.layer, []).append(f"{cell.label} = {_num_text(v)} {cell.unit}".strip())
+        moved = [f"{P.SYRINGE_LAYERS.get(p, p.strip() or 'Layer 1')}: " + ", ".join(v) for p, v in extra.items()]
+        if moved:
+            text = self.ed_comment.toPlainText().rstrip()
+            self.ed_comment.setPlainText("\n".join(([text] if text else []) + [m for m in moved if m not in text]))
         for pre, number in P.notes_of(source_body)[0].items():
             if pre in self.syringes and (self.eid is None or not self.syringes[pre].currentText()):
                 self.syringes[pre].setCurrentText(str(number))
@@ -778,8 +833,18 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
             self.ed_reps.setText(stacking)
         # in a new sample the template defaults give way to the other sample's values
         n = self._put(values, only_empty=self.eid is not None)
-        self.lbl.setText(f"{n} field(s) taken over from {html.escape(name)}. Weighed masses, sample and "
-                         "substrate number are not copied. Check the values before writing.")
+        msg = (f"{n} field(s) taken over from {html.escape(name)}. Weighed masses, sample and "
+               "substrate number are not copied. Check the values before writing.")
+        if moved:
+            msg += "<br><b>Written into the comment</b> (no field for it): " + html.escape("; ".join(moved))
+        if lost:
+            msg += "<br><b>⚠ Not taken over:</b> " + html.escape("; ".join(lost))
+        self.lbl.setText(msg)
+
+    def _chemical(self, cell_values: dict) -> P.Resource | None:
+        """The resource of a precursor cell: by its link, else by name (older entries have other spellings)."""
+        by_id = next((r for r in self.resources if r.id == cell_values.get("chem_id")), None)
+        return by_id or G.match_chemical(cell_values["chem"], P.chemicals(self.resources))
 
     def _mark_date(self):
         """A new sample with today's date is pointed out: old growths need their own date."""
@@ -824,6 +889,10 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                 out.append(f"{name}: deposition volume")
         if self._hetero() and not self.ed_reps.text().strip():
             out.append("Heterostructure: repetitions (stacking order)")
+        elif self._hetero():
+            counts = P.layer_counts(self.ed_reps.text().strip()) or {}
+            out += [f"{P.SYRINGE_LAYERS[p]}: in the stacking, but not ticked" for p in counts
+                    if p not in self._ticked()]
         return out
 
     def _missing_ok(self) -> bool:
@@ -936,7 +1005,7 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                 info.append(f"The entry could not be read again ({exc}).")
         QMessageBox.information(self, "MAD growth", "\n\n".join(i for i in info if i))
         growth_booking.check(self, force=True, quiet=True)      # the question about the stock
-        if self.films:
+        if self.films or self._films_job is not None:
             self.load_films()
 
     def _update_db(self, entity: dict, sample: str) -> str:
