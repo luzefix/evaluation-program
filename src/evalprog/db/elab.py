@@ -348,16 +348,17 @@ def append_row(cfg: dict, kind: str, eid: int, row, figure_paths=(), client: Cli
     * thin-film sample entry and a method with a fixed place (XRD, RSM, AFM, R(T), ...): into
       that place of the template's characterisation table (added from the template if missing);
       main values also into the empty cells of the template's summary table;
-    * otherwise: into the 'Messtag' block of the measurement day, under the section of the method.
+    * otherwise: into the section 'Auswertung' (not collapsed), under the heading of the method and
+      the optional ``row.group``.
 
+    The row is added; only if ``row.replace`` names the Ref of a row in the entry, that one is
+    replaced and kept under 'Previous evaluations'.
     ``row.placed`` tells where it went. Returns the entry link."""
     from . import labbook, labbook_config as lcfg
     client = client or Client(cfg)
-    # the same evaluation (title, data) already in the entry: same Ref, so that its row is replaced
-    # (and kept under 'Previous evaluations') instead of doubled, also after a restart
+    row.ref = row.replace or row.ref
     ent = client._get(f"{kind}/{int(eid)}")
     slot = lcfg.thin_film_slot(row.technique) if lcfg.is_thin_film(ent.get("category_title")) else None
-    row.ref = labbook.find_ref(ent.get("body") or "", labbook.titles_of(row), row.data, thin=bool(slot)) or row.ref
     for p in figure_paths or ():
         if p:          # the figure is found again by the Ref part in its file name
             name = f"{Path(p).stem}_{labbook.ref_key(row.ref)}{Path(p).suffix}"
@@ -378,8 +379,12 @@ def append_row(cfg: dict, kind: str, eid: int, row, figure_paths=(), client: Cli
         row.placed = f"thin-film entry, place '{slot}'" + (f"; summary table: {', '.join(filled)}"
                                                             if filled else "")
     else:
-        new = labbook.insert_row(body, row.day, row.section, labbook.row_html(row), row.ref)
-        row.placed = f"Messtag {row.day}, {row.section}"
+        tr = labbook.row_html(row)
+        new = labbook.replace_row(body, tr, row.ref) if row.replace else None
+        row.placed = f"{row.section}, row replaced"
+        if new is None:
+            new = labbook.add_evaluation(body, row.section, tr, row.group)
+            row.placed = " › ".join(x for x in (labbook.EVALUATION, row.section, row.group) if x)
     if new != body:
         client._request("PATCH", f"{kind}/{int(eid)}", json.dumps({"body": new}).encode("utf-8"),
                         "application/json")

@@ -5,13 +5,13 @@ from __future__ import annotations
 
 from datetime import date
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QDateEdit, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
                                QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from evalprog.db import elab
+from evalprog.db import elab, labbook, labbook_config
 
 COLS = ["ID", "Title", "Category", "Status", "Date", "Owner", "Last change"]
 
@@ -26,10 +26,12 @@ class _NumItem(QTableWidgetItem):
 
 class ElabTargetDialog(QDialog):
     """``client``: an :class:`elab.Client`. ``sample``: preselects the sample's entry;
-    ``elab_id``: its known entry id (from the database)."""
+    ``elab_id``: its known entry id (from the database). ``technique``: decides the place in the
+    entry; ``same(body, thin)``: Ref of the evaluation if the entry already contains it."""
 
     def __init__(self, client: elab.Client, title: str, sample: str = "", elab_id=None, parent=None,
-                 entries: list | None = None, template: str = "", new_title: str = "", new_tags: str = ""):
+                 entries: list | None = None, template: str = "", new_title: str = "", new_tags: str = "",
+                 technique: str = "", same=None):
         super().__init__(parent)
         self.client = client
         self.template_hint = template        # template preselected for a new entry (thin films)
@@ -37,7 +39,13 @@ class ElabTargetDialog(QDialog):
         self.elab_id = elab_id
         self.setWindowTitle("Append to elabFTW")
         self.resize(980, 720)
+        self.technique, self._same = technique, same
         self._entries = {}
+        self._bodies = {}                    # (kind, id) -> main text of the entry
+        self._place_timer = QTimer(self)
+        self._place_timer.setSingleShot(True)
+        self._place_timer.setInterval(250)
+        self._place_timer.timeout.connect(self._update_place)
         self._me = None
 
         self.rb_old = QRadioButton("existing entry")
@@ -111,9 +119,24 @@ class ElabTargetDialog(QDialog):
         self.chk_res.setChecked(True)
         self.chk_attach = QCheckBox("note the elabFTW link in the database entry")
         self.chk_attach.setChecked(bool(sample))
-        box_c = QGroupBox("What to add (one row in the 'Messtag' block of the measurement day; "
-                          "existing text is not changed)")
+        self.lbl_place = QLabel()
+        self.lbl_place.setWordWrap(True)
+        self.cb_group = QComboBox()
+        self.cb_group.setEditable(True)
+        self.cb_group.lineEdit().setPlaceholderText("optional, e.g. H ∥ c or 2nd contacts")
+        self.cb_group.setToolTip("Sub-heading below the method. Choose an existing group or type a new name; "
+                                 "empty: directly below the method.")
+        self.cb_replace = QComboBox()
+        self.cb_replace.setToolTip("An export is always added. Choose a row here only to replace it; "
+                                   "the old one is then kept collapsed under 'Previous evaluations'.")
+        self.table.itemSelectionChanged.connect(self._place_timer.start)
+        self.cb_group.currentTextChanged.connect(self._show_place)
+        self.cb_replace.currentIndexChanged.connect(self._show_place)
+        box_c = QGroupBox("What to add and where (existing text is not changed)")
         fc = QFormLayout(box_c)
+        fc.addRow("Place", self.lbl_place)
+        fc.addRow("Group", self.cb_group)
+        fc.addRow("Mode", self.cb_replace)
         fc.addRow("Heading", self.ed_title)
         fc.addRow("Text", self.ed_comment)
         fc.addRow(self.chk_fig)
@@ -130,6 +153,7 @@ class ElabTargetDialog(QDialog):
         lay.addWidget(self.box_new)
         lay.addWidget(box_c)
         lay.addWidget(bb)
+        self._update_place()
         self._mode()
         if entries is not None:          # for tests / cached lists
             self._entries["experiments"] = entries
@@ -251,10 +275,78 @@ class ElabTargetDialog(QDialog):
             i = self.cb_category.findData(t["category"])
             if i >= 0:
                 self.cb_category.setCurrentIndex(i)
+        self._place_timer.start()
 
     def _mode(self, *_):
         self.box_old.setVisible(self.rb_old.isChecked())
         self.box_new.setVisible(self.rb_new.isChecked())
+        self._place_timer.start()
+
+    # ----------------------------------------------------------- place in the entry
+    def _entry(self) -> dict:
+        """The selected existing entry ({} if none or for a new one)."""
+        rows = self.table.selectionModel().selectedRows() if self.rb_old.isChecked() else []
+        return (self.table.item(rows[0].row(), 0).data(Qt.UserRole) or {}) if rows else {}
+
+    def _body(self, entry: dict) -> str:
+        key = (self.kind(), entry.get("id"))
+        if key not in self._bodies:
+            if self.client is None or not key[1]:
+                return entry.get("body") or ""
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                self._bodies[key] = self.client.entity(*key).get("body") or ""
+            except Exception:  # noqa: BLE001 - only the choices are missing then, the export still adds
+                return ""
+            finally:
+                QApplication.restoreOverrideCursor()
+        return self._bodies[key]
+
+    def _slot(self) -> str | None:
+        """Fixed place of the method if the target is a thin-film entry."""
+        cat = self._entry().get("category_title") if self.rb_old.isChecked() else self.cb_category.currentText()
+        return labbook_config.thin_film_slot(self.technique) if labbook_config.is_thin_film(cat) else None
+
+    def _update_place(self):
+        """Groups and replaceable rows of the selected entry; always back to 'add'."""
+        self._place_timer.stop()
+        body, slot = self._body(self._entry()), self._slot()
+        section = labbook_config.SECTIONS[labbook_config.technique(self.technique)["section"]]
+        text = self.cb_group.currentText()
+        for cb in (self.cb_group, self.cb_replace):
+            cb.blockSignals(True)
+            cb.clear()
+        self.cb_group.addItems([""] + ([] if slot else labbook.groups_in(body, section)))
+        self.cb_group.setCurrentText("" if slot else text)
+        self.cb_replace.addItem("add as new, nothing is overwritten", "")
+        same = self._same(body, bool(slot)) if self._same and body else ""
+        for ref, title in labbook.rows_for(body, section, slot):
+            self.cb_replace.addItem(f"replace: {title} ({ref[3:7]}-{ref[7:9]}-{ref[9:11]} {ref[12:14]}:{ref[14:16]})"
+                                    + (" – same evaluation" if ref == same else ""), ref)
+        for cb in (self.cb_group, self.cb_replace):
+            cb.blockSignals(False)
+        self._same_here = bool(same)
+        self._show_place()
+
+    def _show_place(self, *_):
+        slot, new = self._slot(), not self.replace_ref()
+        self.cb_group.setEnabled(slot is None and new)
+        self.cb_replace.setEnabled(self.cb_replace.count() > 1)
+        section = labbook_config.SECTIONS[labbook_config.technique(self.technique)["section"]]
+        where = f"characterisation table, row '{slot}'" if slot else " › ".join(
+            x for x in (labbook.EVALUATION, section, self.group()) if x)
+        if not new:
+            where = "in place of the chosen row"
+        elif self._same_here:
+            where += "   (this evaluation is already in the entry; it stays, see Mode)"
+        self.lbl_place.setText(where)
+
+    def group(self) -> str:
+        return self.cb_group.currentText().strip() if self.cb_group.isEnabled() else ""
+
+    def replace_ref(self) -> str:
+        """Ref of the row to replace, '' to add a new one."""
+        return self.cb_replace.currentData() or ""
 
     # ---------------------------------------------------------- result
     def new_entry(self) -> dict | None:
@@ -288,6 +380,8 @@ class ElabTargetDialog(QDialog):
         except ValueError as exc:
             QMessageBox.information(self, "elabFTW", str(exc))
             return
+        if self._place_timer.isActive():         # another entry was chosen just now
+            self._update_place()
         super().accept()
 
 

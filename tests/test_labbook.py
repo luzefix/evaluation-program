@@ -76,7 +76,7 @@ def test_short_title_and_old_row_found():
     assert labbook.short_title("R(H): a b.dat", "R(H)", ["G:\\x\\a b.dat"]) == "a b"
     assert labbook.short_title("H ∥ b series", "R(H)", [p]) == "H ∥ b series"
     row = labbook.build_row("XRD", [_xrd()], "XRD 2θ-ω", data=["\\\\srv\\" + p], figures=["n.png"], when=WHEN)
-    row.aliases = [f"XRD: {p}"]
+    titles = [row.title, row.row_title, f"XRD: {p}"]
     old_ref = "ap/20261201-1000-abcdef"
     key = f"<p><strong>2026-12-01</strong><br>c = 1 Å<br><span>Ref: {old_ref}</span></p>"
     fig = f'<p><img src="app/download.php?name=o.png" /><br><em>XRD: {p}, 2026-12-01 · Ref: {old_ref}</em></p>'
@@ -85,7 +85,7 @@ def test_short_title_and_old_row_found():
     old = TEMPLATE.replace("<tr><td>XRD</td><td><p>Overview:</p><details><summary>Detailed Information</summary>",
                            f"<tr><td>XRD{key}</td><td><p>Overview:</p>{fig}<details><summary>Detailed "
                            f"Information</summary>{det}")
-    assert labbook.find_ref(old, labbook.titles_of(row), row.data, thin=True) == old_ref
+    assert labbook.find_ref(old, titles, row.data, thin=True) == old_ref
     row.ref = old_ref
     body = labbook.insert_thin_film(old, "XRD", row)
     assert "c = 1 Å" not in body and body.count(f"Ref: {old_ref}") == 2
@@ -95,45 +95,63 @@ def test_short_title_and_old_row_found():
     body = labbook.insert_thin_film(body, "XRD", fr)
     assert labbook.find_ref(body, [fr.title], fr.data, thin=True) == fr.ref
     assert labbook.find_ref(body, [row.title], row.data, thin=True) == old_ref
-    # rows of a day block in a thin-film entry are never touched by an export to the fixed place
-    day = labbook.insert_row(TEMPLATE, row.day, row.section, labbook.row_html(row), row.ref)
+    # rows outside the characterisation table of a thin-film entry are never touched by an export to the fixed place
+    day = _add(TEMPLATE, row)
     assert labbook.find_ref(day, [row.title, row.row_title], row.data) == old_ref
     assert labbook.find_ref(day, [row.title, row.row_title], row.data, thin=True) == ""
-    assert "Messtag" in labbook.remove_ref(day, old_ref)
+    assert labbook.remove_ref(day, old_ref) == day
 
 
-def test_insert_row_day_section_and_replace():
-    row = labbook.build_row("R(H)", [_rh(2.0)], "first", when=WHEN)
-    body = labbook.insert_row("<p>Synthese</p>", row.day, row.section, labbook.row_html(row), row.ref)
-    assert body.startswith("<p>Synthese</p>")
-    assert body.count("<summary>Messtag 2026-12-03</summary>") == 1 and body.count("<h3>") == 1
-    # second row, same day and section: same table
+def _add(body, row):
+    return labbook.add_evaluation(body, row.section, labbook.row_html(row), row.group)
+
+
+def test_evaluation_section_adds_and_replaces():
+    day = ('<details class="mce-accordion"><summary>Messprogramm: Messtag 2026-12-03</summary>'
+           "<h3>R(H) kontinuierlich</h3><table><tr><td>mp</td></tr></table></details>")
+    row = labbook.build_row("R(H)", [_rh(2.0, "20261203_a.h5")], "first", when=WHEN)
+    body = _add("<p>Text</p>" + day + "<p>after</p>", row)
+    # visible (no accordion) and before the day block of the lock-in program, which stays as it is
+    assert body.startswith("<p>Text</p>") and body.endswith(day + "<p>after</p>")
+    assert body.index("<h2>Auswertung</h2>") < body.index("first") < body.index("Messtag 2026-12-03")
+    assert "gemessen 2026-12-03" in body
+    # the same evaluation again: added, nothing overwritten, same table
+    again = labbook.build_row("R(H)", [_rh(2.0, "20261203_a.h5")], "first", when=WHEN)
+    body = _add(body, again)
+    assert body.count("<strong>first</strong>") == 2 and body.count("<h2>") == 1
+    assert body.count("<h3>R(H) kontinuierlich</h3>") == 2 and body.endswith(day + "<p>after</p>")
+    # groups below the method; R(T) after R(H) although sent later than the groups
+    for title, group in (("g1", "H ∥ c"), ("g2", "H ∥ a"), ("g3", "H ∥ c"), ("plain", "")):
+        r = labbook.build_row("R(H)", [_rh(5.0, "20261203_a.h5")], title, when=WHEN)
+        r.group = group
+        body = _add(body, r)
+    rt = labbook.build_row("R(T)", [Measurement("S", "R(T)", results=[Result("Tc_mid", 27.3, None, "K")])], "rt", when=WHEN)
+    body = _add(body, rt)
+    assert labbook.groups_in(body, "R(H) kontinuierlich") == ["H ∥ c", "H ∥ a"]
+    order = ["<h2>Auswertung", "<strong>plain", "<h4>H ∥ c", "<strong>g1", "<strong>g3", "<h4>H ∥ a", "<strong>g2",
+             "<h3>R(T)", "<strong>rt", "Messtag 2026-12-03"]
+    pos = [body.index(x) for x in order]
+    assert pos == sorted(pos)
+    # rows that can be replaced: this method only; the replaced one is kept collapsed
+    refs = [r for r, _ in labbook.rows_for(body, "R(H) kontinuierlich")]
+    assert row.ref in refs and rt.ref not in refs and len(refs) == 6
+    row.title = "first, corrected"
+    new = labbook.replace_row(body, labbook.row_html(row), row.ref)
+    assert new.count(f"Ref: {row.ref}") == 1 and new.count(f"Ref (earlier): {row.ref}") == 1
+    assert new.index("first, corrected") < new.index("Previous evaluations") and again.ref in new
+    assert labbook.replace_row(body, "<tr></tr>", "ap/20200101-0000-000000") is None
+    # text written by hand below the section stays below it
+    body = _add(_add("", row) + "<p>Fazit</p>", rt)
+    assert body.endswith("<p>Fazit</p>") and body.index("<strong>rt") < body.index("Fazit")
+
+
+def test_saved_by_elab_without_tbody():
+    row = labbook.build_row("R(H)", [_rh(2.0), _rh(5.0)], "first", when=WHEN)
+    body = _add("", row).replace("<tbody>", "").replace("</tbody>", "")       # elabFTW drops tbody
     row2 = labbook.build_row("R(H)", [_rh(5.0)], "second", when=WHEN)
-    body = labbook.insert_row(body, row2.day, row2.section, labbook.row_html(row2), row2.ref)
-    assert body.count("<summary>Messtag") == 1 and body.count("<h3>") == 1
-    assert body.index("first") < body.index("second") < body.rindex("</details>")
-    # another technique on the same day: new section in the same day block
-    xrd = labbook.build_row("XRD", [Measurement("S", "XRD", raw_path="20261203_S.xy")], "xrd", when=WHEN)
-    body = labbook.insert_row(body, xrd.day, xrd.section, labbook.row_html(xrd), xrd.ref)
-    assert body.count("<summary>Messtag") == 1 and "<h3>XRD 2θ-ω</h3>" in body
-    # same Ref again: replaced, not duplicated
-    row2.title = "second, corrected"
-    body = labbook.insert_row(body, row2.day, row2.section, labbook.row_html(row2), row2.ref)
-    assert "second, corrected" in body and body.count(f"Ref: {row2.ref}") == 1
-    # ... the old row is kept, collapsed, at the bottom of the new one
-    assert "Previous evaluations" in body and body.count(f"Ref (earlier): {row2.ref}") == 1
-    assert body.index("second, corrected") < body.index("Previous evaluations")
-    # a third round keeps both earlier ones in the same single block
-    row2.title = "second, third"
-    body = labbook.insert_row(body, row2.day, row2.section, labbook.row_html(row2), row2.ref)
-    assert body.count("Previous evaluations") == 1 and body.count(f"Ref (earlier): {row2.ref}") == 2
-    # another day: new block at the end; the old program's summary is recognised
-    other = labbook.build_row("R(H)", [_rh(2.0, "20261204_x.h5")], "next day", when=WHEN)
-    body = labbook.insert_row(body, other.day, other.section, labbook.row_html(other), other.ref)
-    assert body.rstrip().endswith("</details>") and body.index("Messtag 2026-12-04") > body.index("xrd")
-    old = '<details class="mce-accordion"><summary>Messprogramm: Messtag 2026-12-03</summary><p>x</p></details>'
-    new = labbook.insert_row(old, "2026-12-03", "R(H) kontinuierlich", "<tr><td>r</td></tr>")
-    assert new.count("<details") == 1 and "<h3>R(H) kontinuierlich</h3>" in new
+    body = _add(body, row2)
+    assert body.count("<h3>") == 1 and body.index("first") < body.index("second") < body.rindex("</table>")
+    assert [d for s, e, d in labbook._pairs(body, "tr") if s < body.index("second") < e] == [0]
 
 
 # ---------------------------------------------------------------- thin films: fixed places
@@ -293,7 +311,7 @@ def test_other_evaluation_of_same_file_gets_own_row_in_order():
     fri = labbook.build_row("XRF", [fr], "Fringes", when=WHEN)
     body = ""
     for r in (rh, fri, xrd):          # fringes, XRD after R(H): sorted by section order, not appended
-        body = labbook.insert_row(body, r.day, r.section, labbook.row_html(r), r.ref)
+        body = _add(body, r)
     assert fri.section == "Laue fringes / superlattice" and "thickness (Laue fit)" in body
     assert body.index("<h3>R(H)") < body.index("<h3>XRD") < body.index("<h3>Laue fringes")
     assert "Previous evaluations" not in body

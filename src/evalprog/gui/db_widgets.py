@@ -1272,7 +1272,7 @@ class SaveToDB:
         default_title = (self.title() if self.title else "") or (f"{self.export_technique()}: {src}" if src else self.export_technique())
         from evalprog.db import labbook_config as lcfg
         thin = bool(lcfg.thin_film_slot(self.export_technique()))
-        long_title = default_title                # as earlier versions wrote it: still finds their rows
+        long_title = default_title                # as earlier versions wrote it
         # a new entry of a thin-film method is the sample entry itself; every other new entry is a
         # measurement entry '<Probe> – <Messart> – <Datum>' (LABBOOK_STYLE.md 1)
         from evalprog.db import labbook as lb
@@ -1280,9 +1280,19 @@ class SaveToDB:
         new_title = sample if (thin or not sample) else \
             f"{sample} – {self.export_technique()} – {lb.day_of(ms)}"
         new_tags = ", ".join(x for x in (sample, self.export_technique(), lb.mp_of(ms)) if x)
+        from evalprog.db import archive as ar
+        data = [ar.unc_path(m.raw_path) for m in ms if m.raw_path]
+        titles = [default_title, long_title, *(lb.file_stem(d) for d in data[:1])]
+        if lb.mp_of(ms):
+            titles += [f"{lb.mp_of(ms)} · Auswertung: {x}" for x in titles]
+
+        def same(body, thin_entry):               # Ref of this evaluation if the entry has it already
+            return lb.find_ref(body, titles, data, thin=thin_entry)
+
         dlg = ElabTargetDialog(client, default_title, sample, (s or {}).get("elab_id"), self.parent,
                                template=lcfg.THIN_FILM["template"] if thin else "",
-                               new_title=new_title, new_tags=new_tags)
+                               new_title=new_title, new_tags=new_tags, technique=self.export_technique(),
+                               same=same)
         if not dlg.exec():
             return
         import tempfile
@@ -1298,10 +1308,7 @@ class SaveToDB:
             from evalprog.db import labbook
             row = self.labbook_row(ms, dlg.ed_title.text().strip(), dlg.ed_comment.toPlainText().strip(),
                                    dlg.user_name(), with_results=dlg.chk_res.isChecked())
-            if dlg.ed_title.text().strip() == default_title:
-                row.aliases = [long_title]
-            # the same evaluation (same title and file) already in the entry gets its Ref in
-            # elab.append_row: its row is replaced and the old one kept under 'Previous evaluations'
+            row.group, row.replace = dlg.group(), dlg.replace_ref()
             if dlg.chk_fig.isChecked():
                 p = Path(tempfile.gettempdir()) / labbook.figure_name(sample, row.technique, row.when, row.mp)
                 fig_paths = self._labbook_paths(p, ms)

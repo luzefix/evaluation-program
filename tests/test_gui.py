@@ -442,6 +442,21 @@ def test_database(window, tmp_path):
              "date": "2026-11-22", "fullname": "A", "modified_at": "2026-11-22 10:00:00"}]
     dlg = ElabTargetDialog(None, "XRD: x.xy", "CIO9", None, entries=ents)
     assert dlg.target() == ("experiments", 12)          # preselected from the sample name
+    # R(H) into a sample entry: section 'Auswertung', existing groups and rows offered, default: add
+    from evalprog.db import labbook
+    from evalprog.db.store import Measurement, Result
+    old = labbook.build_row("R(H)", [Measurement("CIO9", "R(H)", results=[Result("R_H", 1e-9, None, "m^3/C")])], "old")
+    ents[1]["body"] = labbook.add_evaluation("", old.section, labbook.row_html(old), "H ∥ c")
+    d2 = ElabTargetDialog(None, "new", "CIO9", None, entries=ents, technique="R(H)", same=lambda b, thin: old.ref)
+    d2._update_place()
+    assert d2.replace_ref() == "" and d2.cb_group.findText("H ∥ c") > 0 and "already in the entry" in d2.lbl_place.text()
+    d2.cb_group.setCurrentText("H ∥ a")
+    assert d2.group() == "H ∥ a" and "H ∥ a" in d2.lbl_place.text()
+    d2.cb_replace.setCurrentIndex(1)
+    assert d2.replace_ref() == old.ref and d2.group() == ""
+    d3 = ElabTargetDialog(None, "x", "CIO9", None, entries=ents, technique="XRD")
+    d3._update_place()
+    assert "row 'XRD'" in d3.lbl_place.text() and not d3.cb_group.isEnabled()
     dlg.ed_search.setText("termination")
     assert sum(not dlg.table.isRowHidden(i) for i in range(3)) == 1
     dlg.ed_search.setText("")

@@ -1,11 +1,17 @@
 """Lab book entries (elabFTW) in one structure for all tabs, as in ``LABBOOK_STYLE.md``.
 
-Every export becomes one table row inside the day block of the measurement::
+Every export becomes one table row in the section 'Auswertung', which is not collapsed, so that the
+figures are visible when the entry is opened::
 
-    <details class="mce-accordion"><summary>Messtag 2026-12-03</summary>
+    <h2>Auswertung</h2>
       <h3>R(H) kontinuierlich</h3>
-      <table> header row | row | row ... </table>
-    </details>
+        <table> header row | row | row ... </table>
+        <h4>H ∥ c</h4>                                (optional group, chosen in the export dialog)
+        <table> ... </table>
+
+The collapsed 'Messtag' blocks belong to the lock-in program (what was measured, when, with which
+settings); this program only replaces rows there that an older version of it wrote. An export is
+always added; a row is replaced only if the user picks it (:func:`replace_row`).
 
 A row always looks the same (empty parts are left out). Left: title, note, one line of measurement
 parameters, the main results. Right: the figure. Everything needed only for looking something up
@@ -14,7 +20,7 @@ entry the same parts go to the fixed place of the method: main results in its le
 under 'Overview:', the details into the template's 'Detailed Information'.
 
 Which parameters and results a technique shows is set in :mod:`evalprog.db.labbook_config`.
-This module has no Qt and no network code: :func:`insert_row` works on the HTML text.
+This module has no Qt and no network code, it works on the HTML text.
 """
 
 from __future__ import annotations
@@ -143,7 +149,8 @@ class Row:
     archive: list = field(default_factory=list)     # chair-drive archive folder(s) of the evaluation
     details: list = field(default_factory=list)     # (accordion title, text): evaluation settings
     groups: list = field(default_factory=list)      # per curve: (label, main results, further results)
-    aliases: list = field(default_factory=list)     # other titles under which this row may be in the entry
+    group: str = ""                                 # heading (h4) below the method in the section 'Auswertung'
+    replace: str = ""                               # Ref of the row that this one replaces ('': add a new row)
     mp: str = ""                                    # measurement-plan task of the raw file, e.g. 'MP-007'
 
     @property
@@ -152,7 +159,7 @@ class Row:
 
     @property
     def row_title(self) -> str:
-        """Title in a day block: the section heading above already names the method, so a row that is
+        """Title in the section 'Auswertung': the section heading above already names the method, so a row that is
         only called like its section shows the file name instead."""
         return file_stem(self.data[0]) if self.title == self.section and self.data else self.title
 
@@ -508,7 +515,7 @@ STAND = "Stand"
 def details_table(row: Row, thin: bool = False, previous: str = "") -> str:
     """What is needed only for looking something up, as one table; the same for every method.
     Its last line ('Stand') carries the Ref by which the program finds the export again.
-    ``thin``: with title and parameters, which a day block shows elsewhere."""
+    ``thin``: with title and parameters, which other rows show elsewhere."""
     when = row.when or datetime.now()
     rows = []
     if thin and row.params:
@@ -538,10 +545,11 @@ def details_table(row: Row, thin: bool = False, previous: str = "") -> str:
 
 
 def row_html(row: Row) -> str:
-    """``<tr>`` for the section table of a day block (LABBOOK_STYLE.md 2.4)."""
+    """``<tr>`` for the table of a method (LABBOOK_STYLE.md 2.4)."""
     right = "".join(f'<p><img src="{_esc(u)}" alt="{_esc(row.row_title)}" width="{IMG_WIDTH}" /></p>'
                     for u in row.figures)
-    left = f"<p><strong>{_esc(row.row_title)}</strong></p>" + note_html(row)
+    left = f"<p><strong>{_esc(row.row_title)}</strong>" + (f"<br />gemessen {_esc(row.day)}" if row.day else "")
+    left += "</p>" + note_html(row)
     if row.params:
         left += "<p>" + " · ".join(_qty(*p) for p in row.params) + "</p>"
     left += results_html(row) + _accordion("Details", details_table(row))
@@ -567,23 +575,7 @@ def _pairs(text: str, tag: str, start: int = 0, end: int | None = None) -> list:
     return out
 
 
-def _day_re(day: str):
-    return re.compile(rf"<summary[^>]*>{_GAP}(?:Messprogramm:\s*)?Messtag\s*{re.escape(day)}{_GAP}</summary>",
-                      re.I)
-
-
-def _find_day(body: str, day: str):
-    """(start, end) of the day accordion, ``end`` = position of its closing ``</details>``."""
-    m = _day_re(day).search(body)
-    if not m:
-        return None
-    best = None
-    for s, e, _ in _pairs(body, "details"):
-        if s < m.start() and e > m.end() and (best is None or s > best[0]):
-            best = (s, e)
-    if best is None:
-        return None
-    return best[0], best[1] - len("</details>")
+_DAY_BLOCK_RE = re.compile(rf"<details[^>]*>\s*<summary[^>]*>{_GAP}(?:Messprogramm:\s*)?Messtag\s*\d{{4}}-\d\d-\d\d", re.I)
 
 
 def _find_ref_row(body: str, ref: str):
@@ -651,7 +643,7 @@ def _with_previous(tr: str, old: str, ref: str) -> str:
 
 
 def _section_pos(body: str, b0: int, b1: int, section: str) -> int:
-    """Where a new section heading goes in a day block: before the first existing section that
+    """Where a new method heading goes in body[b0:b1]: before the first existing section that
     comes later in ``cfg.SECTIONS`` (thematic order), else at the end."""
     order = list(cfg.SECTIONS.values())
     if section not in order:
@@ -664,47 +656,117 @@ def _section_pos(body: str, b0: int, b1: int, section: str) -> int:
     return b1
 
 
-def new_day_block(day: str, section: str, tr: str) -> str:
-    return (f'<details class="mce-accordion"><summary>Messtag {day}</summary>\n'
-            f"<h3>{_esc(section)}</h3>\n{TABLE_HEAD}{tr}\n{TABLE_TAIL}\n</details>")
+def replace_row(body: str, tr: str, ref: str) -> str | None:
+    """Body in which the row with this Ref (section 'Auswertung' or an old day block) is replaced by
+    ``tr``; the old row stays in a collapsed 'Previous evaluations' block of the new one. None if the
+    entry has no such row."""
+    hit = _find_ref_row(body or "", ref)
+    if not hit:
+        return None
+    return body[:hit[0]] + _with_previous(tr, body[hit[0]:hit[1]], ref) + body[hit[1]:]
 
 
-def insert_row(body: str, day: str, section: str, tr: str, ref: str = "") -> str:
-    """Body with the row ``tr`` placed in the table of ``section`` in the block of ``day``.
+EVALUATION = "Auswertung"
 
-    A row with the same Ref (the same evaluation sent again) is replaced; the old row stays
-    in a collapsed 'Previous evaluations' block at the bottom of the new one. Missing day
-    blocks (at the end), sections (in thematic order within the day) and tables are
-    created; nothing else is changed.
-    """
-    body = body or ""
-    if ref:
-        hit = _find_ref_row(body, ref)
-        if hit:
-            tr = _with_previous(tr, body[hit[0]:hit[1]], ref)
-            return body[:hit[0]] + tr + body[hit[1]:]
-    blk = _find_day(body, day)
-    if blk is None:
-        sep = "\n" if body and not body.endswith("\n") else ""
-        return body + sep + new_day_block(day, section, tr)
-    b0, b1 = blk
-    h3 = re.compile(rf"<h3[^>]*>{_GAP}{re.escape(_esc(section))}{_GAP}</h3>|"
-                    rf"<h3[^>]*>{_GAP}{re.escape(section)}{_GAP}</h3>", re.I)
-    m = h3.search(body, b0, b1)
+
+def _heading(body: str, tag: str, text: str, start: int, end: int):
+    """Match of ``<tag>text</tag>`` in body[start:end] (inline tags and spaces tolerated)."""
+    for m in re.compile(rf"<{tag}\b[^>]*>(.*?)</{tag}>", re.S | re.I).finditer(body, start, end):
+        if _text(m.group(1)).lower() == _text(_esc(text)).lower():
+            return m
+    return None
+
+
+def _our_tables(body: str, start: int, end: int) -> list:
+    """(start, end) of the tables with our heading row in body[start:end], in order."""
+    head = _text(TABLE_HEAD)
+    return sorted((s, e) for s, e, d in _pairs(body, "table", start, end)
+                  if d == 0 and _text(body[s:e]).startswith(head))
+
+
+def _evaluation(body: str):
+    """(start, end) of the content of the section 'Auswertung' (up to its last table), or None."""
+    m = _heading(body, "h2", EVALUATION, 0, len(body))
     if m is None:
-        add = f"<h3>{_esc(section)}</h3>\n{TABLE_HEAD}{tr}\n{TABLE_TAIL}\n"
-        pos = _section_pos(body, b0, b1, section)
-        return body[:pos] + add + body[pos:]
-    nxt = re.compile(r"<h[1-3]\b", re.I).search(body, m.end(), b1)
-    stop = nxt.start() if nxt else b1
-    tables = [(s, e) for s, e, d in _pairs(body, "table", m.end(), stop) if d == 0]
-    if not tables:
-        add = f"\n{TABLE_HEAD}{tr}\n{TABLE_TAIL}"
-        return body[:m.end()] + add + body[m.end():]
-    s, e = tables[0]
-    close = body.rfind("</tbody>", s, e)
-    pos = close if close >= 0 else e - len("</table>")
+        return None
+    stops = [x.start() for x in (re.compile(r"<h[12]\b", re.I).search(body, m.end()),
+                                 _DAY_BLOCK_RE.search(body, m.end())) if x]
+    tabs = _our_tables(body, m.end(), min(stops, default=len(body)))
+    return m.end(), tabs[-1][1] if tabs else m.end()
+
+
+def _method(body: str, section: str):
+    """(start, end) of the content of the method ``section`` within 'Auswertung', or None."""
+    ev = _evaluation(body)
+    m = _heading(body, "h3", section, *ev) if ev else None
+    if m is None:
+        return None
+    nxt = re.compile(r"<h3\b", re.I).search(body, m.end(), ev[1])
+    tabs = _our_tables(body, m.end(), nxt.start() if nxt else ev[1])
+    return m.end(), tabs[-1][1] if tabs else m.end()
+
+
+def groups_in(body: str, section: str) -> list:
+    """Names of the groups (h4) of a method in the section 'Auswertung'."""
+    b = _method(body or "", section)
+    if b is None:
+        return []
+    names = [_text(m.group(1)) for m in re.compile(r"<h4\b[^>]*>(.*?)</h4>", re.S | re.I).finditer(body, *b)]
+    return list(dict.fromkeys(n for n in names if n))
+
+
+def add_evaluation(body: str, section: str, tr: str, group: str = "") -> str:
+    """Body with the row ``tr`` added at the end of the table of the method ``section`` (and
+    ``group``) in the section 'Auswertung'. Missing headings and tables are created: the section
+    before the first day block (else at the end), methods in the order of ``cfg.SECTIONS``. Nothing
+    that is already in the entry is changed."""
+    body, group = body or "", group.strip()
+    table = f"{TABLE_HEAD}{tr}\n{TABLE_TAIL}\n"
+    sub = f"<h4>{_esc(group)}</h4>\n" if group else ""
+    ev = _evaluation(body)
+    if ev is None:
+        day = _DAY_BLOCK_RE.search(body)
+        pos = day.start() if day else len(body)
+        sep = "\n" if pos and body[pos - 1] != "\n" else ""
+        return body[:pos] + sep + f"<h2>{EVALUATION}</h2>\n<h3>{_esc(section)}</h3>\n{sub}{table}" + body[pos:]
+    part = _method(body, section)
+    if part is None:
+        pos = _section_pos(body, *ev, section)
+        return body[:pos] + f"\n<h3>{_esc(section)}</h3>\n{sub}{table}" + body[pos:]
+    a, b = part
+    h4 = re.compile(r"<h4\b", re.I)
+    if group:
+        m = _heading(body, "h4", group, a, b)
+        if m is None:
+            return body[:b] + f"\n{sub}{table}" + body[b:]
+        a = m.end()
+    nxt = h4.search(body, a, b)
+    tabs = _our_tables(body, a, nxt.start() if nxt else b)
+    if not tabs:
+        return body[:a] + "\n" + table + body[a:]
+    s, e = tabs[-1]
+    pos = e - len("</table>")
+    end = re.search(r"</tbody>\s*$", body[s:pos], re.I)
+    pos = s + end.start() if end else pos
     return body[:pos] + tr + "\n" + body[pos:]
+
+
+def rows_for(body: str, section: str, slot: str | None = None) -> list:
+    """[(Ref, title)] of the rows that an export of this method could replace, newest first: rows under
+    the heading of the method, or (``slot``) the exports in its place of a thin-film entry."""
+    body = body or ""
+    cell = find_slot(body, slot, left=True) if slot else None
+    out = []
+    for ref, info in ref_info(body).items():
+        i = body.find(f"Ref: {ref}")
+        if slot:
+            ok = cell is not None and cell[0] < i < cell[1]
+        else:
+            h = re.findall(r"<h3\b[^>]*>(.*?)</h3>", body[:i], re.S | re.I)
+            ok = bool(h) and _text(h[-1]) == section
+        if ok and ref.startswith("ap/"):
+            out.append((ref, info["title"]))
+    return sorted(out, reverse=True)
 
 
 # ------------------------------------------------------------------ thin films: fixed places
@@ -1045,9 +1107,8 @@ def _ref_parts(body: str, ref: str):
 def find_ref(body: str, title, data=(), thin: bool = False) -> str:
     """Ref of an earlier export with this title (or one of several) and these data files, '' if none.
 
-    The Ref is read from the entry itself, so sending the same evaluation again replaces its row,
-    also after a restart of the program, on another computer or from another tab (LABBOOK_STYLE.md
-    5.3). ``thin``: only exports in the characterisation table count, rows of day blocks stay."""
+    Read from the entry itself, so the export dialog can offer to replace that row, also after a
+    restart of the program or on another computer (LABBOOK_STYLE.md 5.3). ``thin``: only exports in the characterisation table count, rows of day blocks stay."""
     if thin:
         t = find_char_table(body or "")
         body = body[t[0]:t[1]] if t else ""
@@ -1059,14 +1120,6 @@ def find_ref(body: str, title, data=(), thin: bool = False) -> str:
         if want & set(titles) and all(x in text for x in data):
             found = ref
     return found
-
-
-def titles_of(row: Row) -> list:
-    """All titles under which ``row`` may already be in the entry (also from older versions)."""
-    out = [row.title, row.row_title, *row.aliases]
-    if row.mp:
-        out += [f"{row.mp} · Auswertung: {a}" for a in row.aliases]
-    return list(dict.fromkeys(x for x in out if x))
 
 
 # ------------------------------------------------------------------ head block 'Übersicht'

@@ -144,7 +144,7 @@ def test_append_row(tmp_path, monkeypatch):
     assert up[0] == "POST" and up[1] == "experiments/7/uploads" and f'filename="fig_{labbook.ref_key(row.ref)}.png"'.encode() in up[2]
     body = __import__("json").loads(patch[2])["body"]
     assert patch[0] == "PATCH" and body.startswith("<p>old</p>")
-    assert "<summary>Messtag 2026-12-03</summary>" in body and "<h3>XRD 2θ-ω</h3>" in body
+    assert "<h2>Auswertung</h2>" in body and "Messtag" not in body and "<h3>XRD 2θ-ω</h3>" in body
     assert "app/download.php?" in body and "f=ab%2Fabc.png" in body and "3.9500 ± 0.0020" in body
     assert "after anneal" in body and "Substrat = STO" in body and "L. S., Auswerteprogramm" in body
 
