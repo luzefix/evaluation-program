@@ -1380,14 +1380,20 @@ class SaveToDB:
                 db.ensure_sample(name, self.cb_type.currentText())
             if not (db.get_sample(name) or {}).get("series"):
                 db.update_sample(name, series=ar.series_of(name, series))
+            raws = []
             with db.batch():
                 for m in ms:
+                    m.raw_path = original_raw(m.raw_path)    # opened from the chair-drive copy
                     ctl = _controls_of(self.parent)
                     if ctl:
                         m.settings = dict(m.settings or {}, _controls=ctl)
                     evaluated.attach(m)
-                    db.save_measurement(m, replace=self.chk_replace.isChecked())
+                    mid = db.save_measurement(m, replace=self.chk_replace.isChecked())
+                    if m.raw_path and Path(m.raw_path).parent.exists() and not getattr(db, "offline", False):
+                        raws.append((mid, m.sample, (db.get_sample(m.sample) or {}).get("series"), m.technique,
+                                     m.raw_path))
             self.marks.saved()
+            self._keep_raw(db, raws)
             overview = ar.series_overview(db, root, name, series)
         except Exception as exc:
             QApplication.restoreOverrideCursor()

@@ -408,21 +408,27 @@ def find_copy(root, sample: str, raw_path, recorded=(), series: str | None = Non
             return Path(r)
     if not root:
         return None
-    file = Path(root) / ar.series_of(sample, series) / ar.safe(sample) / MANIFEST
-    manifest = (manifests or {}).get(file)
-    if manifest is None:
-        try:
-            manifest = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            manifest = {}
-        if manifests is not None:              # several entries of one sample: read the file once
-            manifests[file] = manifest
-    for w in wanted:
-        for rel, src in manifest.items():
-            if "/raw/" in rel and os.path.normcase(str(src)) == os.path.normcase(str(w)):
-                c = Path(root) / rel
-                if c.is_file():
-                    return c
+    # a file with one sample per bridge is copied once, under the sample it was saved for
+    from evalprog.db.naming import channel_samples
+    folders = [Path(root) / ar.series_of(sample, series) / ar.safe(sample)]
+    folders += [Path(root) / ar.series_of(n) / ar.safe(n) for _c, n in channel_samples(p, [])
+                if n.lower() != sample.lower()]
+    for folder in folders:
+        file = folder / MANIFEST
+        manifest = (manifests or {}).get(file)
+        if manifest is None:
+            try:
+                manifest = json.loads(file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                manifest = {}
+            if manifests is not None:          # several entries of one sample: read the file once
+                manifests[file] = manifest
+        for w in wanted:
+            for rel, src in manifest.items():
+                if "/raw/" in rel and os.path.normcase(str(src)) == os.path.normcase(str(w)):
+                    c = Path(root) / rel
+                    if c.is_file():
+                        return c
     return None
 
 
