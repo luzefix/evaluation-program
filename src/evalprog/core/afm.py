@@ -354,6 +354,33 @@ def _terrace_slopes(z, ok, min_px=50):
     return float(c[0]), float(c[1])
 
 
+def _median_terrace_tilt(z, ok, min_px=150):
+    """Slope across the steps that the typical terrace still has, as a plane (sx, sy) per
+    pixel. Every terrace region gets its own plane; the median over the regions, weighted by
+    their area, is taken. Regions that run across an undetected step contain part of the
+    staircase and dominate the common least-squares slope (large, long regions have the
+    largest leverage); the median is not affected by them. None if fewer than three regions."""
+    lab, n = ndimage.label(ndimage.binary_erosion(ok))
+    if n < 3:
+        return None
+    ux, uy = step_direction(z, 1.0, 1.0).direction
+    slopes, area = [], []
+    for k, sl in enumerate(ndimage.find_objects(lab), 1):
+        yy, xx = np.nonzero(lab[sl] == k)
+        if len(xx) < min_px:
+            continue
+        A = np.c_[np.ones(len(xx)), xx * ux + yy * uy, yy * ux - xx * uy]
+        c, *_ = np.linalg.lstsq(A, z[sl][yy, xx], rcond=None)
+        slopes.append(c[1])
+        area.append(len(xx))
+    if len(slopes) < 3:
+        return None
+    o = np.argsort(slopes)
+    w = np.cumsum(np.array(area)[o])
+    m = float(np.array(slopes)[o][np.searchsorted(w, w[-1] / 2)])
+    return m * ux, m * uy
+
+
 def _terrace_pixels(z, mask=None, smooth_px=2.0, edge_sigma=2.0):
     """Pixels away from step edges (and outside ``mask``). Edges are pixels whose
     gradient magnitude (of a smoothed copy, relative to the median gradient) deviates
@@ -381,7 +408,8 @@ def level_terraces(z, mask=None, iterations=4, smooth_px=2.0, edge_sigma=2.0, fi
 
     The terrace slope is the mean gradient of a smoothed copy outside the step
     edges (see ``_terrace_pixels``; otherwise noisy images give a slope biased
-    towards the miscut).
+    towards the miscut). Last, the median tilt of the single terraces across the steps is
+    removed (see ``_median_terrace_tilt``).
 
     ``fit_rows``: also determine the line offsets from the terraces;
     ``bow_order`` (2 or 3): also remove a 2D polynomial background (piezo bow,
@@ -407,6 +435,10 @@ def level_terraces(z, mask=None, iterations=4, smooth_px=2.0, edge_sigma=2.0, fi
             if k:  # edges are found more reliably once the bow is gone
                 ok, _, _ = _terrace_pixels(z, mask, smooth_px, edge_sigma)
             z = _terrace_model_fit(z, ok, rows=fit_rows, order=bow or 1, info=info)
+    ok, _, _ = _terrace_pixels(z, mask, smooth_px, edge_sigma)
+    tilt = _median_terrace_tilt(z, ok)
+    if tilt is not None:
+        z = z - tilt[0] * x - tilt[1] * y
     return z - np.nanmedian(z)
 
 
@@ -1200,6 +1232,7 @@ class ProfileSteps:
     used: np.ndarray          # points used in the fit (edge zones excluded)
     residual_rms: float
     counted: np.ndarray       # edges that enter step height, terrace width and miscut
+    edge_exclusion_nm: float = np.nan    # width left out of the fit around every edge
 
 
 def _staircase_fit(s, h, edges, edge_exclusion_nm, curvature=False, exclude=()):
@@ -1220,6 +1253,21 @@ def _staircase_fit(s, h, edges, edge_exclusion_nm, curvature=False, exclude=()):
     cov = s2 * np.linalg.pinv(A[used].T @ A[used])
     err = np.sqrt(np.clip(np.diag(cov), 0, None))
     return coef, err, A, used, res
+
+
+def edge_exclusion_for(s, h, wanted_nm, reference_step=0.3905, fraction=0.3, floor_nm=30.0) -> float:
+    """``wanted_nm``, reduced for narrow terraces: at most ``fraction`` of the mean terrace
+    width (reference step / mean slope of the profile), but not below ``floor_nm`` (or
+    ``wanted_nm`` if that is smaller). 60 nm apply from a terrace width of 200 nm on; with
+    100 nm or less it is 30 nm."""
+    s, h = np.asarray(s, float), np.asarray(h, float)
+    ok = np.isfinite(s) & np.isfinite(h)
+    if ok.sum() < 3 or wanted_nm <= floor_nm:
+        return float(wanted_nm)
+    slope = abs(float(np.polyfit(s[ok], h[ok], 1)[0]))
+    if slope <= 0:
+        return float(wanted_nm)
+    return float(min(wanted_nm, max(floor_nm, fraction * reference_step / slope)))
 
 
 def profile_steps(s, h, min_step=None, edge_exclusion_nm=20.0, smooth_nm=0.0,
@@ -1284,7 +1332,8 @@ def profile_steps(s, h, min_step=None, edge_exclusion_nm=20.0, smooth_nm=0.0,
     counted = big & (np.sign(H) == np.sign(H[big].sum()))
     return ProfileSteps(edges=edges, heights=H, errors=err[k0:], slope=float(coef[1]),
                         terraces=np.diff(edges[counted]), model=A @ coef, used=used,
-                        residual_rms=float(np.sqrt(np.mean(res ** 2))), counted=counted)
+                        residual_rms=float(np.sqrt(np.mean(res ** 2))), counted=counted,
+                        edge_exclusion_nm=float(edge_exclusion_nm))
 
 
 # --------------------------------------------------------------------------- step direction

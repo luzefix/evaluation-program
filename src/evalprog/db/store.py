@@ -601,6 +601,18 @@ class Database:
             self.con.execute("DELETE FROM measurements WHERE id = ?", (int(mid),))
 
     @_writes
+    def relink_measurement(self, mid: int, raw_path: str, sample: str):
+        """Give an entry the path the raw file was opened from now and, if it was saved for another
+        sample, that sample (its lab book links stay behind: they lead to the other sample)."""
+        with self._tx():
+            sid = self.ensure_sample(sample)
+            old = self.con.execute("SELECT sample_id FROM measurements WHERE id = ?", (int(mid),)).fetchone()
+            if old is not None and old[0] != sid:
+                self.con.execute("DELETE FROM files WHERE measurement_id = ? AND role LIKE 'elabFTW%'", (int(mid),))
+            self.con.execute("UPDATE measurements SET sample_id = ?, raw_path = ? WHERE id = ?",
+                             (sid, raw_path, int(mid)))
+
+    @_writes
     def set_measurement_sample(self, mid: int, sample: str):
         sid = self.ensure_sample(sample)
         with self.con:

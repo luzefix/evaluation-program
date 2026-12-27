@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QLabel, QCheckBox, QComboBox, QCompleter, QDialog
                                QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QPushButton, QWidget)
 
 from evalprog.core.export import save_canvas
-from evalprog.db import evaluated
+from evalprog.db import evaluated, samefile
 from evalprog.db.naming import guess_sample
 from evalprog.db.store import SAMPLE_TYPES, Database, Measurement, get_db
 
@@ -1207,7 +1207,24 @@ class SaveToDB:
                 if warn:
                     m.notes = ((m.notes or "") + " ⚠ " + "; ".join(warn)).strip()
                 evaluated.attach(m)         # analysis steps, what each curve is
+            relink = []                     # entries of the same files under another path or sample
+            if self.chk_replace.isChecked() and not offline:
+                relink = samefile.earlier(db, ms)
+                other = [(m, s) for m, _i, s in relink if s.lower() != m.sample.lower()]
+                if other:
+                    if silent:
+                        self._set_badge()
+                        return fail(f"{Path(str(other[0][0].raw_path)).name} is already saved for "
+                                    f"{other[0][1]}. Press 'Save to database' to move the entry or keep both.")
+                    move = self._ask_move(other)
+                    if move is None:
+                        self._set_badge()
+                        return "declined"
+                    if not move:
+                        relink = [r for r in relink if r[2].lower() == r[0].sample.lower()]
             with db.batch():                # one write for all of them
+                for m, old, _s in relink:   # replaced by the new evaluation below
+                    db.relink_measurement(old, m.raw_path, m.sample)
                 mids = [db.save_measurement(m, replace=self.chk_replace.isChecked()) for m in ms]
             for mid, m in zip(mids, ms):
                 if offline:
@@ -1249,6 +1266,25 @@ class SaveToDB:
         self.marks.saved()
         changed_soon()
         self._keep_raw(db, raws)
+
+    def _ask_move(self, other) -> bool | None:
+        """Files saved for another sample before: True = move these entries, False = keep both,
+        None = do not save. ``other``: (measurement, sample of the earlier entry)."""
+        lines = [f"{Path(str(m.raw_path)).name}: {s} → {m.sample}" for m, s in other]
+        lines = lines[:8] + ([f"… (+{len(lines) - 8})"] if len(lines) > 8 else [])
+        box = QMessageBox(self.parent)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Save to database")
+        box.setText("Already saved for another sample:\n\n" + "\n".join(lines))
+        box.setInformativeText("Move the entry to the new sample? A row in the lab book of the old sample and "
+                               "files copied to its folder on the chair drive stay there.")
+        move = box.addButton("Move entry", QMessageBox.AcceptRole)
+        both = box.addButton("Keep both", QMessageBox.NoRole)
+        cancel = box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(move)
+        box.setEscapeButton(cancel)
+        box.exec()
+        return True if box.clickedButton() is move else False if box.clickedButton() is both else None
 
     def _keep_raw(self, db, raws):
         """Copies the raw files of saved measurements to the chair drive in the background."""

@@ -3471,4 +3471,13 @@ DE = {
     'the substrate fit does not describe the peak (Rwp = {}): 2θ correction unreliable': 'Der Substratfit beschreibt den Peak nicht (Rwp = {}): 2θ-Korrektur unzuverlässig',
     "evaluated with t = {}, the sample has {} ('Check thicknesses …')":
         "ausgewertet mit t = {}, die Probe hat {} („Dicken prüfen …“)",
+    "Already saved for another sample:\n\n{}": "Schon für eine andere Probe gespeichert:\n\n{}",
+    "Move the entry to the new sample? A row in the lab book of the old sample and files copied to its folder on the chair drive stay there.":
+        "Den Eintrag zur neuen Probe verschieben? Eine Zeile im Labbook der alten Probe und Dateien, die in ihren Ordner auf dem Lehrstuhl-Laufwerk kopiert wurden, bleiben dort.",
+    "Move entry": "Eintrag verschieben",
+    "Keep both": "Beide behalten",
+    "{} is already saved for {}. Press 'Save to database' to move the entry or keep both.":
+        "{} ist schon für {} gespeichert. „In Datenbank speichern“ drücken, um den Eintrag zu verschieben oder beide zu behalten.",
+    "Width around every step edge that is left out of the staircase fit. The edges are smeared over some 10 nm; a value that is too small makes the steps too low. For terraces narrower than 200 nm it is reduced automatically to 0.3 × terrace width, but not below 30 nm.":
+        "Breite um jede Stufenkante, die beim Treppenfit ausgelassen wird. Die Kanten sind über einige 10 nm verschmiert; ein zu kleiner Wert macht die Stufen zu niedrig. Bei Terrassen unter 200 nm Breite wird sie automatisch auf 0,3 × Terrassenbreite verringert, aber nicht unter 30 nm.",
 }

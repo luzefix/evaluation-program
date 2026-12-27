@@ -74,7 +74,8 @@ def analyse_image(z, dx, dy, a: dict) -> dict:
         s, h = afm.line_profile(zv, dx, dy, p0, p1, width=a["width"])
         out["profile"] = (s, h, p0, p1)
         try:
-            out["prof_steps"] = afm.profile_steps(s, h, a["minstep"], a["edge"], reference_step=a["ref"])
+            edge = afm.edge_exclusion_for(s, h, a["edge"], a["ref"])
+            out["prof_steps"] = afm.profile_steps(s, h, a["minstep"], edge, reference_step=a["ref"])
         except Exception as exc:
             errlog.log.info("AFM profile step fit failed", exc_info=True)
             out["prof_steps_error"] = str(exc)
@@ -236,7 +237,11 @@ class AFMTab(QWidget):
         self.btn_auto.setToolTip("Line through the centre perpendicular to the step edges "
                                  "(structure tensor), width = 0.4 × terrace width")
         self.btn_auto.clicked.connect(self.on_auto_profile)
-        self.sp_edge = spin(30.0, 0, 1e4, 1, 5, " nm")
+        self.sp_edge = spin(60.0, 0, 1e4, 1, 5, " nm")
+        self.sp_edge.setToolTip("Width around every step edge that is left out of the staircase fit. The edges are "
+                                "smeared over some 10 nm; a value that is too small makes the steps too low. For "
+                                "terraces narrower than 200 nm it is reduced automatically to 0.3 × terrace "
+                                "width, but not below 30 nm.")
         for w in (self.sp_ref, self.sp_bins, self.sp_prom):
             w.valueChanged.connect(self.analyse)
         self.chk_relevel.toggled.connect(self.analyse)
@@ -1178,7 +1183,9 @@ class AFMTab(QWidget):
                                 kind="Line profile", steps=corr + (flat if self.flat_view else [])))
             steps.append(step("line profile", line_nm=[float(v) for p in self.profile[2:4] for v in p],
                               width_px=self.sp_width.value(), min_step=self.sp_minstep.value(),
-                              counted_min_step_nm=0.5 * self.sp_ref.value()))
+                              counted_min_step_nm=0.5 * self.sp_ref.value(),
+                              **({} if self.prof_steps is None
+                                 else {"edge_exclusion_nm": round(self.prof_steps.edge_exclusion_nm, 1)})))
         for k, name in (("psd_fast", "PSD fast axis"), ("psd_slow", "PSD slow axis")):
             fx, p = self.stats[k]
             curves.append(Curve(name, np.asarray(fx, float) * 1e3, p, "spatial frequency (µm⁻¹)", f"PSD ({u}² nm)",

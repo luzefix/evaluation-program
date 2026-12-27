@@ -29,6 +29,7 @@ from pathlib import Path
 
 from evalprog.materials import USER_DIR
 
+from . import samefile
 from .store import Curve, Database, Measurement, Result, _unpack, is_network_path
 
 DB_NAME = "evalprog.sqlite"
@@ -242,6 +243,10 @@ def merge_into(src: Database, dst: Database, replace: dict | None = None) -> Mer
             if _same_exists(dst, m):
                 rep.skipped += 1
                 continue
+            if replace.get(mid, False):        # the same file, evaluated earlier from another path
+                for _m, old, sample in samefile.earlier(dst, [m]):
+                    if sample.lower() == m.sample.lower():
+                        dst.relink_measurement(old, m.raw_path, sample)
             dst.save_measurement(m, replace=bool(replace.get(mid, False)))
             rep.measurements += 1
         except Exception as exc:

@@ -234,7 +234,8 @@ profile and a comparison of several scans are in the sub-tabs.
   2. **background**: plane, polynomial (2nd/3rd order, for piezo bow) or
      *terraces (facet level)*: the plane whose slope is the mean local gradient after
      rejecting step edges, so terraces of a vicinal surface become horizontal (a
-     least-squares plane tilts them by the miscut);
+     least-squares plane tilts them by the miscut). Last, the median tilt of the single
+     terraces is removed, so terraces merged across an undetected step do not tilt the rest;
   3. **line alignment**: median per line (rough films, particles) or *median of
      differences* (terraces, large features: aligns each line to the previous one);
      mean / linear / quadratic per line;
