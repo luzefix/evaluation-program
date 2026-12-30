@@ -11,13 +11,15 @@ import html
 import json
 import os
 import re
-from datetime import date
+import time
+from datetime import date, datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QFrame, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
                                QPlainTextEdit, QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from evalprog import errlog
 from evalprog.db import elab, elab_users
 from evalprog.db import growth_import as G
 from evalprog.db import labbook_config as lcfg
@@ -48,21 +50,65 @@ FILM_CACHE = USER_DIR / "mad_films_cache.json"
 FILM_CACHE_VERSION = 1        # raise it when _film_row reads entries differently
 
 
-def _read_film_cache(source: str) -> dict:
-    """{entry id: {modified_at, row}} of the last film list from the lab book at ``source``."""
+FILM_CHECK_MS = 5 * 60 * 1000  # compare the list of entries with the lab book while the tab is shown
+FILM_PAUSE_S = 60             # not again within this time when the tab is opened
+FILM_FULL_S = 4 * 3600        # read every entry again, also those that say they are unchanged
+
+
+def _read_film_cache(source: str) -> tuple[dict, float]:
+    """({entry id: {modified_at, row}}, time of the last full read) from the lab book at ``source``."""
     try:
         d = json.loads(FILM_CACHE.read_text(encoding="utf-8"))
-        return d["films"] if (d["version"], d["source"]) == (FILM_CACHE_VERSION, source) else {}
+        if (d["version"], d["source"]) == (FILM_CACHE_VERSION, source):
+            return d["films"], float(d.get("full") or 0)
     except (OSError, ValueError, KeyError, TypeError):
-        return {}
+        pass
+    return {}, 0.0
 
 
-def _write_film_cache(source: str, films: dict):
+def _write_film_cache(source: str, films: dict, full: float):
     try:
-        FILM_CACHE.write_text(json.dumps({"version": FILM_CACHE_VERSION, "source": source, "films": films},
-                                         ensure_ascii=False), encoding="utf-8")
+        FILM_CACHE.write_text(json.dumps({"version": FILM_CACHE_VERSION, "source": source, "films": films,
+                                          "full": full}, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass                  # only slower next time
+
+
+def _film(eid: int, title: str, day: str, params: dict, substrate: str) -> dict:
+    """One line of the film list."""
+    def mass(v):
+        try:
+            return _num_text(float(v))         # the database keeps text
+        except ValueError:
+            return str(v)
+    precs = [f"{v} {mass(params[k + ' m'])} mg" if params.get(k + " m") is not None else f"{v} (no mass)"
+             for k, v in params.items() if re.fullmatch(r"(L\d |cap )?Prec\d+", k)]
+    return {"id": int(eid), "sample": title, "date": str(day or "")[:10],
+            "material": " / ".join(str(params[k]) for k in ("Material", "L2 Material", "L3 Material", "cap Material")
+                                   if params.get(k)),
+            "substrate": substrate, "precursors": ", ".join(precs)}
+
+
+def films_of_db(db) -> dict:
+    """The films the sample database already has from the lab book, like the film cache."""
+    params: dict[int, dict] = {}
+    with db.lock:
+        for r in db.con.execute("SELECT p.sample_id, p.key, p.value FROM sample_params p JOIN samples s "
+                                "ON s.id = p.sample_id WHERE s.elab_id IS NOT NULL"):
+            params.setdefault(r["sample_id"], {})[r["key"]] = r["value"]
+        samples = db.con.execute("SELECT id, elab_id, elab_modified FROM samples WHERE elab_id IS NOT NULL "
+                                 "AND COALESCE(elab_kind, 'experiments') = 'experiments'").fetchall()
+    out = {}
+    for s in samples:
+        p = params.get(s["id"]) or {}
+        if p.get("elab: title") and lcfg.is_thin_film(p.get("elab: category")):
+            out[str(s["elab_id"])] = {"modified_at": s["elab_modified"], "row": _film(
+                s["elab_id"], p["elab: title"], p.get("elab: date"), p, str(p.get("Substrate") or ""))}
+    return out
+
+
+def _sorted_films(films: dict) -> list[dict]:
+    return sorted((k["row"] for k in films.values()), key=lambda f: (f["date"], f["id"]), reverse=True)
 
 
 def parse_date(text: str) -> date | None:
@@ -195,6 +241,11 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         self.films: list[dict] = []
         self._films_job = None
         self._films_again = False
+        self._films_checked = 0.0              # time.monotonic() of the last comparison with the lab book
+        self._films_timer = QTimer(self)
+        self._films_timer.setInterval(FILM_CHECK_MS)
+        self._films_timer.timeout.connect(self._check_films)
+        self._films_timer.start()
         self.ed_filter = QLineEdit()
         self.ed_filter.setPlaceholderText("search: sample, material, substrate, precursor …")
         self.ed_filter.textChanged.connect(lambda _t: self._filter_films())
@@ -216,7 +267,7 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         for w in (button("Copy to new sample", self.on_copy_film, "New sample with the values of the marked film "
                          "(without weighed masses, sample and substrate number)"),
                   button("Open", self.on_open_film, "Complete the entry of the marked film (also double click)"),
-                  button("Refresh list", self.load_films, "Read the lab book again")):
+                  button("Refresh list", self.load_films, "Look for new and changed entries in the lab book")):
             head.addWidget(w)
         box = QWidget()
         lay = QVBoxLayout(box)
@@ -226,41 +277,51 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         lay.addWidget(self.lbl_films)
         return box
 
-    def read_films(self, client) -> list[dict]:
-        """Thin-film entries of the lab book, newest first. Only entries that changed since the last
-        time are read in full (``FILM_CACHE``), several at once."""
+    def known_films(self, source: str) -> dict:
+        """Films known without asking the lab book: from the cache and from the sample database."""
+        films = dict(_read_film_cache(source)[0])
+        try:
+            for key, f in films_of_db(self.database()).items():
+                if key not in films or str(f["modified_at"] or "") > str(films[key]["modified_at"] or ""):
+                    films[key] = f
+        except Exception as exc:  # noqa: BLE001 – only slower without it
+            errlog.log.warning("film list: sample database not read (%s)", exc)
+        return films
+
+    def read_films(self, client, known: dict | None = None, full: bool = False) -> list[dict]:
+        """Thin-film entries of the lab book, newest first. The lab book is asked for its list of
+        entries; only new ones and those with another change date than in ``known`` are read
+        (``full``: all of them), several at once."""
         from concurrent.futures import ThreadPoolExecutor
         films = [e for e in client.entities("experiments") if lcfg.is_thin_film(e.get("category_title"))]
         source = str((getattr(client, "cfg", None) or {}).get("url") or "")
-        old = _read_film_cache(source)
+        cached, last_full = _read_film_cache(source)
+        old = {} if full else cached if known is None else known
         new = [e for e in films if not e.get("modified_at") or
                old.get(str(e["id"]), {}).get("modified_at") != e["modified_at"]]
         with ThreadPoolExecutor(4) as pool:
             rows = dict(zip((str(e["id"]) for e in new), pool.map(lambda e: self._film_row(client, e), new)))
         keep = {str(e["id"]): {"modified_at": e.get("modified_at"),
                                "row": rows.get(str(e["id"])) or old[str(e["id"])]["row"]} for e in films}
-        if source and (new or len(keep) != len(old)):
-            _write_film_cache(source, keep)
-        return sorted((k["row"] for k in keep.values()), key=lambda f: (f["date"], f["id"]), reverse=True)
+        if source and (full or keep != cached):
+            _write_film_cache(source, keep, time.time() if full else last_full)
+        return _sorted_films(keep)
 
     @staticmethod
     def _film_row(client, e: dict) -> dict:
         """One line of the film list (reads the entry if the list came without its text)."""
         body = e.get("body") or client._get(f"experiments/{int(e['id'])}").get("body") or ""
-        params = elab.parse_body(body)[0]
-        precs = []
-        for k, v in params.items():
-            if re.fullmatch(r"(L\d |cap )?Prec\d+", k):
-                mass = params.get(k + " m")
-                precs.append(f"{v} {_num_text(mass)} mg" if mass is not None else f"{v} (no mass)")
-        return {"id": int(e["id"]), "sample": elab._clean(e.get("title") or ""),
-                "date": str(e.get("date") or "")[:10],
-                "material": " / ".join(str(params[k]) for k in ("Material", "L2 Material", "L3 Material",
-                                                                "cap Material") if params.get(k)),
-                "substrate": P.substrate_of(body)[1], "precursors": ", ".join(precs)}
+        return _film(e["id"], elab._clean(e.get("title") or ""), e.get("date"), elab.parse_body(body)[0],
+                     P.substrate_of(body)[1])
+
+    def _check_films(self):
+        """While the tab is shown, or when it is opened: anything new in the lab book?"""
+        if self.isVisible() and self.cb_user.currentText() and not os.environ.get("EVALPROG_NO_SYNC"):
+            self.load_films()
 
     def load_films(self):
-        """Read the list in the background."""
+        """Show the known films at once and compare them with the lab book in the background. Every
+        few hours all entries are read again afterwards."""
         if self._films_job is not None:
             self._films_again = True        # something was written meanwhile: read once more afterwards
             return
@@ -270,25 +331,41 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
         except Exception as exc:
             self.lbl_films.setText(str(exc))
             return
+        source = str((getattr(c, "cfg", None) or {}).get("url") or "")
+        known = self.known_films(source)
+        if not self.films:
+            self._set_films(_sorted_films(known))
 
-        def then(films, err):
+        def then(films, err, full=False):
             self._films_job = None
             if err is not None:
                 self.lbl_films.setText(f"Lab book not reached: {err}")
                 return
-            self.films = films
-            self.lbl_films.setText("")
-            self._filter_films()
+            self._films_checked = time.monotonic()
+            self.lbl_films.setText(f"Compared with the lab book at {datetime.now():%H:%M}")
+            self._set_films(films)
             if self._films_again:
                 self.load_films()
+            elif not full and time.time() - _read_film_cache(source)[1] > FILM_FULL_S:
+                self._films_job = growth_booking._Job(lambda: self.read_films(c, full=True),
+                                                      lambda f, e: then(f, e, True))
 
-        self.lbl_films.setText("Reading the lab book …")
-        self._films_job = growth_booking._Job(lambda: self.read_films(c), then)
+        self.lbl_films.setText("Looking for new entries in the lab book …")
+        self._films_job = growth_booking._Job(lambda: self.read_films(c, known), then)
+
+    def _set_films(self, films: list[dict]):
+        if films != self.films:             # else keep the table as it is (marked row, scroll position)
+            self.films = films
+            self._filter_films()
 
     def _filter_films(self):
         words = self.ed_filter.text().lower().split()
         keys = ("sample", "date", "material", "substrate", "precursors")
         rows = [f for f in self.films if all(w in " ".join(f[k] for k in keys).lower() for w in words)]
+        marked = self.tbl_films.item(self.tbl_films.currentRow(), 0)
+        marked = marked.data(Qt.UserRole) if marked is not None else None
+        scroll = self.tbl_films.verticalScrollBar().value()
+        self.tbl_films.setCurrentCell(-1, -1)
         self.tbl_films.setRowCount(len(rows))
         for i, f in enumerate(rows):
             for j, k in enumerate(keys):
@@ -297,6 +374,9 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
                 item.setData(Qt.UserRole, f["id"])
                 item.setToolTip(f[k])
                 self.tbl_films.setItem(i, j, item)
+            if f["id"] == marked:           # the same film stays marked, also when new ones came above it
+                self.tbl_films.setCurrentCell(i, 0)
+        self.tbl_films.verticalScrollBar().setValue(scroll)
 
     def _marked_film(self) -> tuple[int, str] | None:
         row = self.tbl_films.currentRow()
@@ -340,8 +420,8 @@ class MADGrowthTab(GrowthGridMixin, QWidget):
     def showEvent(self, event):
         self._fill_users()            # a user may have been added in another tab
         super().showEvent(event)
-        if not self.films and self.cb_user.currentText() and not os.environ.get("EVALPROG_NO_SYNC"):
-            self.load_films()
+        if not self._films_checked or time.monotonic() - self._films_checked > FILM_PAUSE_S:
+            self._check_films()
 
     def database(self):
         if self._db is not None:

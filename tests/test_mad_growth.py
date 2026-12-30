@@ -97,3 +97,41 @@ def test_remove_values(tab):
     assert g[1][2].values["mass"] is None and g[1][2].values["chem"] and g[1][4].values["volume"] is None
     assert g[2][1].values["value"] is None and g[2][2].values["chem"] == "" and g[2][2].values["mass"] == 3
     assert P.apply_edits(tab.body, tab.edits(), overwrite=False)[1] == []     # filled values stay without the tick
+
+
+def test_film_list_reads_only_new_entries(tab, tmp_path, monkeypatch):
+    """Films of the sample database are shown without the lab book; only new / changed entries are read."""
+    from evalprog.db.store import Database
+    from evalprog.gui import mad_growth_tab as M
+    monkeypatch.setattr(M, "FILM_CACHE", tmp_path / "films.json")
+
+    class Lab:
+        cfg = {"url": "https://x"}
+        read = []
+
+        def entities(self, kind):
+            return [{"id": i, "title": f"CIO{i}_STO", "date": "2026-12-01", "modified_at": m,
+                     "category_title": "Thin Film Growth"} for i, m in self.list.items()]
+
+        def _get(self, path, **_):
+            self.read.append(int(path.split("/")[1]))
+            return {"body": OLD}
+
+    lab = Lab()
+    lab.list = {1: "2026-12-01 10:00:00", 2: "2026-12-01 10:00:00"}
+    db = Database(tmp_path / "t.sqlite")
+    for e in lab.entities("experiments"):
+        elab.apply_entry(db, elab.entry_from_entity({**e, "body": OLD}))
+    tab._db = lambda: db
+    known = tab.known_films("https://x")
+    assert tab.read_films(lab, known) == M._sorted_films(known) and lab.read == []
+    lab.list.update({2: "2026-12-02 10:00:00", 3: "2026-12-02 10:00:00"})       # one changed, one new
+    films = tab.read_films(lab, tab.known_films("https://x"))
+    assert sorted(lab.read) == [2, 3] and [f["id"] for f in films] == [3, 2, 1]
+    lab.read.clear()
+    assert tab.read_films(lab, full=True) == films and sorted(lab.read) == [1, 2, 3]
+    assert M._read_film_cache("https://x")[1] > 0
+    tab._set_films(films)
+    tab.tbl_films.setCurrentCell(0, 0)
+    tab._set_films([{**films[0], "id": 4}] + films)
+    assert tab._marked_film()[0] == 3
